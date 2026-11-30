@@ -1,0 +1,132 @@
+name: Pixel 4a image build and release
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the validated image to GitHub Releases
+        type: boolean
+        default: false
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sunfish-image
+  cancel-in-progress: false
+
+jobs:
+  kernel:
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.comment.body == '#release' &&
+      (github.event.comment.author_association == 'OWNER' ||
+      github.event.comment.author_association == 'MEMBER')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      image_ready: ${{ steps.image-inputs.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: spectre-oss/spectre-kernel
+          ref: 1b6cbfa44b9b206751e1171a26ddf361b1022408
+          path: codes/kernel
+          persist-credentials: false
+      - name: Install the ARM64 kernel toolchain
+        run: |
+          curl --fail --silent --show-error https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor --output /usr/share/keyrings/llvm-archive.gpg
+          echo 'deb [signed-by=/usr/share/keyrings/llvm-archive.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update
+          sudo apt-get install -y clang-22 lld-22 llvm-22 binutils-aarch64-linux-gnu bc bison flex kmod libelf-dev libssl-dev
+      - name: Build and verify Sunfish kernel
+        run: |
+          export SPECTRE_OS_BUILD_DIR="$RUNNER_TEMP/sunfish"
+          bash codes/os/spectre-nix/scripts/build-kernel.sh pixel-4a
+          cd "$SPECTRE_OS_BUILD_DIR/kernel-pixel-4a/out"
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sunfish-kernel
+          path: ${{ runner.temp }}/sunfish/kernel-pixel-4a/out/
+          if-no-files-found: error
+      - name: Check whether the full image build is configured
+        id: image-inputs
+        env:
+          PIXEL_4A_FIRMWARE: ${{ vars.SUNFISH_FIRMWARE_PATH }}
+          PIXEL_4A_PACKAGING_INPUTS: ${{ vars.SUNFISH_PACKAGING_PATH }}
+        run: |
+          if [[ -f codes/os/spectre-nix/default.nix && -n "$PIXEL_4A_FIRMWARE" && -n "$PIXEL_4A_PACKAGING_INPUTS" ]]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Full image build requires the Sunfish NixOS port and configured firmware and boot packaging inputs.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  image:
+    needs: kernel
+    if: needs.kernel.outputs.image_ready == 'true'
+    runs-on: [self-hosted, linux, x64, sunfish-builder]
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Check runner inputs
+        env:
+          PIXEL_4A_FIRMWARE: ${{ vars.SUNFISH_FIRMWARE_PATH }}
+          PIXEL_4A_PACKAGING_INPUTS: ${{ vars.SUNFISH_PACKAGING_PATH }}
+        run: |
+          : "${PIXEL_4A_FIRMWARE:?Set SUNFISH_FIRMWARE_PATH to licensed firmware on this runner}"
+          : "${PIXEL_4A_PACKAGING_INPUTS:?Set SUNFISH_PACKAGING_PATH to verified boot packaging inputs}"
+          test -s "$PIXEL_4A_PACKAGING_INPUTS/SHA256SUMS"
+          test -s "$PIXEL_4A_PACKAGING_INPUTS/boot.tar.gz"
+          test -s "$PIXEL_4A_PACKAGING_INPUTS/userdata-header.bin.gz"
+          for program in nix-build clang ld.lld depmod debugfs mcopy sfdisk mkfs.fat zstd; do
+            command -v "$program"
+          done
+      - name: Build matched kernel and image
+        env:
+          PIXEL_4A_FIRMWARE: ${{ vars.SUNFISH_FIRMWARE_PATH }}
+          PIXEL_4A_PACKAGING_INPUTS: ${{ vars.SUNFISH_PACKAGING_PATH }}
+          SPECTRE_PUBLIC_RELEASE: '1'
+          BUILD_MODE: normal
+        run: |
+          os=codes/os/spectre-nix
+          export SPECTRE_OS_BUILD_DIR="$RUNNER_TEMP/sunfish-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          bash "$os/scripts/fetch.sh" pixel-4a
+          bash "$os/scripts/build-kernel.sh" pixel-4a
+          PREBUILT_KERNEL="$SPECTRE_OS_BUILD_DIR/kernel-pixel-4a/out" bash "$os/scripts/build-pixel4a.sh"
+          bash "$os/scripts/flash-pixel4a.sh" "$SPECTRE_OS_BUILD_DIR/pixel-4a/runs/latest-normal" --prepare-only
+          python3 "$os/scripts/package-sunfish-release.py" "$SPECTRE_OS_BUILD_DIR/pixel-4a/fastboot/userdata.sparse" release "$(cat "$os/VERSION")" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sunfish-release
+          path: release/
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: image
+    if: github.event_name == 'issue_comment' || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sunfish-release
+          path: release
+      - name: Publish verified Pixel 4a image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$(jq -er --arg sha "$GITHUB_SHA" 'select(.commit == $sha) | .tag' release/sunfish.json)"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          gh release create "$tag" release/* --target "$GITHUB_SHA" --title "SpectreOS for Pixel 4a" --notes "Sunfish userdata image for an unlocked Pixel 4a with compatible U-Boot already installed. Installation erases userdata." --latest=false
