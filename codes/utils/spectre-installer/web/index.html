@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpectreOS Installer</title>
+<style>
+  @font-face { font-family: Manrope; src: url("./fonts/Manrope.ttf") format("truetype"); font-weight: 200 800; font-display: swap; }
+  html, body { margin: 0; min-height: 100%; background: #050505; color: #efefef; }
+  body:has(#navigation-footer:not([hidden])) { --footer-height: 54px; padding-bottom: var(--footer-height); }
+  #window { isolation: isolate; position: relative; min-height: max(calc(100vh - var(--footer-height, 0px)), var(--content-height, 0px)); overflow: hidden; }
+  #navigation-footer {
+    position: fixed; z-index: 2; inset: auto 0 0;
+    box-sizing: border-box; height: var(--footer-height); padding-inline: clamp(16px, 5vw, 82px);
+    border-top: 1px solid #ffffff24; background: #121214f2;
+  }
+  #navigation-footer:not([hidden]) { display: flex; align-items: center; }
+  #footer-back, #footer-restart {
+    color: #eee; font: 15px system-ui; border: 1px solid #62646c; background: transparent;
+    border-radius: 999px; padding: 7px 18px; cursor: pointer;
+  }
+  #footer-restart { background: #ebebed; color: #101012; }
+  #install-warning { color: #eecf99; font: 13px/1.3 Manrope, system-ui; margin: 0; }
+  #window::before {
+    content: ""; position: absolute; inset: 0; z-index: -2;
+    background:
+      linear-gradient(#a9bbcc19 1px, transparent 1px),
+      linear-gradient(90deg, #a9bbcc19 1px, transparent 1px);
+    background-size: 16px 16px;
+    mask-image: radial-gradient(ellipse min(26vw, 300px) min(31vh, 285px) at 28% 24%, #000, transparent);
+  }
+  .wordmark { position: absolute; top: 29px; inset-inline: 0; text-align: center; font: 16px Manrope, system-ui; }
+  #scene { position: absolute; inset: 0; }
+  .art {
+    position: absolute; pointer-events: none; opacity: 0; visibility: hidden;
+    left: max(58%, calc(50% + 70px)); top: 50%; translate: 0 -50%;
+  }
+  #scene:has(#app[data-page="intro"]) .ghost { opacity: 1; visibility: visible; }
+  .ghost {
+    width: clamp(150px, 33vw, 420px); filter: drop-shadow(0 0 24px #aeb3bf70);
+  }
+  #scene:has(#app[data-page="intro"]) .ghost {
+    animation: reveal-ghost 1.4s cubic-bezier(.2,.65,.3,1) both;
+  }
+  @keyframes reveal-ghost {
+    from { opacity: 0; transform: translateY(26px) scale(.94); filter: blur(12px) drop-shadow(0 0 35px #c8ccdb90); }
+    to { opacity: .86; transform: none; }
+  }
+  .phone {
+    box-sizing: border-box; width: clamp(112px, 18vw, 220px); aspect-ratio: 393 / 851;
+    padding: 4px; border-radius: 13% / 6.3%;
+    border: 1px solid #80838b; background: #161719;
+    box-shadow: 0 0 42px #d6e3fa30, inset 0 0 0 2px #303137;
+  }
+  .phone-screen {
+    height: 100%; border-radius: 10.5% / 5.1%; position: relative;
+    background: radial-gradient(ellipse at 54% 20%, #53565e, transparent 64%), #202124;
+  }
+  .phone-screen::before {
+    content: ""; position: absolute; top: 4%; left: 7%; width: 6%;
+    aspect-ratio: 1; border-radius: 50%; background: #070708;
+  }
+  .phone-screen::after {
+    content: ""; position: absolute; bottom: 3%; left: 32%; width: 36%; height: 3px;
+    border-radius: 2px; background: #aaa;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #scene:has(#app[data-page="intro"]) .ghost { animation: none; }
+  }
+  #aurora { z-index: -1; pointer-events: none; }
+  canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: pan-y; }
+  #error { margin: 1rem; color: white; font: 16px Manrope, system-ui; }
+  @media (max-width: 760px) {
+    .art { left: auto; right: 26px; top: clamp(315px, 76vh, 430px); }
+    .ghost { width: clamp(72px, 25vh, 130px); }
+    .phone { top: 475px; width: 90px; }
+  }
+  #phone-picker {
+    position: absolute; z-index: 1; inset: 78px clamp(24px, 7vw, 110px) auto;
+    max-width: 850px; font: 16px Manrope, system-ui;
+  }
+  #phone-picker h1 { font-size: clamp(29px, 4vw, 46px); margin: 0 0 18px; letter-spacing: -.035em; }
+  #phone-search { box-sizing: border-box; width: min(100%, 460px); padding: 12px 16px; border: 1px solid #62646c;
+    border-radius: 12px; background: #16171bd9; color: white; font: inherit; }
+  .phone-grid { --poco-width: clamp(56px, min(13vw, 22vh), 120px); display: grid; grid-template-columns: repeat(2, minmax(0, 185px)); gap: clamp(12px, 4vw, 44px); margin: 20px 0 0; }
+  .phone-card { display: grid; grid-template-rows: calc(var(--poco-width) * 155.5 / 75.2) auto; gap: 10px; justify-items: center; padding: 12px 8px; border: 1px solid transparent;
+    border-radius: 16px; color: #eee; font: inherit; background: #ffffff0a; cursor: pointer;
+    transition: opacity 220ms ease, transform 220ms ease, background-color 180ms ease, display 220ms allow-discrete; }
+  .phone-card:hover, .phone-card:focus-visible { background: #ffffff16; border-color: #61636c; }
+  @starting-style { .phone-card:not(.filtered) { opacity: 0; transform: translateY(8px); } }
+  .phone-card.filtered { display: none; opacity: 0; transform: translateY(8px); }
+  .phone-card .phone { display: block; width: calc(var(--poco-width) * 69.4 / 75.2); aspect-ratio: 69.4 / 144; align-self: end; translate: none; position: relative; inset: auto; }
+  .phone-card .phone.poco { width: var(--poco-width); aspect-ratio: 75.2 / 155.5; }
+  .phone-card .phone-screen { display: block; }
+  .phone.poco, .fastboot-diagram.poco .phone { border-radius: 10% / 4.85%; padding-bottom: 7px; }
+  .poco .phone-screen { border-radius: 7.5% / 3.65%; }
+  .poco .phone-screen::before { left: 25%; top: 0; width: 50%; height: 7%; aspect-ratio: auto; border-radius: 0 0 5px 5px; }
+  #no-phones { margin: 14px 0 0; color: #c4c4c4; }
+  .phone-grid:has(.phone-card:not(.filtered)) + #no-phones { display: none; }
+  @media (prefers-reduced-motion: reduce) { .phone-card { transition: none; } }
+  .install-slideshow {
+    box-sizing: border-box; position: absolute; z-index: 1;
+    inset: 64px clamp(22px, 5vw, 82px) 22px 40%;
+    min-height: 225px;
+    border: 1px solid #ffffff24; border-radius: 22px;
+    background: radial-gradient(ellipse at 58% 25%, #c8ced31c, transparent 65%), #090a0bb0;
+    font: 16px/1.5 Manrope, system-ui; color: #dedee1;
+  }
+  .install-slideshow:not([hidden]) { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+  .install-slide { align-self: center; padding: clamp(22px, 5vw, 80px); }
+  .install-slide:not([hidden]) { animation: slide-reveal 380ms ease-out both; }
+  .install-slide img { display: block; width: clamp(55px, min(13vw, 22vh), 190px); margin-bottom: 14px;
+    filter: drop-shadow(0 0 20px #b4bed65c); }
+  .install-slide h2 { font-size: clamp(24px, 3vw, 46px); letter-spacing: -.03em; line-height: 1.12; margin: 0 0 10px; }
+  .install-slide p { max-width: 34ch; margin: 0; color: #c7c7cd; }
+  #slide-count { padding: 0 clamp(22px, 5vw, 80px) 20px; color: #b4b5bf; }
+  @keyframes slide-reveal { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  @media (max-width: 760px) {
+    .install-slideshow { inset: var(--slide-top, 430px) 20px auto; min-height: 170px; }
+    .install-slide img { width: 48px; margin-bottom: 8px; }
+    .install-slide { padding: 18px 20px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .install-slide:not([hidden]) { animation: none; } }
+  @media (max-height: 510px) {
+    .wordmark { top: 16px; }
+    #phone-picker { top: 56px; }
+    #phone-picker h1 { margin-bottom: 10px; }
+    .phone-grid { margin-top: 12px; }
+    .phone-card { padding-block: 8px; gap: 6px; }
+    .install-slide { padding-block: 14px; }
+    #slide-count { padding-bottom: 10px; }
+  }
+  .fastboot-guide {
+    position: absolute; z-index: 1; inset: 66px 5% 20px 59%;
+    box-sizing: border-box; text-align: center; pointer-events: none;
+    color: #dedee1; font: 14px system-ui;
+  }
+  .fastboot-guide:not([hidden]) { display: grid; place-content: center; justify-items: center; gap: 8px; }
+  .fastboot-diagram { display: flex; flex-direction: column; align-items: center; }
+  .fastboot-diagram .phone { position: relative; width: clamp(65px, min(16vw, 33vh), 132px); }
+  .fastboot-diagram .phone-screen { display: grid; place-items: center; background: #111217; }
+  .fastboot-diagram .phone-screen::after { display: none; }
+  .fastboot-display { font: 600 clamp(8px, 1.2vw, 13px) monospace; letter-spacing: .05em;
+    color: #d8e6ff; animation: boot-screen 7s linear infinite; }
+  .fastboot-key { position: absolute; left: 100%; width: 5px; height: 11%; border-radius: 0 3px 3px 0;
+    background: #6a6c74; animation: press-keys 7s ease-in-out infinite; }
+  .fastboot-key.power { top: 24%; }
+  .fastboot-key.volume-up { top: 34%; height: 8%; animation: none; }
+  .fastboot-key.volume-down { top: 42.5%; height: 8%; }
+  .fastboot-diagram.poco .power { top: 43%; }
+  .fastboot-diagram.poco .volume-up { top: 21%; }
+  .fastboot-diagram.poco .volume-down { top: 29.5%; }
+  .fastboot-cable { height: 24px; width: 5px; background: #b8c0d0; border-radius: 2px;
+    animation: connect-cable 7s ease-in-out infinite; }
+  .fastboot-guide p { margin: 0; color: #c4c4cd; }
+  @keyframes boot-screen { 0%, 42% { opacity: 0; } 50%, 96% { opacity: 1; } 100% { opacity: 0; } }
+  @keyframes press-keys {
+    0%, 16%, 47%, 100% { background: #6a6c74; box-shadow: none; }
+    24%, 38% { background: #d8e6ff; box-shadow: 0 0 12px #d8e6ff; }
+  }
+  @keyframes connect-cable { 0%, 56% { opacity: 0; transform: translateY(13px); }
+    70%, 96% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+  @media (max-width: 760px) {
+    .fastboot-guide { inset: var(--guide-top, 360px) 20px auto; }
+    .fastboot-diagram .phone { width: 62px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .fastboot-display, .fastboot-key, .fastboot-cable { animation: none; }
+    .fastboot-key:not(.volume-up) { background: #d8e6ff; }
+  }
+  .install-slideshow { overflow: hidden; touch-action: pan-y; cursor: grab; user-select: none; }
+  .install-slideshow.dragging { cursor: grabbing; }
+  .install-slide { translate: var(--slide-drag, 0px) 0; transition: translate 180ms ease-out; }
+  .install-slideshow.dragging .install-slide { transition: none; }
+  .install-log {
+    position: absolute; z-index: 1; top: var(--log-top, 300px);
+    left: clamp(24px, 5vw, 82px); right: 63%;
+    border: 1px solid #ffffff28; border-radius: 10px; background: #0b0c10ed;
+    color: #dfdfe5; font: 13px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  .install-log summary { cursor: pointer; padding: 10px 12px; }
+  .install-log pre {
+    margin: 0; padding: 10px 12px; border-top: 1px solid #ffffff20;
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  @media (max-width: 760px) { .install-log { right: clamp(24px, 5vw, 82px); } }
+  @media (prefers-reduced-motion: reduce) { .install-slide { transition: none; } }
+</style>
+<main id="window">
+  <canvas id="aurora" aria-hidden="true"></canvas>
+  <div class="wordmark">SpectreOSS</div>
+  <div id="scene">
+    <img class="art ghost" src="./spectre.png" alt="">
+    <canvas id="app" aria-label="SpectreOS Installer"></canvas>
+    <section class="fastboot-guide" aria-label="Fastboot button and cable diagram" hidden>
+      <div class="fastboot-diagram" aria-hidden="true">
+        <div class="phone">
+          <div class="phone-screen"><span class="fastboot-display">FASTBOOT</span></div>
+          <span class="fastboot-key power"></span>
+          <span class="fastboot-key volume-up"></span>
+          <span class="fastboot-key volume-down"></span>
+        </div>
+        <div class="fastboot-cable"></div>
+      </div>
+      <p>Hold Volume Down + Power, then connect USB.</p>
+    </section>
+    <details class="install-log" hidden open>
+      <summary>Installation log</summary>
+      <pre id="log-lines">[preview] Preparing the image</pre>
+    </details>
+    <section class="install-slideshow" aria-label="About SpectreOS slideshow" hidden>
+      <article class="install-slide">
+        <img src="./spectre.png" alt="">
+        <h2>Open software</h2>
+        <p>SpectreOS brings an independent Linux system to phones.</p>
+      </article>
+      <article class="install-slide" hidden>
+        <img src="./spectre.png" alt="">
+        <h2>Existing hardware</h2>
+        <p>Keep using a phone you already own with a new operating system.</p>
+      </article>
+      <article class="install-slide" hidden>
+        <img src="./spectre.png" alt="">
+        <h2>Built for phones</h2>
+        <p>A touch-friendly interface keeps everyday tools close at hand.</p>
+      </article>
+      <div id="slide-count">1 / 3</div>
+    </section>
+    <section id="phone-picker" hidden>
+      <h1>Select your phone</h1>
+      <input id="phone-search" type="search" aria-label="Search phones" placeholder="Search phones" autocomplete="off">
+      <div class="phone-grid">
+        <button type="button" class="phone-card" data-phone="1" data-search="Google Pixel 4a sunfish">
+          <span class="phone" aria-hidden="true"><span class="phone-screen"></span></span>
+          <span>Google Pixel 4a</span>
+        </button>
+        <button type="button" class="phone-card" data-phone="2" data-search="Xiaomi Poco F1 Pocophone beryllium">
+          <span class="phone poco" aria-hidden="true"><span class="phone-screen"></span></span>
+          <span>Poco F1</span>
+        </button>
+      </div>
+      <p id="no-phones">No matching phones.</p>
+    </section>
+  </div>
+</main>
+<footer id="navigation-footer" aria-label="Installer navigation" hidden>
+  <button type="button" id="footer-back">Back</button>
+  <p id="install-warning" hidden>Do not interrupt installation. Stopping midway can leave the phone unable to boot.</p>
+  <button type="button" id="footer-restart" hidden>Start over</button>
+</footer>
+<p id="error" hidden></p>
+<script defer src="./aurora.js"></script>
+<script type="module" src="/app.js"></script>
+</html>

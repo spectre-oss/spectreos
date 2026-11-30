@@ -218,6 +218,20 @@
     var fallbackLink = function (c) { return data.repo + '/releases?q=' + encodeURIComponent(c.tagPrefix); };
 
     fetchReleases().then(function (releases) {
+      var installerDownload = $('#download-spectre-installer');
+      if (installerDownload) {
+        var installerRelease = releases.find(function (release) {
+          return !release.pre && release.tag.indexOf('spectre-installer-') === 0 &&
+            release.assets.some(function (asset) { return asset.name === 'spectre-installer-wayland-linux-x86_64'; });
+        });
+        if (installerRelease) {
+          var installerAsset = installerRelease.assets.find(function (asset) {
+            return asset.name === 'spectre-installer-wayland-linux-x86_64';
+          });
+          installerDownload.href = installerAsset.url;
+          installerDownload.textContent = 'Download Linux x86-64 installer';
+        }
+      }
       var latest = {};
       releases.forEach(function (r) {
         var c = compOf(r.tag);

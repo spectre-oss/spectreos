@@ -71,6 +71,8 @@ pub enum FrameAction {
     Wait,
     /// Request another frame (e.g. a running animation).
     Redraw,
+    /// Wait for input or a scheduled wake while ignoring window close requests.
+    BlockClose,
     /// Present this frame, then close the window.
     Exit,
 }
@@ -80,6 +82,16 @@ pub enum FrameAction {
 /// Escape dismisses active transient UI/capture before closing the window.
 /// Widgets support keyboard focus/activation and primary touch input.
 pub fn run(options: WindowOptions, build: impl FnMut(&mut Frame<'_>) -> FrameAction) -> Result<()> {
+    run_with_background(options, None, build)
+}
+
+/// Runs a native window with an optional GLES 3 fragment shader below the UI.
+/// The shader receives `u_time` (seconds) and `u_res` (physical pixel size).
+pub fn run_with_background(
+    options: WindowOptions,
+    fragment: Option<&'static str>,
+    build: impl FnMut(&mut Frame<'_>) -> FrameAction,
+) -> Result<()> {
     if options.size.contains(&0) {
         return Err("Window dimensions must be nonzero".into());
     }
@@ -89,6 +101,7 @@ pub fn run(options: WindowOptions, build: impl FnMut(&mut Frame<'_>) -> FrameAct
     let ripple_style = options.ripple_style;
     let mut app = App {
         options,
+        fragment,
         build,
         ui: Ui {
             motion_preference: motion,
@@ -100,7 +113,9 @@ pub fn run(options: WindowOptions, build: impl FnMut(&mut Frame<'_>) -> FrameAct
         input: PendingInput::default(),
         error: None,
         exit_requested: false,
+        block_close: false,
         started: Instant::now(),
+        next_font_check: Instant::now(),
         shift: false,
         shortcut_modifier: false,
         occluded: false,
@@ -124,7 +139,11 @@ struct Graphics {
 }
 
 impl Graphics {
-    fn new(event_loop: &ActiveEventLoop, options: &WindowOptions) -> Result<Self> {
+    fn new(
+        event_loop: &ActiveEventLoop,
+        options: &WindowOptions,
+        fragment: Option<&str>,
+    ) -> Result<Self> {
         let font = resolve_font(options.font.as_ref())?;
         let app_id = options.app_id.as_deref().unwrap_or("org.spectreos.bhoo");
         let attributes = Window::default_attributes()
@@ -170,7 +189,10 @@ impl Graphics {
                 display.get_proc_address(&CString::new(name).expect("GL symbol contains NUL"))
             })
         };
-        let renderer = Renderer::new(gl, &font)?;
+        let mut renderer = Renderer::new(gl, &font)?;
+        if let Some(fragment) = fragment {
+            renderer.set_background(fragment)?;
+        }
         Ok(Self {
             renderer,
             surface,
@@ -248,6 +270,7 @@ impl PendingInput {
 
 struct App<F> {
     options: WindowOptions,
+    fragment: Option<&'static str>,
     build: F,
     ui: Ui,
     commands: Vec<DrawCommand>,
@@ -255,7 +278,9 @@ struct App<F> {
     input: PendingInput,
     error: Option<String>,
     exit_requested: bool,
+    block_close: bool,
     started: Instant,
+    next_font_check: Instant,
     shift: bool,
     shortcut_modifier: bool,
     occluded: bool,
@@ -301,9 +326,17 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> App<F> {
             &mut self.commands,
             |frame| action = (self.build)(frame),
         );
-        graphics
-            .renderer
-            .render(&self.commands, [size.width, size.height], scale)?;
+        graphics.renderer.render_at(
+            &self.commands,
+            [size.width, size.height],
+            scale,
+            if self.ui.motion_preference == MotionPreference::Reduced {
+                0.0
+            } else {
+                input.time
+            },
+        )?;
+        self.block_close = action == FrameAction::BlockClose;
         if action == FrameAction::Exit
             && let Some(path) = self.options.capture.take()
         {
@@ -329,7 +362,7 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
         if self.graphics.is_some() {
             return;
         }
-        match Graphics::new(event_loop, &self.options) {
+        match Graphics::new(event_loop, &self.options, self.fragment) {
             Ok(graphics) => {
                 self.ui.text_metrics = graphics.renderer.text_metrics();
                 graphics.window.request_redraw();
@@ -345,19 +378,22 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        if now >= self.next_font_check {
+            self.next_font_check = now + Duration::from_secs(60);
+        }
+        let mut next = self.next_font_check;
         if let Some(deadline) = self.ui.next_wakeup() {
             let when = self.started + Duration::from_secs_f64(deadline.max(0.0));
-            if Instant::now() >= when {
+            if now >= when {
                 if let Some(graphics) = &self.graphics {
                     graphics.window.request_redraw();
                 }
-                event_loop.set_control_flow(ControlFlow::Wait);
             } else {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(when));
+                next = next.min(when);
             }
-        } else {
-            event_loop.set_control_flow(ControlFlow::Wait);
         }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(next));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -368,11 +404,12 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
             return;
         }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested if !self.block_close => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } => {
                 let key = match event.logical_key {
                     Key::Named(NamedKey::Tab) => Some(UiKey::Tab),
                     Key::Named(NamedKey::Enter) => Some(UiKey::Enter),
+                    Key::Named(NamedKey::Backspace) => Some(UiKey::Character('\u{8}')),
                     Key::Named(NamedKey::Space) => Some(UiKey::Space),
                     Key::Named(NamedKey::ArrowLeft) => Some(UiKey::Left),
                     Key::Named(NamedKey::ArrowRight) => Some(UiKey::Right),
@@ -399,6 +436,7 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                     if key == UiKey::Escape
                         && event.state == ElementState::Pressed
                         && !self.ui.has_escape_target()
+                        && !self.block_close
                     {
                         event_loop.exit();
                     } else {

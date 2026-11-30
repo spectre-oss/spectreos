@@ -1,0 +1,80 @@
+name: Installer build and release
+on:
+  pull_request:
+    paths:
+      - codes/utils/spectre-installer/**
+      - codes/libs/libbhoo/**
+      - codes/libs/ui/libbhoo/**
+      - .github/workflows/installer-release.yml
+  workflow_dispatch:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.comment.body == '#release' &&
+      (github.event.comment.author_association == 'OWNER' ||
+      github.event.comment.author_association == 'MEMBER'))))
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Wayland build and smoke-test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1-mesa-dev libegl-mesa0 libwayland-dev libxkbcommon-dev weston
+          rustup update stable
+      - name: Build the installer
+        working-directory: codes/utils/spectre-installer
+        run: |
+          cargo +stable build --locked --release --features native-wayland --bin spectre-installer-wayland
+          mkdir -p release
+          install -m 755 target/release/spectre-installer-wayland release/spectre-installer-wayland-linux-x86_64
+          cd release
+          sha256sum spectre-installer-wayland-linux-x86_64 > SHA256SUMS
+      - name: Verify the Wayland render
+        working-directory: codes/utils/spectre-installer
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          weston --backend=headless-backend.so --use-gl --no-config --socket=wayland-ci --log=weston.log &
+          compositor=$!
+          trap 'kill "$compositor" 2>/dev/null || true' EXIT
+          for i in {1..50}; do
+            test ! -S "$XDG_RUNTIME_DIR/wayland-ci" || break
+            sleep .1
+          done
+          timeout 25s env WAYLAND_DISPLAY=wayland-ci BHOO_CAPTURE="$PWD/installer.ppm" release/spectre-installer-wayland-linux-x86_64 --smoke-test
+          test -s installer.ppm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spectre-installer-linux
+          path: codes/utils/spectre-installer/release/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: spectre-installer-linux
+          path: release
+      - name: Publish assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="spectre-installer-${GITHUB_SHA:0:12}"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          gh release create "$tag" release/* --target "$GITHUB_SHA" --title "SpectreOS Installer" --notes "Native Wayland installer for Linux x86-64." --latest=false

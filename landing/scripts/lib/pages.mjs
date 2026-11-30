@@ -199,7 +199,7 @@ function homeBody(env) {
       <p class="lede">SpectreOS is an open-source mobile Linux operating system, Wayland compositor/shell, UI toolkit, native application suite and Android compatibility stack, organised as one monorepo around a Rust toolkit called <a href="${base}docs/libbhoo/">libbhoo</a>.</p>
       <div class="cta-row">
         <a class="btn btn-primary" href="${base}docs/getting-started/">Get started</a>
-        <a class="btn" href="${base}docs/releases/#live-releases">Download releases</a>
+        <a class="btn" href="${base}docs/releases/#spectreos-installer">Download installer</a>
         <button type="button" class="chip copy-chip" data-copy="cargo add libbhoo" aria-label="Copy: cargo add libbhoo"><span class="prompt">$</span><code>cargo add libbhoo</code>${COPY_ICON}</button>
       </div>
       ${unpublishedNote}
@@ -443,6 +443,12 @@ export function buildPages(env) {
     (pb) => {
       pb.html(head({ eyebrow: 'Project', title: 'Releases & versioning', lede: 'Independent per-component versions, binary-only app releases and live downloads.' }));
       pb.md(content('releases.md'));
+      pb.html(`<section id="spectreos-installer">
+        <h2>SpectreOS Installer</h2>
+        <p>Native Linux x86-64 Wayland installer for Pixel 4a. Connect an unlocked phone with compatible U-Boot installed over USB.</p>
+        <a id="download-spectre-installer" class="btn" href="${REPO_URL}/releases?q=spectre-installer-&amp;expanded=true">Download the installer from GitHub</a>
+        <a class="btn" href="${REPO_URL}/releases?q=sunfish-v&amp;expanded=true">Find Pixel 4a images</a>
+      </section>`);
       pb.html(componentsTable(env));
       pb.md('## Live releases');
       pb.html(liveReleasesWidget(env));

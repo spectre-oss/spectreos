@@ -17,3 +17,5 @@ Keep each app in its own directory under `codes/apps/<app>/` using the standard 
 - [Cargo commands](cargo-commands.md) covers per-app and repo-wide `cargo dev`, `cargo release`, `cargo app-test`, `cargo app-clean`, and `cargo test-web` workflows.
 - [Web debugging](web-debugging.md) covers the debug-only WASM browser workbench, reusable test-case buttons (`test/web-tests.json`), and live System Notification / D-Bus inspection.
 - [Responsiveness](responsiveness.md) covers the first frame, background work, caching, and measuring launch latency on the phone.
+
+- [Building libbhoo apps across platforms](multiplatform.md) covers Wayland, WASM, GPU and typography.

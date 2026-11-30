@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=SpectreOS Installer
+Comment=Check a phone's fastboot connection before installing SpectreOS
+Exec=spectre-installer-wayland
+Icon=system-software-install
+Terminal=false
+Categories=System;
+Keywords=fastboot;USB;Android;install;
+StartupNotify=true

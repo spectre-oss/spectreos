@@ -1,0 +1,1 @@
+Vendored from https://github.com/boardswarm/fastboot-rs/tree/b87a522675150c7253dd806686401d0086a69bf3/fastboot-protocol (MIT OR Apache-2.0). Local additions support reading Xiaomi bootloader lock status from OEM INFO replies.

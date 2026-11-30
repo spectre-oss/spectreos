@@ -1,0 +1,2 @@
+[alias]
+test-web = "run --bin spectre-installer -- --webdebug"

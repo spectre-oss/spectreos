@@ -5,12 +5,12 @@ pub(crate) mod fonts;
 mod geometry;
 mod shaders;
 
+use crate::{Color, DrawCommand, Rect};
 use atlas::{Glyph, GlyphKey, ShapeKey};
 use fonts::{FontSet, ShapedLine};
 use geometry::Affine2D;
-use shaders::{FRAGMENT, VERTEX};
-use crate::{Color, DrawCommand, Rect};
 use glow::HasContext;
+use shaders::{FRAGMENT, VERTEX};
 use std::{collections::HashMap, error::Error, path::Path, sync::Arc};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -19,7 +19,6 @@ const IMAGE_ATLAS: usize = 2048;
 const STRIDE: i32 = 14 * 4;
 const ITALIC_SHEAR: f32 = 0.212_556_56; // tan(12 deg) oblique fallback
 const MAX_LAYER_DEPTH: usize = 16;
-
 
 struct LayerTarget {
     fbo: glow::Framebuffer,
@@ -47,9 +46,62 @@ struct ActiveLayer {
     passthrough: bool,
 }
 
+struct Background {
+    program: glow::Program,
+    time: Option<glow::UniformLocation>,
+    resolution: Option<glow::UniformLocation>,
+}
+
+impl Background {
+    fn new(gl: &glow::Context, fragment: &str) -> Result<Self> {
+        const VERTEX: &str = "#version 300 es\nvoid main() {
+            vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+            gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+        }";
+        // SAFETY: The caller holds the current GLES context.
+        unsafe {
+            let program = gl.create_program()?;
+            let linked = (|| -> Result<()> {
+                for (kind, source) in [
+                    (glow::VERTEX_SHADER, VERTEX),
+                    (glow::FRAGMENT_SHADER, fragment),
+                ] {
+                    let shader = gl.create_shader(kind)?;
+                    gl.shader_source(shader, source);
+                    gl.compile_shader(shader);
+                    if !gl.get_shader_compile_status(shader) {
+                        let log = gl.get_shader_info_log(shader);
+                        gl.delete_shader(shader);
+                        return Err(format!("Background shader: {log}").into());
+                    }
+                    gl.attach_shader(program, shader);
+                    gl.delete_shader(shader);
+                }
+                gl.link_program(program);
+                if !gl.get_program_link_status(program) {
+                    return Err(
+                        format!("Background shader: {}", gl.get_program_info_log(program)).into(),
+                    );
+                }
+                Ok(())
+            })();
+            if let Err(error) = linked {
+                gl.delete_program(program);
+                return Err(error);
+            }
+            Ok(Self {
+                program,
+                time: gl.get_uniform_location(program, "u_time"),
+                resolution: gl.get_uniform_location(program, "u_res"),
+            })
+        }
+    }
+}
+
 pub struct Renderer {
     gl: glow::Context,
     program: glow::Program,
+    background: Option<Background>,
     vao: glow::VertexArray,
     vbo: glow::Buffer,
     ebo: glow::Buffer,
@@ -202,11 +254,7 @@ impl Renderer {
                 glow::TEXTURE_MAG_FILTER,
                 glow::LINEAR as i32,
             );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MAX_LEVEL,
-                4,
-            );
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 4);
             gl.tex_parameter_i32(
                 glow::TEXTURE_2D,
                 glow::TEXTURE_WRAP_S,
@@ -246,6 +294,7 @@ impl Renderer {
             Ok(Self {
                 gl,
                 program,
+                background: None,
                 vao,
                 vbo,
                 ebo,
@@ -374,7 +423,8 @@ impl Renderer {
                     0,
                 );
                 let status = self.gl.check_framebuffer_status(glow::FRAMEBUFFER);
-                self.gl.bind_framebuffer(glow::FRAMEBUFFER, self.active_fbo());
+                self.gl
+                    .bind_framebuffer(glow::FRAMEBUFFER, self.active_fbo());
                 self.gl
                     .bind_texture(glow::TEXTURE_2D, Some(self.image_texture));
                 self.gl.active_texture(glow::TEXTURE0);
@@ -468,12 +518,7 @@ impl Renderer {
         Ok(())
     }
 
-    fn flush_vertices(
-        &mut self,
-        scissor: Option<Rect>,
-        size: [u32; 2],
-        scale: f32,
-    ) -> Result<()> {
+    fn flush_vertices(&mut self, scissor: Option<Rect>, size: [u32; 2], scale: f32) -> Result<()> {
         if self.vertices.is_empty() {
             return Ok(());
         }
@@ -498,12 +543,8 @@ impl Renderer {
                     size[1] as i32 - y_bot
                 };
                 self.gl.enable(glow::SCISSOR_TEST);
-                self.gl.scissor(
-                    x0,
-                    scissor_y,
-                    (x1 - x0).max(0),
-                    (y_bot - y_top).max(0),
-                );
+                self.gl
+                    .scissor(x0, scissor_y, (x1 - x0).max(0), (y_bot - y_top).max(0));
             } else {
                 self.gl.disable(glow::SCISSOR_TEST);
             }
@@ -579,11 +620,27 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn render(
+    pub(super) fn set_background(&mut self, fragment: &str) -> Result<()> {
+        let background = Background::new(&self.gl, fragment)?;
+        if let Some(old) = self.background.replace(background) {
+            // SAFETY: The renderer's context is current.
+            unsafe {
+                self.gl.delete_program(old.program);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn render(&mut self, commands: &[DrawCommand], size: [u32; 2], scale: f32) -> Result<()> {
+        self.render_at(commands, size, scale, 0.0)
+    }
+
+    pub(super) fn render_at(
         &mut self,
         commands: &[DrawCommand],
         size: [u32; 2],
         scale: f32,
+        time: f64,
     ) -> Result<()> {
         let image_dirty = self.prepare_images(commands)?;
         let glyph_dirty = self.prepare_glyphs(commands, scale)?;
@@ -638,6 +695,17 @@ impl Renderer {
                     clear.3 as f32 / 255.0,
                 );
                 self.gl.clear(glow::COLOR_BUFFER_BIT);
+            }
+            if let Some(background) = &self.background {
+                self.gl.use_program(Some(background.program));
+                self.gl.uniform_1_f32(background.time.as_ref(), time as f32);
+                self.gl.uniform_2_f32(
+                    background.resolution.as_ref(),
+                    size[0] as f32,
+                    size[1] as f32,
+                );
+                self.gl.bind_vertex_array(Some(self.vao));
+                self.gl.draw_arrays(glow::TRIANGLES, 0, 3);
             }
             self.gl.use_program(Some(self.program));
             self.sync_viewport(logical_w, logical_h);
@@ -753,6 +821,9 @@ impl Drop for Renderer {
             self.gl.delete_buffer(self.vbo);
             self.gl.delete_buffer(self.ebo);
             self.gl.delete_vertex_array(self.vao);
+            if let Some(background) = &self.background {
+                self.gl.delete_program(background.program);
+            }
             self.gl.delete_program(self.program);
         }
     }
@@ -760,9 +831,9 @@ impl Drop for Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::atlas::clip_glyph;
     use super::fonts::text_glyph_params;
+    use super::*;
     use crate::{FontFamily, TextStyle};
 
     #[test]
@@ -824,15 +895,36 @@ mod tests {
         assert_eq!((fam, wt, ital, px), (1, 3, true, 42));
         assert!((factor - 1.0).abs() < 1e-5);
         assert_eq!(
-            text_glyph_params(TextStyle { weight: 300, ..TextStyle::default() }, 1.0).1,
+            text_glyph_params(
+                TextStyle {
+                    weight: 300,
+                    ..TextStyle::default()
+                },
+                1.0
+            )
+            .1,
             0
         );
         assert_eq!(
-            text_glyph_params(TextStyle { weight: 400, ..TextStyle::default() }, 1.0).1,
+            text_glyph_params(
+                TextStyle {
+                    weight: 400,
+                    ..TextStyle::default()
+                },
+                1.0
+            )
+            .1,
             1
         );
         assert_eq!(
-            text_glyph_params(TextStyle { weight: 500, ..TextStyle::default() }, 1.0).1,
+            text_glyph_params(
+                TextStyle {
+                    weight: 500,
+                    ..TextStyle::default()
+                },
+                1.0
+            )
+            .1,
             2
         );
 

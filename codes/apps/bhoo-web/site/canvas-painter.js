@@ -4,10 +4,10 @@ const roleNames=['button','checkbox','radio group','radio','switch','slider','ta
 const imageCache=new Map();let imageCacheBytes=0;
 const PERSIAN_RE=/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 function takeColor(view,at){return `rgba(${view.getUint8(at)},${view.getUint8(at+1)},${view.getUint8(at+2)},${view.getUint8(at+3)/255})`;}
-export function paintPacket(ctx, engine, packet, box, clip){
+export function paintPacket(ctx, engine, packet, box, clip, sansFamily = "Arial"){
   const [ox,oy,w,h]=box; const embedded=true;
   const rootCtx=ctx;
-  const defaultFont=embedded?'18px Arial, "Shabnam", sans-serif':'18px -apple-system, BlinkMacSystemFont, "Segoe UI", "Shabnam", sans-serif';
+  const defaultFont=embedded?`18px ${sansFamily}, "Shabnam", sans-serif`:'18px -apple-system, BlinkMacSystemFont, "Segoe UI", "Shabnam", sans-serif';
   ctx.save();ctx.beginPath();ctx.rect(...clip);ctx.clip();ctx.translate(ox,oy);ctx.beginPath();ctx.rect(0,0,w,h);ctx.clip();
   const v=new DataView(packet.buffer,packet.byteOffset,packet.byteLength);
   if(v.getUint32(0,true)!==0x42484f4f||v.getUint32(4,true)!==1)throw Error('Unsupported Bhoo render packet');
@@ -27,7 +27,7 @@ export function paintPacket(ctx, engine, packet, box, clip){
       const label=text();renderedText.push(label);if(bw<=0||bh<=0)continue;
       const weight=bits&65535,align=(bits>>>16)&255,italic=Boolean((bits>>>24)&1),familyId=(bits>>>25)&3;
       const hasPersian=PERSIAN_RE.test(label);
-      const familyCss=familyId===1?(hasPersian?'"Shabnam", Georgia, serif':'Georgia, "Shabnam", serif'):familyId===2?(hasPersian?'"Shabnam", monospace':'monospace, "Shabnam"'):(hasPersian?'"Shabnam", Arial, sans-serif':'Arial, "Shabnam", sans-serif');
+      const familyCss=familyId===1?(hasPersian?'"Shabnam", Georgia, serif':'Georgia, "Shabnam", serif'):familyId===2?(hasPersian?'"Shabnam", monospace':'monospace, "Shabnam"'):(hasPersian?'"Shabnam", Arial, sans-serif':`${sansFamily}, "Shabnam", sans-serif`);
       ctx.save();ctx.beginPath();ctx.rect(x,y,bw,bh);ctx.clip();ctx.fillStyle=color;ctx.font=`${italic?'italic ':''}${weight} ${size}px ${familyCss}`;ctx.letterSpacing=spacing+'px';
       const metrics=ctx.measureText(label),ascent=metrics.fontBoundingBoxAscent??size*.8,descent=metrics.fontBoundingBoxDescent??size*.2;
       ctx.textAlign=align===1?'center':align===2?'right':'left';ctx.textBaseline='alphabetic';
