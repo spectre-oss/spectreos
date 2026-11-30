@@ -46,7 +46,12 @@ jobs:
           sudo apt-get install -y clang-22 lld-22 llvm-22 binutils-aarch64-linux-gnu bc bison flex kmod libelf-dev libssl-dev
       - name: Build and verify Sunfish kernel
         run: |
+          export PATH="/usr/lib/llvm-22/bin:/usr/sbin:/sbin:$PATH"
           export SPECTRE_OS_BUILD_DIR="$RUNNER_TEMP/sunfish"
+          for tool in clang ld.lld aarch64-linux-gnu-objcopy depmod; do
+            command -v "$tool" || { echo "Missing kernel build tool: $tool" >&2; exit 1; }
+          done
+          clang --version
           bash codes/os/spectre-nix/scripts/build-kernel.sh pixel-4a
           cd "$SPECTRE_OS_BUILD_DIR/kernel-pixel-4a/out"
           sha256sum -c SHA256SUMS
