@@ -32,6 +32,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check full image release prerequisites
+        id: image-inputs
+        env:
+          PIXEL_4A_FIRMWARE: ${{ vars.SUNFISH_FIRMWARE_PATH }}
+          PIXEL_4A_PACKAGING_INPUTS: ${{ vars.SUNFISH_PACKAGING_PATH }}
+          RELEASE_REQUESTED: ${{ github.event_name == 'issue_comment' || inputs.publish }}
+        run: |
+          missing=()
+          [[ -f codes/os/spectre-nix/default.nix ]] || missing+=('Sunfish NixOS port on the default branch')
+          [[ -n "$PIXEL_4A_FIRMWARE" ]] || missing+=('SUNFISH_FIRMWARE_PATH repository variable')
+          [[ -n "$PIXEL_4A_PACKAGING_INPUTS" ]] || missing+=('SUNFISH_PACKAGING_PATH repository variable')
+          if (( ${#missing[@]} )); then
+            printf 'Missing image release prerequisite: %s\n' "${missing[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [[ "$RELEASE_REQUESTED" == true ]]; then
+              echo '::error::Sunfish image release prerequisites are missing. See the run summary.'
+              exit 1
+            fi
+          else
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
         with:
           repository: spectre-oss/spectre-kernel
@@ -57,17 +77,6 @@ jobs:
           name: sunfish-kernel
           path: ${{ runner.temp }}/sunfish/kernel-pixel-4a/out/
           if-no-files-found: error
-      - name: Check whether the full image build is configured
-        id: image-inputs
-        env:
-          PIXEL_4A_FIRMWARE: ${{ vars.SUNFISH_FIRMWARE_PATH }}
-          PIXEL_4A_PACKAGING_INPUTS: ${{ vars.SUNFISH_PACKAGING_PATH }}
-        run: |
-          if [[ -f codes/os/spectre-nix/default.nix && -n "$PIXEL_4A_FIRMWARE" && -n "$PIXEL_4A_PACKAGING_INPUTS" ]]; then
-            echo 'ready=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'Full image build requires the Sunfish NixOS port and configured firmware and boot packaging inputs.' >> "$GITHUB_STEP_SUMMARY"
-          fi
 
   image:
     needs: kernel
