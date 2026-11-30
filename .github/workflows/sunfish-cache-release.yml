@@ -34,7 +34,6 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ inputs.tag || vars.SUNFISH_DRAFT_TAG }}
       KERNEL_RUN: ${{ inputs.kernel-run || vars.SUNFISH_KERNEL_RUN_ID }}
-      NIX_CACHE_KEY: ${{ vars.SUNFISH_NIX_CACHE_KEY }}
     steps:
       - name: Fetch and verify the draft and its CI kernel
         run: |
@@ -67,15 +66,24 @@ jobs:
             test "$(stat -c %s "candidate/$name")" = "$size"
             echo "$digest  candidate/$name" | sha256sum -c -
           done < <(jq -r '.boot[] | [.name,.size,.sha256] | @tsv' candidate/sunfish.json)
-      - name: Verify that the signed R2 closure can be restored
+      - name: Rebuild the image with the public Linux installer
+        env:
+          SPECTRE_SUNFISH_TEST_CACHE_KEY: ${{ vars.SUNFISH_NIX_CACHE_KEY }}
         run: |
-          : "${NIX_CACHE_KEY:?Configure the Sunfish Nix cache public key}"
-          sudo apt-get update
-          sudo apt-get install -y nix-bin
-          mapfile -t roots < <(jq -r '.plan.roots[]' candidate/sunfish.json)
-          nix --extra-experimental-features nix-command copy --from https://cache.spectre.foo \
-            --to "$RUNNER_TEMP/sunfish-store" --option trusted-public-keys "$NIX_CACHE_KEY" \
-            --option require-sigs true "${roots[@]}"
+          : "${SPECTRE_SUNFISH_TEST_CACHE_KEY:?Configure the Sunfish Nix cache public key}"
+          installer_tag="spectre-installer-10634a3ce11d"
+          binary="spectre-installer-wayland-linux-x86_64"
+          gh release download "$installer_tag" --dir installer --pattern "$binary"
+          digest=$(gh api "repos/$GH_REPO/releases/tags/$installer_tag" --jq             '.assets[] | select(.name == "spectre-installer-wayland-linux-x86_64") | .digest')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "${digest#sha256:}  installer/$binary" | sha256sum -c -
+          chmod +x "installer/$binary"
+          jq .plan candidate/sunfish.json > candidate/plan.json
+          rootfs=$("installer/$binary" --test-nix-cache candidate/plan.json "$RUNNER_TEMP/sunfish-store")
+          image="$RUNNER_TEMP/userdata.sparse"
+          "installer/$binary" --assemble-sunfish-boot candidate "$rootfs/rootfs.img" "$image"
+          test "$(stat -c %s "$image")" = "$(jq -r .image_size candidate/sunfish.json)"
+          echo "$(jq -r .image_sha256 candidate/sunfish.json)  $image" | sha256sum -c -
       - uses: actions/upload-artifact@v4
         with:
           name: verified-sunfish-manifest
