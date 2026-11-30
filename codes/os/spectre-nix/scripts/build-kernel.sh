@@ -95,7 +95,11 @@ case "$device" in
     install -m 644 "$build_dir/arch/arm64/boot/Image" "$stage_dir/Image"
     install -m 644 "$build_dir/arch/arm64/boot/dts/qcom/sm7150-google-sunfish.dtb" "$stage_dir/"
     install -m 644 "$build_dir/.config" "$stage_dir/config"
-    (cd "$stage_dir" && sha256sum Image vmlinuz sm7150-google-sunfish.dtb > SHA256SUMS)
+    (
+      cd "$stage_dir"
+      find Image vmlinuz sm7150-google-sunfish.dtb config lib -type f -print0 |
+        LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+    )
     echo "Pixel 4a kernel ($krel) built at $stage_dir"
     ;;
   *)

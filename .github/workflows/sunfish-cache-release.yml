@@ -1,0 +1,123 @@
+name: Publish a cached Sunfish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing draft Sunfish release tag
+        required: true
+      kernel-run:
+        description: Successful Sunfish kernel run used by the Nix build
+        required: true
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sunfish-cache-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.comment.body == '#release' &&
+      (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag || vars.SUNFISH_DRAFT_TAG }}
+      KERNEL_RUN: ${{ inputs.kernel-run || vars.SUNFISH_KERNEL_RUN_ID }}
+      NIX_CACHE_KEY: ${{ vars.SUNFISH_NIX_CACHE_KEY }}
+    steps:
+      - name: Fetch and verify the draft and its CI kernel
+        run: |
+          [[ "$TAG" =~ ^sunfish-v[0-9]+\.[0-9]+\.[0-9]+-[a-f0-9]{12}$ ]]
+          [[ "$KERNEL_RUN" =~ ^[0-9]+$ ]]
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh run view "$KERNEL_RUN" --json workflowName,jobs --jq \
+            'select(.workflowName=="Pixel 4a image build and release") | .jobs[] | select(.name=="kernel") | .conclusion' |
+            grep -qx success
+          gh run download "$KERNEL_RUN" --name sunfish-kernel --dir kernel
+          gh release download "$TAG" --dir candidate --pattern sunfish.json --pattern BOOTAA64.EFI \
+            --pattern spectreos.conf --pattern vmlinuz --pattern initrd --pattern sm7150-google-sunfish.dtb
+          cmp kernel/vmlinuz candidate/vmlinuz
+          cmp kernel/sm7150-google-sunfish.dtb candidate/sm7150-google-sunfish.dtb
+          jq -e --arg tag "$TAG" '
+            .schema == 2 and .product == "sunfish" and .tag == $tag and
+            .plan.schema == 1 and .plan.product == "sunfish" and
+            .plan.cache == "https://cache.spectre.foo" and
+            (.plan.roots == [.plan.recipe, .plan.system]) and
+            all(.plan.roots[]; test("^/nix/store/[0-9a-z]{32}-[A-Za-z0-9._+?=-]+$")) and
+            (.plan as $plan | $plan.roots | index($plan.output) | not) and
+            ([.boot[].name] | sort) == ["BOOTAA64.EFI","initrd","sm7150-google-sunfish.dtb","spectreos.conf","vmlinuz"] and
+            all(.boot[]; (.sha256 | test("^[a-f0-9]{64}$")) and (.size > 0)) and
+            (. as $release | all(.boot[]; .sha256 == $release.plan.boot_sha256[.name])) and
+            (.image_sha256 | test("^[a-f0-9]{64}$")) and
+            .image_size > 0 and .image_size <= 17179869184 and
+            .working_space >= .image_size and .working_space <= 137438953472
+          ' candidate/sunfish.json >/dev/null
+          while IFS=$'\t' read -r name size digest; do
+            test "$(stat -c %s "candidate/$name")" = "$size"
+            echo "$digest  candidate/$name" | sha256sum -c -
+          done < <(jq -r '.boot[] | [.name,.size,.sha256] | @tsv' candidate/sunfish.json)
+      - name: Verify that the signed R2 closure can be restored
+        run: |
+          : "${NIX_CACHE_KEY:?Configure the Sunfish Nix cache public key}"
+          sudo apt-get update
+          sudo apt-get install -y nix-bin
+          mapfile -t roots < <(jq -r '.plan.roots[]' candidate/sunfish.json)
+          nix --extra-experimental-features nix-command copy --from https://cache.spectre.foo \
+            --to "$RUNNER_TEMP/sunfish-store" --option trusted-public-keys "$NIX_CACHE_KEY" \
+            --option require-sigs true "${roots[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-sunfish-manifest
+          path: candidate/sunfish.json
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: sunfish-release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag || vars.SUNFISH_DRAFT_TAG }}
+      RELEASE_PUBLIC_KEY: ${{ vars.SUNFISH_RELEASE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-sunfish-manifest
+          path: verified
+      - name: Sign and publish the verified draft
+        env:
+          SIGNING_KEY: ${{ secrets.SUNFISH_RELEASE_SIGNING_KEY }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          : "${SIGNING_KEY:?Configure the Sunfish Ed25519 signing key}"
+          [[ "$RELEASE_PUBLIC_KEY" =~ ^[a-f0-9]{64}$ ]]
+          key="$RUNNER_TEMP/sunfish-signing.pem"
+          trap 'rm -- "$key"' EXIT
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          public=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
+          test "$public" = "$RELEASE_PUBLIC_KEY"
+          gh release download "$TAG" --dir live-draft --pattern sunfish.json --pattern BOOTAA64.EFI \
+            --pattern spectreos.conf --pattern vmlinuz --pattern initrd --pattern sm7150-google-sunfish.dtb
+          cmp live-draft/sunfish.json verified/sunfish.json
+          while IFS=$'\t' read -r name digest; do
+            echo "$digest  live-draft/$name" | sha256sum -c -
+          done < <(jq -r '.boot[] | [.name,.sha256] | @tsv' verified/sunfish.json)
+          openssl pkeyutl -sign -inkey "$key" -rawin -in verified/sunfish.json -out verified/sunfish.json.sig
+          test "$(stat -c %s verified/sunfish.json.sig)" = 64
+          gh release upload "$TAG" verified/sunfish.json.sig --clobber
+          gh release edit "$TAG" --draft=false --latest=false

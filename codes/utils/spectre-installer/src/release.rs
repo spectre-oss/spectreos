@@ -14,7 +14,7 @@ use tempfile::{NamedTempFile, TempDir};
 
 type Error = Box<dyn std::error::Error>;
 const REPO: &str = "spectre-oss/spectreos";
-const USERDATA: u64 = 0x1b65ffb000;
+use crate::sunfish_image::USERDATA;
 const IMAGE_LIMIT: u64 = 16 * 1024 * 1024 * 1024;
 const PART_LIMIT: u64 = 1536 * 1024 * 1024;
 
@@ -22,7 +22,7 @@ const PART_LIMIT: u64 = 1536 * 1024 * 1024;
 pub(crate) struct Release {
     pub tag_name: String,
     draft: bool,
-    prerelease: bool,
+    pub(crate) prerelease: bool,
     assets: Vec<Asset>,
 }
 
@@ -53,7 +53,42 @@ struct Part {
 }
 
 pub(crate) struct Image {
-    file: NamedTempFile,
+    file: File,
+}
+
+impl Image {
+    pub(crate) fn for_transfer(&self) -> io::Result<Self> {
+        Ok(Self {
+            file: self.file.try_clone()?,
+        })
+    }
+}
+
+#[cfg(feature = "bundled-nix")]
+#[derive(Deserialize)]
+struct CachedManifest {
+    product: String,
+    tag: String,
+    plan: crate::cached_image::CachePlan,
+    boot: Vec<Part>,
+    image_size: u64,
+    image_sha256: String,
+    working_space: u64,
+}
+
+#[cfg(feature = "bundled-nix")]
+fn verify_manifest_signature(public: &str, bytes: &[u8], signature: &[u8]) -> Result<(), Error> {
+    checked(
+        hex_digest(public),
+        "Malformed Sunfish release signing public key",
+    )?;
+    let mut key = [0; 32];
+    for (index, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&public[index * 2..index * 2 + 2], 16)?;
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+        .verify(bytes, signature)
+        .map_err(|_| "Sunfish release signature verification failed".into())
 }
 
 fn checked(condition: bool, message: &str) -> Result<(), Error> {
@@ -73,7 +108,7 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-pub(crate) fn list() -> Result<Vec<Release>, Error> {
+pub(crate) fn list(include_prereleases: bool) -> Result<Vec<Release>, Error> {
     let agent = agent();
     let response = agent
         .get(&format!(
@@ -88,7 +123,7 @@ pub(crate) fn list() -> Result<Vec<Release>, Error> {
         .into_iter()
         .filter(|r| {
             !r.draft
-                && !r.prerelease
+                && (include_prereleases || !r.prerelease)
                 && r.tag_name.starts_with("sunfish-v")
                 && r.tag_name
                     .bytes()
@@ -145,8 +180,19 @@ fn copy_checked(
 pub(crate) fn download(release: Release, progress: mpsc::Sender<u32>) -> Result<Image, Error> {
     let agent = agent();
     let tag = &release.tag_name;
-    let manifest: Manifest =
-        serde_json::from_reader(asset(&agent, tag, "sunfish.json")?.take(65536))?;
+    let mut bytes = Vec::new();
+    asset(&agent, tag, "sunfish.json")?
+        .take(65537)
+        .read_to_end(&mut bytes)?;
+    checked(bytes.len() <= 65536, "Release manifest is too large")?;
+    let metadata: serde_json::Value = serde_json::from_slice(&bytes)?;
+    if metadata["schema"].as_u64() == Some(2) {
+        #[cfg(feature = "bundled-nix")]
+        return download_cached(&agent, &release, &bytes, progress);
+        #[cfg(not(feature = "bundled-nix"))]
+        return Err("This Sunfish release needs an installer with bundled Nix".into());
+    }
+    let manifest: Manifest = serde_json::from_value(metadata)?;
     checked(
         manifest.commit.len() == 40 && manifest.commit.bytes().all(|b| b.is_ascii_hexdigit()),
         "Invalid source revision",
@@ -212,6 +258,114 @@ pub(crate) fn download(release: Release, progress: mpsc::Sender<u32>) -> Result<
         },
     )?;
     inspect(file.as_file_mut())?;
+    Ok(Image {
+        file: file.into_file(),
+    })
+}
+
+#[cfg(feature = "bundled-nix")]
+fn download_cached(
+    agent: &ureq::Agent,
+    release: &Release,
+    bytes: &[u8],
+    progress: mpsc::Sender<u32>,
+) -> Result<Image, Error> {
+    use std::path::PathBuf;
+    let tag = &release.tag_name;
+    let public = option_env!("SPECTRE_SUNFISH_RELEASE_PUBLIC_KEY")
+        .ok_or("This installer is missing the Sunfish release signing public key")?;
+    let mut signature = Vec::new();
+    asset(agent, tag, "sunfish.json.sig")?
+        .take(65)
+        .read_to_end(&mut signature)?;
+    verify_manifest_signature(public, bytes, &signature)?;
+    let manifest: CachedManifest = serde_json::from_slice(bytes)?;
+    let boot_files = [
+        "BOOTAA64.EFI",
+        "spectreos.conf",
+        "vmlinuz",
+        "initrd",
+        "sm7150-google-sunfish.dtb",
+    ];
+    checked(
+        manifest.product == "sunfish"
+            && manifest.tag == *tag
+            && manifest.plan.cache == "https://cache.spectre.foo"
+            && manifest.boot.len() == boot_files.len()
+            && manifest.plan.boot_sha256.len() == boot_files.len()
+            && manifest
+                .boot
+                .iter()
+                .all(|asset| manifest.plan.boot_sha256.get(&asset.name) == Some(&asset.sha256))
+            && (1..=IMAGE_LIMIT).contains(&manifest.image_size)
+            && (manifest.image_size..=128 * 1024 * 1024 * 1024).contains(&manifest.working_space)
+            && hex_digest(&manifest.image_sha256),
+        "Cached release manifest is incompatible with Pixel 4a",
+    )?;
+    let nix_key = option_env!("SPECTRE_SUNFISH_NIX_CACHE_KEY")
+        .ok_or("This installer is missing the Sunfish Nix cache public key")?;
+    let cache_dir = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|p| p.join(".cache"))
+        })
+        .ok_or("No user cache directory for the Sunfish Nix store")?
+        .join("spectreos-installer/sunfish");
+    let store = cache_dir.join("store");
+    std::fs::create_dir_all(&cache_dir)?;
+    let filesystem = rustix::fs::statvfs(&cache_dir)?;
+    let available = filesystem.f_bavail.saturating_mul(filesystem.f_frsize);
+    if available < manifest.working_space {
+        return Err(format!(
+            "This release needs {:.1} GiB free in the installer cache ({:.1} GiB available)",
+            manifest.working_space as f64 / (1 << 30) as f64,
+            available as f64 / (1 << 30) as f64
+        )
+        .into());
+    }
+    let work = TempDir::new_in(&cache_dir)?;
+    for (index, name) in boot_files.into_iter().enumerate() {
+        let part = manifest
+            .boot
+            .iter()
+            .find(|part| part.name == name)
+            .ok_or("Sunfish release is missing a boot asset")?;
+        checked(
+            (1..=PART_LIMIT).contains(&part.size) && hex_digest(&part.sha256),
+            "Invalid Sunfish boot asset metadata",
+        )?;
+        copy_checked(
+            asset(agent, tag, name)?,
+            File::create(work.path().join(name))?,
+            part.size,
+            &part.sha256,
+            |_| {},
+        )?;
+        let _ = progress.send((index as u32 + 1) * 5);
+    }
+    let root = crate::cached_image::restore_and_build(
+        &manifest.plan,
+        store.to_str().ok_or("Invalid Sunfish store path")?,
+        nix_key,
+        None,
+    )?;
+    let _ = progress.send(80);
+    let assembled = work.path().join("userdata.sparse");
+    crate::sunfish_image::assemble_boot(work.path(), &root.join("rootfs.img"), &assembled)?;
+    let mut file = File::open(assembled)?;
+    copy_checked(
+        &mut file,
+        io::sink(),
+        manifest.image_size,
+        &manifest.image_sha256,
+        |n| {
+            let _ = progress.send(80 + (20 * n / manifest.image_size) as u32);
+        },
+    )?;
+    inspect(&mut file)?;
     Ok(Image { file })
 }
 
@@ -234,6 +388,11 @@ impl Read for Concat {
         }
         Ok(0)
     }
+}
+
+pub(crate) fn check_sparse_image(path: &std::path::Path) -> Result<(), Error> {
+    inspect(&mut File::open(path)?)?;
+    Ok(())
 }
 
 fn inspect(file: &mut File) -> Result<(FileHeader, Vec<ChunkHeader>), Error> {
@@ -284,7 +443,7 @@ fn inspect(file: &mut File) -> Result<(FileHeader, Vec<ChunkHeader>), Error> {
 }
 
 pub(crate) fn flash(mut image: Image, progress: mpsc::Sender<u32>) -> Result<(), Error> {
-    let file = image.file.as_file_mut();
+    let file = &mut image.file;
     let (header, chunks) = inspect(file)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -361,4 +520,91 @@ async fn verified_phone() -> Result<NusbFastBoot, Error> {
         "Unexpected Pixel 4a userdata geometry",
     )?;
     Ok(phone)
+}
+
+#[cfg(all(test, feature = "bundled-nix"))]
+mod tests {
+    use super::{inspect, split_image, verify_manifest_signature};
+    use android_sparse_image::{ChunkHeader, ChunkType, FileHeader};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn fastboot_transfer_splits_preserve_payload_and_device_offsets() {
+        use super::USERDATA;
+        let block = NonZeroU32::new(4096).unwrap();
+        let blocks = (USERDATA / u64::from(block.get())) as u32;
+        let header = FileHeader {
+            block_size: block,
+            blocks,
+            chunks: 4,
+            checksum: 0,
+        };
+        let mut file = tempfile::tempfile().unwrap();
+        let raw: Vec<u8> = (0..4096 * 600).map(|i| (i / 4096) as u8).collect();
+        file.write_all(&header.to_bytes()).unwrap();
+        for (chunk, data) in [
+            (ChunkHeader::new_dontcare(2048), &[][..]),
+            (ChunkHeader::new_raw(600, block).unwrap(), &raw),
+            (ChunkHeader::new_fill(3), &[7, 23, 41, 58]),
+            (ChunkHeader::new_dontcare(blocks - 2651), &[][..]),
+        ] {
+            file.write_all(&chunk.to_bytes()).unwrap();
+            file.write_all(data).unwrap();
+        }
+        let (header, chunks) = inspect(&mut file).unwrap();
+        let limit = 1024 * 1024;
+        let splits = split_image(&header, &chunks, limit).unwrap();
+        assert!(splits.len() >= 3);
+        let mut next_raw = 2048;
+        let mut fills = 0;
+        for part in splits {
+            assert!(part.sparse_size() <= limit);
+            let mut offset = 0;
+            for chunk in part.chunks {
+                match chunk.header.chunk_type {
+                    ChunkType::Raw => {
+                        assert_eq!(offset, next_raw);
+                        file.seek(SeekFrom::Start(chunk.offset)).unwrap();
+                        let start = (offset as usize - 2048) * 4096;
+                        let mut data = vec![0; chunk.size as usize];
+                        file.read_exact(&mut data).unwrap();
+                        assert_eq!(data, raw[start..start + data.len()]);
+                        next_raw += chunk.header.chunk_size;
+                    }
+                    ChunkType::Fill => {
+                        assert_eq!(offset, 2648);
+                        file.seek(SeekFrom::Start(chunk.offset)).unwrap();
+                        let mut data = [0; 4];
+                        file.read_exact(&mut data).unwrap();
+                        assert_eq!(data, [7, 23, 41, 58]);
+                        fills += 1;
+                    }
+                    ChunkType::DontCare => {}
+                    ChunkType::Crc32 => panic!("unexpected CRC chunk"),
+                }
+                offset += chunk.header.chunk_size;
+            }
+            assert_eq!(offset, part.header.blocks);
+        }
+        assert_eq!(next_raw, 2648);
+        assert_eq!(fills, 1);
+    }
+
+    #[test]
+    fn cached_release_manifest_requires_signature_over_exact_bytes() {
+        let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        let public: String = key
+            .public_key()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let manifest = br#"{"schema":2,"product":"sunfish"}"#;
+        let signature = key.sign(manifest);
+        assert!(verify_manifest_signature(&public, manifest, signature.as_ref()).is_ok());
+        assert!(verify_manifest_signature(&public, b"{}", signature.as_ref()).is_err());
+        assert!(verify_manifest_signature(&public, manifest, &[0; 64]).is_err());
+    }
 }

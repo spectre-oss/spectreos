@@ -7,6 +7,11 @@ on:
       - codes/libs/ui/libbhoo/**
       - .github/workflows/installer-release.yml
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the installer to GitHub Releases
+        type: boolean
+        default: true
   issue_comment:
     types: [created]
 
@@ -30,12 +35,24 @@ jobs:
       - name: Set up Wayland build and smoke-test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libegl-mesa0 libwayland-dev libxkbcommon-dev weston
+          sudo apt-get install -y libegl1-mesa-dev libegl-mesa0 libwayland-dev libxkbcommon-dev nix-bin weston
           rustup update stable
+      - name: Fetch the pinned static Nix runtime
+        run: |
+          store="$RUNNER_TEMP/installer-nix-store"
+          package=/nix/store/s5lyajsi4x1h93pzz9b513g6hp3pbl0h-nix-static-x86_64-unknown-linux-musl-2.35.6
+          nix --extra-experimental-features nix-command copy --from https://cache.nixos.org --to "$store" --option require-sigs true "$package"
+          runtime="$store$package/bin/nix"
+          echo "0b47e5f737b6571c9a05c0be5894e03d7a5828ba226d31f49c426b6e3f26755a  $runtime" | sha256sum -c -
+          echo "SPECTRE_BUNDLED_NIX=$runtime" >> "$GITHUB_ENV"
       - name: Build the installer
         working-directory: codes/utils/spectre-installer
+        env:
+          SPECTRE_SUNFISH_RELEASE_PUBLIC_KEY: ${{ vars.SUNFISH_RELEASE_PUBLIC_KEY }}
+          SPECTRE_SUNFISH_NIX_CACHE_KEY: ${{ vars.SUNFISH_NIX_CACHE_KEY }}
         run: |
-          cargo +stable build --locked --release --features native-wayland --bin spectre-installer-wayland
+          cargo +stable test --locked --release --features bundled-nix --lib
+          cargo +stable build --locked --release --features bundled-nix --bin spectre-installer-wayland
           mkdir -p release
           install -m 755 target/release/spectre-installer-wayland release/spectre-installer-wayland-linux-x86_64
           cd release
@@ -61,7 +78,7 @@ jobs:
 
   publish:
     needs: build
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'issue_comment' || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-22.04
     permissions:
       contents: write

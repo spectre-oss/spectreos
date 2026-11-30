@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 pub fn run(
     smoke: bool,
     preview: bool,
+    include_prereleases: bool,
     mut probe: impl FnMut(&'static str) -> Detection + Send + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (requests, work) = mpsc::sync_channel::<(u64, &'static str)>(1);
@@ -49,7 +50,10 @@ pub fn run(
         log_open: true,
         ..View::default()
     };
-    let mut production = Production::default();
+    let mut production = Production {
+        include_prereleases,
+        ..Production::default()
+    };
     let mut generation = 0;
     let mut pending = false;
     let mut next_check = Instant::now();
@@ -504,11 +508,21 @@ impl View {
                     f,
                     8,
                     rect(x, footer.y + 8.0, 112.0, 38.0),
-                    "Start over",
+                    if production.flash_error.is_some() && production.image.is_some() {
+                        "Retry setup"
+                    } else {
+                        "Start over"
+                    },
                     true,
                     true,
                 ) {
-                    app.pending_page = Some(Page::Intro);
+                    app.pending_page = Some(
+                        if production.flash_error.take().is_some() && production.image.is_some() {
+                            Page::Fastboot
+                        } else {
+                            Page::Intro
+                        },
+                    );
                 }
                 return;
             }
@@ -946,6 +960,7 @@ impl<T: Send + 'static> Job<T> {
 
 #[derive(Default)]
 struct Production {
+    include_prereleases: bool,
     releases: Vec<release::Release>,
     lookup: Option<Job<Vec<release::Release>>>,
     looked_up: bool,
@@ -962,7 +977,10 @@ impl Production {
     fn lookup(&mut self) {
         if !self.looked_up {
             self.looked_up = true;
-            self.lookup = Some(Job::start(|_| release::list().map_err(|e| e.to_string())));
+            let include_prereleases = self.include_prereleases;
+            self.lookup = Some(Job::start(move |_| {
+                release::list(include_prereleases).map_err(|e| e.to_string())
+            }));
         }
     }
 
@@ -994,18 +1012,28 @@ impl Production {
         }
         if let Some(result) = Job::poll(&mut self.flash) {
             match result {
-                Ok(()) => app.progress = 100,
+                Ok(()) => {
+                    app.progress = 100;
+                    self.image = None;
+                }
                 Err(error) => self.flash_error = Some(error),
             }
         }
     }
 
     fn begin_flash(&mut self) -> bool {
-        let Some(image) = self.image.take() else {
+        let Some(image) = &self.image else {
             return false;
         };
         self.flash_error = None;
         self.confirm = false;
+        let image = match image.for_transfer() {
+            Ok(image) => image,
+            Err(error) => {
+                self.flash_error = Some(error.to_string());
+                return true;
+            }
+        };
         self.flash = Some(Job::start(move |progress| {
             release::flash(image, progress).map_err(|e| e.to_string())
         }));
@@ -1025,7 +1053,7 @@ impl Production {
         } else if self.lookup.is_some() {
             "Checking GitHub for Pixel 4a releases…"
         } else if self.download.is_some() {
-            "Downloading and verifying the SpectreOS image…"
+            "Preparing and verifying the SpectreOS image…"
         } else if let Some(error) = &self.error {
             error
         } else if self.releases.is_empty() {
@@ -1062,16 +1090,25 @@ impl Production {
             return;
         }
         for (i, release) in self.releases.iter().enumerate() {
+            let tag = release.tag_name.trim_start_matches("sunfish-v");
+            let prerelease_label;
+            let label = if release.prerelease {
+                prerelease_label = format!("{tag} · Prerelease");
+                prerelease_label.as_str()
+            } else {
+                tag
+            };
             if button(
                 f,
                 50 + i as u64,
                 rect(b.x, b.y + 133.0 + i as f32 * 48.0, b.width, 40.0),
-                release.tag_name.trim_start_matches("sunfish-v"),
+                label,
                 true,
                 true,
             ) {
                 let release = release.clone();
                 self.error = None;
+                self.image = None;
                 self.download_progress = 0;
                 self.download = Some(Job::start(move |progress| {
                     release::download(release, progress).map_err(|e| e.to_string())

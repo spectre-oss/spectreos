@@ -380,6 +380,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "fatfs"
+version = "0.4.0"
+source = "git+https://github.com/rafalh/rust-fatfs?rev=38b3a7950bf0e765e34286d1dfe76c519ee347e2#38b3a7950bf0e765e34286d1dfe76c519ee347e2"
+dependencies = [
+ "bitflags 2.13.2",
+ "log",
+]
+
+[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1656,9 +1665,13 @@ name = "spectre-installer"
 version = "0.1.0"
 dependencies = [
  "android-sparse-image",
+ "crc32fast",
  "fastboot-protocol",
+ "fatfs",
  "libbhoo",
  "png",
+ "ring",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",

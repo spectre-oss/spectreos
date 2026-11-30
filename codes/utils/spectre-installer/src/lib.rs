@@ -178,3 +178,9 @@ pub mod native;
 
 #[cfg(all(feature = "native-wayland", target_os = "linux"))]
 mod release;
+
+#[cfg(all(target_os = "linux", feature = "native-wayland"))]
+pub mod cached_image;
+
+#[cfg(all(target_os = "linux", feature = "native-wayland"))]
+pub mod sunfish_image;
