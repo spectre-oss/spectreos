@@ -43,14 +43,11 @@ jobs:
           curl --fail --silent --show-error https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor --output /usr/share/keyrings/llvm-archive.gpg
           echo 'deb [signed-by=/usr/share/keyrings/llvm-archive.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' | sudo tee /etc/apt/sources.list.d/llvm-22.list
           sudo apt-get update
-          sudo apt-get install -y clang-22 lld-22 llvm-22 binutils-aarch64-linux-gnu bc bison flex kmod libelf-dev libssl-dev
+          sudo apt-get install -y clang-22 lld-22 llvm-22 bc bison flex kmod libelf-dev libssl-dev zstd
       - name: Build and verify Sunfish kernel
         run: |
           export PATH="/usr/lib/llvm-22/bin:/usr/sbin:/sbin:$PATH"
           export SPECTRE_OS_BUILD_DIR="$RUNNER_TEMP/sunfish"
-          for tool in clang ld.lld aarch64-linux-gnu-objcopy depmod; do
-            command -v "$tool" || { echo "Missing kernel build tool: $tool" >&2; exit 1; }
-          done
           clang --version
           bash codes/os/spectre-nix/scripts/build-kernel.sh pixel-4a
           cd "$SPECTRE_OS_BUILD_DIR/kernel-pixel-4a/out"
@@ -92,7 +89,7 @@ jobs:
           test -s "$PIXEL_4A_PACKAGING_INPUTS/SHA256SUMS"
           test -s "$PIXEL_4A_PACKAGING_INPUTS/boot.tar.gz"
           test -s "$PIXEL_4A_PACKAGING_INPUTS/userdata-header.bin.gz"
-          for program in nix-build clang ld.lld depmod debugfs mcopy sfdisk mkfs.fat zstd; do
+          for program in nix-build depmod debugfs mcopy sfdisk mkfs.fat zstd; do
             command -v "$program"
           done
       - name: Build matched kernel and image

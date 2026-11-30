@@ -74,15 +74,11 @@ case "$device" in
     if [[ -d /usr/lib/llvm22/bin ]]; then
       export PATH="/usr/lib/llvm22/bin:$PATH"
     fi
-    command -v clang >/dev/null
-    command -v ld.lld >/dev/null
-    command -v aarch64-linux-gnu-objcopy >/dev/null
-    command -v depmod >/dev/null
-    # Keep a single compiler and configuration for the EFI kernel and every module.
-    tc=(LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- AR=aarch64-linux-gnu-ar
-        NM=aarch64-linux-gnu-nm OBJCOPY=aarch64-linux-gnu-objcopy
-        OBJDUMP=aarch64-linux-gnu-objdump READELF=aarch64-linux-gnu-readelf
-        STRIP=aarch64-linux-gnu-strip DEPMOD="$(command -v depmod)")
+    for tool in clang ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip depmod; do
+      command -v "$tool" >/dev/null || { echo "Missing Sunfish kernel build tool: $tool" >&2; exit 1; }
+    done
+    # Keep the compiler, linker, and ELF tools on the same LLVM toolchain.
+    tc=(LLVM=1 DEPMOD="$(command -v depmod)")
     export KBUILD_BUILD_USER=spectreos KBUILD_BUILD_HOST=sunfish
     make -C "$kdir" O="$build_dir" ARCH=arm64 "${tc[@]}" LOCALVERSION="" olddefconfig
     grep -qx 'CONFIG_CFI=y' "$build_dir/.config" || {
