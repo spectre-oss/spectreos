@@ -21,6 +21,9 @@ pub(crate) struct CachePlan {
     #[cfg(feature = "bundled-nix")]
     #[serde(default)]
     pub(crate) boot_sha256: std::collections::BTreeMap<String, String>,
+    #[cfg(feature = "bundled-nix")]
+    #[serde(default)]
+    pub(crate) local_firmware: bool,
 }
 
 fn store_path(value: &str) -> bool {

@@ -1,0 +1,359 @@
+use android_sparse_image::{ChunkHeader, ChunkType, FileHeader, HEADER_MAGIC};
+use sha2::{Digest, Sha256};
+use std::error::Error;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use zip::ZipArchive;
+
+const FACTORY_SHA256: &str = "aafe4e241ef283c6798166c2ac84181a01a7e92987c65a53503e175a4da897fd";
+const FACTORY_PREFIX: &str = "sunfish-tq3a.230805.001.s2";
+const RADIO: &str = "radio-sunfish-g7150-00112-230505-b-10075601.img";
+
+/// Extracts device-specific blobs from the pinned factory ZIP. Linux firmware
+/// such as ath10k and generic Adreno files belongs to the OS package set.
+pub fn extract(archive: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+    let mut file = File::open(archive).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "Expected the Google Pixel 4a factory ZIP at {}: {error}",
+                archive.display()
+            ),
+        )
+    })?;
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash)?;
+    if format!("{:x}", hash.finalize()) != FACTORY_SHA256 {
+        return Err("Expected the Google Pixel 4a TQ3A.230805.001.S2 factory ZIP".into());
+    }
+    file.rewind()?;
+    let mut factory = ZipArchive::new(file)?;
+    let work = tempfile::tempdir_in(
+        output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    )?;
+    let mut inner = tempfile::tempfile_in(work.path())?;
+    io::copy(
+        &mut factory.by_name(&format!("{FACTORY_PREFIX}/image-{FACTORY_PREFIX}.zip"))?,
+        &mut inner,
+    )?;
+    let mut partitions = ZipArchive::new(inner)?;
+    let mut vendor = tempfile::tempfile_in(work.path())?;
+    expand_vendor(&mut partitions.by_name("vendor.img")?, &mut vendor)?;
+    drop(partitions);
+    let fs = ext4_view::Ext4::load(Box::new(vendor))?;
+    let payload = work.path().join("firmware");
+    let qcom = payload.join("qcom/sm7150/google/sunfish");
+    let fingerprint = payload.join("qcom/sunfish");
+    fs::create_dir_all(&qcom)?;
+    fs::create_dir_all(&fingerprint)?;
+    let wifi = payload.join("ath10k/WCN3990/hw1.0");
+    fs::create_dir_all(&wifi)?;
+    let board = fs.read("/firmware/bdwlan-sunfish.bin")?;
+    fs::write(wifi.join("board-2.bin"), sunfish_wifi_board(&board)?)?;
+    for (name, source) in [
+        ("a615_zap.mbn", "a615_zap.elf"),
+        ("wlanmdsp.mbn", "wlanmdsp.mbn"),
+        ("adspr.jsn", "adspr.jsn"),
+        ("adsps.jsn", "adsps.jsn"),
+        ("adspua.jsn", "adspua.jsn"),
+        ("cdspr.jsn", "cdspr.jsn"),
+        ("modemuw.jsn", "modemuw.jsn"),
+    ] {
+        fs::write(
+            qcom.join(name),
+            fs.read(format!("/firmware/{source}").as_str())?,
+        )?;
+    }
+    for extension in [
+        "mdt", "b00", "b01", "b02", "b03", "b04", "b05", "b06", "b07",
+    ] {
+        let name = format!("fpctzappfingerprint.{extension}");
+        fs::write(
+            fingerprint.join(&name),
+            fs.read(format!("/firmware/{name}").as_str())?,
+        )?;
+    }
+    for name in ["adsp", "cdsp", "ipa_fws", "venus"] {
+        let bytes = merge_segments(name, |part| {
+            Ok(fs.read(format!("/firmware/{part}").as_str())?)
+        })?;
+        fs::write(qcom.join(format!("{name}.mbn")), bytes)?;
+    }
+
+    // The pinned FBPK v1 radio image has a single FAT16 modem partition at byte 140.
+    let mut radio = tempfile::tempfile_in(work.path())?;
+    io::copy(
+        &mut factory.by_name(&format!("{FACTORY_PREFIX}/{RADIO}"))?,
+        &mut radio,
+    )?;
+    let mut header = [0; 140];
+    radio.rewind()?;
+    radio.read_exact(&mut header)?;
+    if &header[..8] != b"FBPK\x01\0\0\0" || &header[88..94] != b"modem\0" {
+        return Err("Unexpected Sunfish radio layout".into());
+    }
+    let length = usize::try_from(u32::from_le_bytes(header[124..128].try_into()?))?;
+    if length != 0x046b1000 {
+        return Err("Unexpected Sunfish modem partition size".into());
+    }
+    let mut partition = vec![0; length];
+    radio.read_exact(&mut partition)?;
+    let fat = fatfs::FileSystem::new(io::Cursor::new(partition), fatfs::FsOptions::new())?;
+    let root = fat.root_dir();
+    let mut modem = |name: &str| -> Result<Vec<u8>, Box<dyn Error>> {
+        let mut bytes = Vec::new();
+        root.open_file(&format!("image/{name}"))?
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    fs::write(qcom.join("modem.mbn"), merge_segments("modem", &mut modem)?)?;
+    fs::write(qcom.join("modemr.jsn"), modem("modemr.jsn")?)?;
+    if output.exists() {
+        return Err("Firmware output directory already exists".into());
+    }
+    fs::rename(payload, output)?;
+    Ok(())
+}
+
+fn sunfish_wifi_board(board: &[u8]) -> io::Result<Vec<u8>> {
+    if board.len() != 26328 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Unexpected Sunfish Wi-Fi calibration size",
+        ));
+    }
+    // ath10k board API 2: one board record containing the name and data IEs.
+    fn append_ie(output: &mut Vec<u8>, id: u32, value: &[u8]) {
+        output.extend_from_slice(&id.to_le_bytes());
+        output.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        output.extend_from_slice(value);
+        output.resize(output.len().next_multiple_of(4), 0);
+    }
+    let mut entry = Vec::new();
+    append_ie(
+        &mut entry,
+        0,
+        b"bus=snoc,qmi-board-id=ff,qmi-chip-id=30224,variant=google_sunfish",
+    );
+    append_ie(&mut entry, 1, board);
+    let mut image = b"QCA-ATH10K-BOARD\0".to_vec();
+    image.resize(image.len().next_multiple_of(4), 0);
+    append_ie(&mut image, 0, &entry);
+    Ok(image)
+}
+
+fn expand_vendor(reader: &mut impl Read, output: &mut File) -> Result<(), Box<dyn Error>> {
+    let mut header = [0; 28];
+    reader.read_exact(&mut header)?;
+    if header[..4] != HEADER_MAGIC.to_le_bytes() {
+        output.write_all(&header)?;
+        io::copy(reader, output)?;
+        return Ok(());
+    }
+    let header = FileHeader::from_bytes(&header)?;
+    let mut offset = 0;
+    for _ in 0..header.chunks {
+        let mut bytes = [0; 12];
+        reader.read_exact(&mut bytes)?;
+        let chunk = ChunkHeader::from_bytes(&bytes)?;
+        let size = chunk.out_size(&header);
+        offset += size;
+        if offset > header.total_size() {
+            return Err("Vendor sparse chunk exceeds the image size".into());
+        }
+        match chunk.chunk_type {
+            ChunkType::Raw if chunk.data_size() == size => {
+                if io::copy(&mut reader.take(size), output)? != size {
+                    return Err("Truncated vendor sparse data".into());
+                }
+            }
+            ChunkType::Fill if chunk.data_size() == 4 && size % 4 == 0 => {
+                let mut fill = [0; 4];
+                reader.read_exact(&mut fill)?;
+                let mut buffer = [0; 65536];
+                for block in buffer.chunks_exact_mut(4) {
+                    block.copy_from_slice(&fill);
+                }
+                let mut remaining = size;
+                while remaining > 0 {
+                    let count = remaining.min(buffer.len() as u64) as usize;
+                    output.write_all(&buffer[..count])?;
+                    remaining -= count as u64;
+                }
+            }
+            ChunkType::DontCare if chunk.data_size() == 0 => {
+                output.seek(SeekFrom::Start(offset))?;
+            }
+            ChunkType::Crc32 if size == 0 && chunk.data_size() == 4 => {
+                reader.read_exact(&mut [0; 4])?;
+            }
+            _ => return Err("Invalid vendor sparse chunk".into()),
+        }
+    }
+    if offset != header.total_size() {
+        return Err("Vendor sparse image is incomplete".into());
+    }
+    output.set_len(offset)?;
+    Ok(())
+}
+
+fn merge_segments(
+    name: &str,
+    mut read: impl FnMut(&str) -> Result<Vec<u8>, Box<dyn Error>>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let image = read(&format!("{name}.mdt"))?;
+    if image.len() < 52 || &image[..6] != b"\x7fELF\x01\x01" {
+        return Err(format!("{name}: expected little-endian ELF32 firmware").into());
+    }
+    let table = u32::from_le_bytes(image[28..32].try_into()?) as usize;
+    let entry_size = u16::from_le_bytes(image[42..44].try_into()?) as usize;
+    let count = u16::from_le_bytes(image[44..46].try_into()?) as usize;
+    if entry_size != 32 || table + count * entry_size > image.len() {
+        return Err(format!("{name}: invalid firmware program headers").into());
+    }
+    let headers = image;
+    let mut image = Vec::new();
+    for index in 0..count {
+        let entry = table + index * entry_size;
+        let offset = u32::from_le_bytes(headers[entry + 4..entry + 8].try_into()?) as usize;
+        let size = u32::from_le_bytes(headers[entry + 16..entry + 20].try_into()?) as usize;
+        if size == 0 {
+            continue;
+        }
+        let end = offset
+            .checked_add(size)
+            .filter(|end| *end <= 128 * 1024 * 1024)
+            .ok_or("Firmware segment exceeds the supported size")?;
+        let segment = read(&format!("{name}.b{index:02}"))?;
+        if segment.len() != size {
+            return Err(format!("{name}: segment {index} has an unexpected size").into());
+        }
+        if end > image.len() {
+            image.resize(end, 0);
+        }
+        image[offset..end].copy_from_slice(&segment);
+    }
+    Ok(image)
+}
+
+/// The kernel unpacks concatenated initramfs archives in order. The base
+/// initrd stays byte-for-byte unchanged and the firmware is added locally.
+pub fn append_to_initrd(payload: &Path, initrd: &Path) -> io::Result<()> {
+    let mut initrd = fs::OpenOptions::new().append(true).open(initrd)?;
+    let len = initrd.metadata()?.len();
+    initrd.write_all(&[0; 3][..((4 - len % 4) % 4) as usize])?;
+    let mut inode = 1;
+    for dir in ["var", "var/lib"] {
+        write_entry(&mut initrd, &mut inode, dir, 0o040755, &[])?;
+    }
+    write_tree(&mut initrd, &mut inode, payload, "var/lib/sunfish-firmware")?;
+    write_entry(&mut initrd, &mut inode, "TRAILER!!!", 0, &[])?;
+    initrd.sync_all()
+}
+
+fn write_tree(output: &mut File, inode: &mut u32, dir: &Path, prefix: &str) -> io::Result<()> {
+    write_entry(output, inode, prefix, 0o040755, &[])?;
+    let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let file_name = entry.file_name();
+        let name = file_name.to_str().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Firmware path is not UTF-8")
+        })?;
+        let path = format!("{prefix}/{name}");
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            write_tree(output, inode, &entry.path(), &path)?;
+        } else if ty.is_file() {
+            write_entry(output, inode, &path, 0o100644, &fs::read(entry.path())?)?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid firmware file type",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn write_entry(
+    output: &mut File,
+    inode: &mut u32,
+    name: &str,
+    mode: u32,
+    data: &[u8],
+) -> io::Result<()> {
+    let fields = [
+        *inode,
+        mode,
+        0,
+        0,
+        1,
+        0,
+        data.len() as u32,
+        0,
+        0,
+        0,
+        0,
+        name.len() as u32 + 1,
+        0,
+    ];
+    *inode += 1;
+    output.write_all(b"070701")?;
+    for field in fields {
+        write!(output, "{field:08x}")?;
+    }
+    output.write_all(name.as_bytes())?;
+    output.write_all(&[0; 4][..1 + (4 - (111 + name.len()) % 4) % 4])?;
+    output.write_all(data)?;
+    output.write_all(&[0; 3][..(4 - data.len() % 4) % 4])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initrd_overlay_keeps_base_and_starts_newc_on_an_aligned_boundary() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let initrd = temp.path().join("initrd");
+        let payload = temp.path().join("firmware");
+        fs::create_dir(&payload)?;
+        fs::write(payload.join("sample.bin"), b"sample")?;
+        fs::write(&initrd, b"old")?;
+        append_to_initrd(&payload, &initrd)?;
+
+        let bytes = fs::read(initrd)?;
+        assert_eq!(&bytes[..4], b"old\0");
+        let mut offset = 4;
+        for (name, data) in [
+            ("var", b"".as_slice()),
+            ("var/lib", b"".as_slice()),
+            ("var/lib/sunfish-firmware", b"".as_slice()),
+            ("var/lib/sunfish-firmware/sample.bin", b"sample".as_slice()),
+            ("TRAILER!!!", b"".as_slice()),
+        ] {
+            assert_eq!(offset % 4, 0);
+            let header = &bytes[offset..offset + 110];
+            assert_eq!(&header[..6], b"070701");
+            let field = |start| {
+                usize::from_str_radix(std::str::from_utf8(&header[start..start + 8]).unwrap(), 16)
+                    .unwrap()
+            };
+            assert_eq!(field(54), data.len());
+            assert_eq!(field(94), name.len() + 1);
+            let start = offset + 110;
+            assert_eq!(&bytes[start..start + name.len()], name.as_bytes());
+            assert_eq!(bytes[start + name.len()], 0);
+            let data_start = (start + name.len() + 1).next_multiple_of(4);
+            assert_eq!(&bytes[data_start..data_start + data.len()], data);
+            offset = (data_start + data.len()).next_multiple_of(4);
+        }
+        assert_eq!(offset, bytes.len());
+        Ok(())
+    }
+}

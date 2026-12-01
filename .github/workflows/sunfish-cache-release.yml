@@ -49,7 +49,7 @@ jobs:
           cmp kernel/vmlinuz candidate/vmlinuz
           cmp kernel/sm7150-google-sunfish.dtb candidate/sm7150-google-sunfish.dtb
           jq -e --arg tag "$TAG" '
-            .schema == 2 and .product == "sunfish" and .tag == $tag and
+            ((.schema == 2 and (.plan.local_firmware | not)) or (.schema == 3 and .plan.local_firmware == true)) and .product == "sunfish" and .tag == $tag and
             .plan.schema == 1 and .plan.product == "sunfish" and
             .plan.cache == "https://cache.spectre.foo" and
             (.plan.roots == [.plan.recipe, .plan.system]) and
@@ -58,9 +58,10 @@ jobs:
             ([.boot[].name] | sort) == ["BOOTAA64.EFI","initrd","sm7150-google-sunfish.dtb","spectreos.conf","vmlinuz"] and
             all(.boot[]; (.sha256 | test("^[a-f0-9]{64}$")) and (.size > 0)) and
             (. as $release | all(.boot[]; .sha256 == $release.plan.boot_sha256[.name])) and
-            (.image_sha256 | test("^[a-f0-9]{64}$")) and
-            .image_size > 0 and .image_size <= 17179869184 and
-            .working_space >= .image_size and .working_space <= 137438953472
+            ((.schema == 3 and .image_size == null and .image_sha256 == null) or
+             ((.image_sha256 | test("^[a-f0-9]{64}$")) and
+              .image_size > 0 and .image_size <= 17179869184 and .working_space >= .image_size)) and
+            .working_space > 0 and .working_space <= 137438953472
           ' candidate/sunfish.json >/dev/null
           while IFS=$'\t' read -r name size digest; do
             test "$(stat -c %s "candidate/$name")" = "$size"
@@ -82,12 +83,26 @@ jobs:
           rootfs=$("installer/$binary" --test-nix-cache candidate/plan.json "$RUNNER_TEMP/sunfish-store")
           image="$RUNNER_TEMP/userdata.sparse"
           "installer/$binary" --assemble-sunfish-boot candidate "$rootfs/rootfs.img" "$image"
-          test "$(stat -c %s "$image")" = "$(jq -r .image_size candidate/sunfish.json)"
-          echo "$(jq -r .image_sha256 candidate/sunfish.json)  $image" | sha256sum -c -
+          mkdir verified
+          cp candidate/sunfish.json verified/original.json
+          size=$(stat -c %s "$image")
+          hash=$(sha256sum < "$image")
+          digest=${hash%% *}
+          if jq -e '.schema == 3 and .image_size == null' candidate/sunfish.json >/dev/null; then
+            jq -e --argjson size "$size" --arg digest "$digest" '
+              select($size > 0 and $size <= 17179869184 and .working_space >= $size) |
+              .image_size = $size | .image_sha256 = $digest
+            ' candidate/sunfish.json > verified/sunfish.json
+          else
+            jq -e --argjson size "$size" --arg digest "$digest" '
+              select(.image_size == $size and .image_sha256 == $digest)
+            ' candidate/sunfish.json > /dev/null
+            cp candidate/sunfish.json verified/sunfish.json
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: verified-sunfish-manifest
-          path: candidate/sunfish.json
+          path: verified/
           if-no-files-found: error
 
   publish:
@@ -121,11 +136,11 @@ jobs:
           test "$public" = "$RELEASE_PUBLIC_KEY"
           gh release download "$TAG" --dir live-draft --pattern sunfish.json --pattern BOOTAA64.EFI \
             --pattern spectreos.conf --pattern vmlinuz --pattern initrd --pattern sm7150-google-sunfish.dtb
-          cmp live-draft/sunfish.json verified/sunfish.json
+          cmp live-draft/sunfish.json verified/original.json
           while IFS=$'\t' read -r name digest; do
             echo "$digest  live-draft/$name" | sha256sum -c -
           done < <(jq -r '.boot[] | [.name,.sha256] | @tsv' verified/sunfish.json)
           openssl pkeyutl -sign -inkey "$key" -rawin -in verified/sunfish.json -out verified/sunfish.json.sig
           test "$(stat -c %s verified/sunfish.json.sig)" = 64
-          gh release upload "$TAG" verified/sunfish.json.sig --clobber
+          gh release upload "$TAG" verified/sunfish.json verified/sunfish.json.sig --clobber
           gh release edit "$TAG" --draft=false --latest=false

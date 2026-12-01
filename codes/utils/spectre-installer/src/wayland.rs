@@ -4,6 +4,13 @@ mod usb;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let mode = args.next();
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--extract-sunfish-firmware")) {
+        let paths = args.map(std::path::PathBuf::from).collect::<Vec<_>>();
+        let [archive, output] = paths.as_slice() else {
+            return Err("Usage: --extract-sunfish-firmware FACTORY_ZIP OUTPUT_DIRECTORY".into());
+        };
+        return spectre_installer::sunfish_firmware::extract(archive, output);
+    }
     if mode.as_deref() == Some(std::ffi::OsStr::new("--assemble-sunfish-boot")) {
         let paths = args.map(std::path::PathBuf::from).collect::<Vec<_>>();
         let [boot, root, output] = paths.as_slice() else {
@@ -58,10 +65,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let smoke = std::env::args_os().any(|arg| arg == "--smoke-test");
     let preview = std::env::args_os().any(|arg| arg == "--preview");
     let include_prereleases = std::env::args_os().any(|arg| arg == "--include-prereleases");
+    let mut launch_args = std::env::args_os().skip(1);
+    let factory_zip = launch_args
+        .find(|arg| arg == "--factory-zip")
+        .map(|_| launch_args.next().ok_or("Usage: --factory-zip PATH"))
+        .transpose()?
+        .map(std::path::PathBuf::from);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?;
-    spectre_installer::native::run(smoke, preview, include_prereleases, move |product| {
-        runtime.block_on(usb::detect(product))
-    })
+    spectre_installer::native::run(
+        smoke,
+        preview,
+        include_prereleases,
+        factory_zip,
+        move |product| runtime.block_on(usb::detect(product)),
+    )
 }

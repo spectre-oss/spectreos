@@ -177,7 +177,11 @@ fn copy_checked(
     Ok(())
 }
 
-pub(crate) fn download(release: Release, progress: mpsc::Sender<u32>) -> Result<Image, Error> {
+pub(crate) fn download(
+    release: Release,
+    progress: mpsc::Sender<u32>,
+    factory_zip: Option<std::path::PathBuf>,
+) -> Result<Image, Error> {
     let agent = agent();
     let tag = &release.tag_name;
     let mut bytes = Vec::new();
@@ -186,9 +190,22 @@ pub(crate) fn download(release: Release, progress: mpsc::Sender<u32>) -> Result<
         .read_to_end(&mut bytes)?;
     checked(bytes.len() <= 65536, "Release manifest is too large")?;
     let metadata: serde_json::Value = serde_json::from_slice(&bytes)?;
-    if metadata["schema"].as_u64() == Some(2) {
+    #[cfg(not(feature = "bundled-nix"))]
+    let _ = factory_zip;
+    let local_firmware = metadata["schema"].as_u64() == Some(3);
+    if metadata["schema"].as_u64() == Some(2) || local_firmware {
         #[cfg(feature = "bundled-nix")]
-        return download_cached(&agent, &release, &bytes, progress);
+        return download_cached(
+            &agent,
+            &release,
+            &bytes,
+            progress,
+            if local_firmware {
+                Some(factory_zip.ok_or("Download the official Pixel 4a TQ3A.230805.001.S2 factory ZIP, then enter its path.")?)
+            } else {
+                None
+            },
+        );
         #[cfg(not(feature = "bundled-nix"))]
         return Err("This Sunfish release needs an installer with bundled Nix".into());
     }
@@ -269,6 +286,7 @@ fn download_cached(
     release: &Release,
     bytes: &[u8],
     progress: mpsc::Sender<u32>,
+    factory_zip: Option<std::path::PathBuf>,
 ) -> Result<Image, Error> {
     use std::path::PathBuf;
     let tag = &release.tag_name;
@@ -291,6 +309,7 @@ fn download_cached(
         manifest.product == "sunfish"
             && manifest.tag == *tag
             && manifest.plan.cache == "https://cache.spectre.foo"
+            && manifest.plan.local_firmware == factory_zip.is_some()
             && manifest.boot.len() == boot_files.len()
             && manifest.plan.boot_sha256.len() == boot_files.len()
             && manifest
@@ -327,6 +346,10 @@ fn download_cached(
         .into());
     }
     let work = TempDir::new_in(&cache_dir)?;
+    let firmware = work.path().join("firmware");
+    if let Some(archive) = factory_zip.as_ref() {
+        crate::sunfish_firmware::extract(archive, &firmware)?;
+    }
     for (index, name) in boot_files.into_iter().enumerate() {
         let part = manifest
             .boot
@@ -355,7 +378,7 @@ fn download_cached(
     let _ = progress.send(80);
     let assembled = work.path().join("userdata.sparse");
     crate::sunfish_image::assemble_boot(work.path(), &root.join("rootfs.img"), &assembled)?;
-    let mut file = File::open(assembled)?;
+    let mut file = File::open(&assembled)?;
     copy_checked(
         &mut file,
         io::sink(),
@@ -365,6 +388,13 @@ fn download_cached(
             let _ = progress.send(80 + (20 * n / manifest.image_size) as u32);
         },
     )?;
+    if factory_zip.is_some() {
+        drop(file);
+        std::fs::remove_file(&assembled)?;
+        crate::sunfish_firmware::append_to_initrd(&firmware, &work.path().join("initrd"))?;
+        crate::sunfish_image::assemble_boot(work.path(), &root.join("rootfs.img"), &assembled)?;
+        file = File::open(&assembled)?;
+    }
     inspect(&mut file)?;
     Ok(Image { file })
 }

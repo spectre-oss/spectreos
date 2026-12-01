@@ -8,6 +8,7 @@ pub fn run(
     smoke: bool,
     preview: bool,
     include_prereleases: bool,
+    factory_zip: Option<std::path::PathBuf>,
     mut probe: impl FnMut(&'static str) -> Detection + Send + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (requests, work) = mpsc::sync_channel::<(u64, &'static str)>(1);
@@ -52,6 +53,7 @@ pub fn run(
     };
     let mut production = Production {
         include_prereleases,
+        factory_zip,
         ..Production::default()
     };
     let mut generation = 0;
@@ -960,6 +962,8 @@ impl<T: Send + 'static> Job<T> {
 
 #[derive(Default)]
 struct Production {
+    factory_zip: Option<std::path::PathBuf>,
+    factory_zip_entry: String,
     include_prereleases: bool,
     releases: Vec<release::Release>,
     lookup: Option<Job<Vec<release::Release>>>,
@@ -1089,6 +1093,37 @@ impl Production {
             );
             return;
         }
+        let needs_archive = self.error.as_deref().is_some_and(|error| {
+            error.starts_with("Download the official Pixel 4a")
+                || error.starts_with("Expected the Google Pixel 4a")
+        });
+        if needs_archive {
+            f.text_field_at(
+                56,
+                rect(b.x, b.y + 130.0, b.width, 40.0),
+                "Path to the Google factory ZIP",
+                &self.factory_zip_entry,
+                false,
+                false,
+            );
+            if f.focused_id() == Some(56)
+                && let Some(input) = f.input().key.filter(|key| key.pressed)
+            {
+                match input.key {
+                    Key::Character('\u{8}') => {
+                        self.factory_zip_entry.pop();
+                    }
+                    Key::Character(c) if !c.is_control() && self.factory_zip_entry.len() < 4096 => {
+                        self.factory_zip_entry.push(c);
+                    }
+                    Key::Space if self.factory_zip_entry.len() < 4096 => {
+                        self.factory_zip_entry.push(' ')
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let release_y = b.y + if needs_archive { 180.0 } else { 133.0 };
         for (i, release) in self.releases.iter().enumerate() {
             let tag = release.tag_name.trim_start_matches("sunfish-v");
             let prerelease_label;
@@ -1101,17 +1136,23 @@ impl Production {
             if button(
                 f,
                 50 + i as u64,
-                rect(b.x, b.y + 133.0 + i as f32 * 48.0, b.width, 40.0),
+                rect(b.x, release_y + i as f32 * 48.0, b.width, 40.0),
                 label,
                 true,
                 true,
             ) {
                 let release = release.clone();
+                let entered = self.factory_zip_entry.trim();
+                let factory_zip = if entered.is_empty() {
+                    self.factory_zip.clone()
+                } else {
+                    Some(std::path::PathBuf::from(entered))
+                };
                 self.error = None;
                 self.image = None;
                 self.download_progress = 0;
                 self.download = Some(Job::start(move |progress| {
-                    release::download(release, progress).map_err(|e| e.to_string())
+                    release::download(release, progress, factory_zip).map_err(|e| e.to_string())
                 }));
                 return;
             }

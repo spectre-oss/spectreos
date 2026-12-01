@@ -184,3 +184,5 @@ pub mod cached_image;
 
 #[cfg(all(target_os = "linux", feature = "native-wayland"))]
 pub mod sunfish_image;
+#[cfg(all(feature = "native-wayland", not(target_arch = "wasm32")))]
+pub mod sunfish_firmware;
