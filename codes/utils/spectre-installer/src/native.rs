@@ -530,7 +530,11 @@ impl View {
             }
             let previous = match app.page {
                 Page::Phone => Some(Page::Intro),
-                Page::Version if production.download.is_none() => Some(Page::Phone),
+                Page::Version
+                    if production.download.is_none() && production.archive_picker.is_none() =>
+                {
+                    Some(Page::Phone)
+                }
                 Page::Fastboot => Some(Page::Version),
                 _ => None,
             };
@@ -963,7 +967,8 @@ impl<T: Send + 'static> Job<T> {
 #[derive(Default)]
 struct Production {
     factory_zip: Option<std::path::PathBuf>,
-    factory_zip_entry: String,
+    archive_picker: Option<Job<Option<std::path::PathBuf>>>,
+    selected_release: Option<release::Release>,
     include_prereleases: bool,
     releases: Vec<release::Release>,
     lookup: Option<Job<Vec<release::Release>>>,
@@ -999,6 +1004,18 @@ impl Production {
             && let Some(progress) = job.progress.try_iter().last()
         {
             self.download_progress = progress;
+        }
+        if let Some(result) = Job::poll(&mut self.archive_picker) {
+            match result {
+                Ok(Some(path)) => {
+                    self.factory_zip = Some(path);
+                    if let Some(release) = self.selected_release.clone() {
+                        self.prepare_release(release);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => self.error = Some(error),
+            }
         }
         if let Some(result) = Job::poll(&mut self.download) {
             match result {
@@ -1042,6 +1059,17 @@ impl Production {
             release::flash(image, progress).map_err(|e| e.to_string())
         }));
         true
+    }
+
+    fn prepare_release(&mut self, release: release::Release) {
+        self.selected_release = Some(release.clone());
+        let factory_zip = self.factory_zip.clone();
+        self.error = None;
+        self.image = None;
+        self.download_progress = 0;
+        self.download = Some(Job::start(move |progress| {
+            release::download(release, progress, factory_zip).map_err(|e| e.to_string())
+        }));
     }
 
     fn draw_versions(&mut self, f: &mut Frame<'_>, app: &Installer, b: Rect, size: f32) {
@@ -1098,32 +1126,29 @@ impl Production {
                 || error.starts_with("Expected the Google Pixel 4a")
         });
         if needs_archive {
-            f.text_field_at(
+            let open = self.archive_picker.is_some();
+            if button(
+                f,
                 56,
                 rect(b.x, b.y + 130.0, b.width, 40.0),
-                "Path to the Google factory ZIP",
-                &self.factory_zip_entry,
-                false,
-                false,
-            );
-            if f.focused_id() == Some(56)
-                && let Some(input) = f.input().key.filter(|key| key.pressed)
+                if open {
+                    "Waiting for file selection…"
+                } else {
+                    "Choose factory ZIP…"
+                },
+                true,
+                !open,
+            ) && !open
             {
-                match input.key {
-                    Key::Character('\u{8}') => {
-                        self.factory_zip_entry.pop();
-                    }
-                    Key::Character(c) if !c.is_control() && self.factory_zip_entry.len() < 4096 => {
-                        self.factory_zip_entry.push(c);
-                    }
-                    Key::Space if self.factory_zip_entry.len() < 4096 => {
-                        self.factory_zip_entry.push(' ')
-                    }
-                    _ => {}
-                }
+                self.archive_picker = Some(Job::start(|_| {
+                    Ok(rfd::FileDialog::new()
+                        .set_title("Select the Google Pixel 4a factory ZIP")
+                        .add_filter("Factory ZIP", &["zip"])
+                        .pick_file())
+                }));
             }
+            return;
         }
-        let release_y = b.y + if needs_archive { 180.0 } else { 133.0 };
         for (i, release) in self.releases.iter().enumerate() {
             let tag = release.tag_name.trim_start_matches("sunfish-v");
             let prerelease_label;
@@ -1136,24 +1161,12 @@ impl Production {
             if button(
                 f,
                 50 + i as u64,
-                rect(b.x, release_y + i as f32 * 48.0, b.width, 40.0),
+                rect(b.x, b.y + 133.0 + i as f32 * 48.0, b.width, 40.0),
                 label,
                 true,
                 true,
             ) {
-                let release = release.clone();
-                let entered = self.factory_zip_entry.trim();
-                let factory_zip = if entered.is_empty() {
-                    self.factory_zip.clone()
-                } else {
-                    Some(std::path::PathBuf::from(entered))
-                };
-                self.error = None;
-                self.image = None;
-                self.download_progress = 0;
-                self.download = Some(Job::start(move |progress| {
-                    release::download(release, progress, factory_zip).map_err(|e| e.to_string())
-                }));
+                self.prepare_release(release.clone());
                 return;
             }
         }

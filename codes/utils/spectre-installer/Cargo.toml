@@ -15,7 +15,7 @@ bhoo = { package = "libbhoo", path = "../../libs/ui/libbhoo", default-features =
 [features]
 embedded-ui = []
 bundled-nix = ["native-wayland", "dep:ring", "dep:rustix"]
-native-wayland = ["bhoo/wayland", "dep:png", "dep:tempfile", "dep:android-sparse-image", "dep:ureq", "dep:serde", "dep:serde_json", "dep:sha2", "dep:zstd", "dep:crc32fast", "dep:fatfs", "dep:ext4-view", "dep:zip"]
+native-wayland = ["bhoo/wayland", "dep:png", "dep:tempfile", "dep:android-sparse-image", "dep:ureq", "dep:serde", "dep:serde_json", "dep:sha2", "dep:zstd", "dep:crc32fast", "dep:fatfs", "dep:ext4-view", "dep:zip", "dep:rfd"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 android-sparse-image = { path = "vendor/android-sparse-image", optional = true }
@@ -29,6 +29,7 @@ ring = { version = "0.17", optional = true }
 rustix = { version = "1", features = ["fs"], optional = true }
 fatfs = { git = "https://github.com/rafalh/rust-fatfs", rev = "38b3a7950bf0e765e34286d1dfe76c519ee347e2", default-features = false, features = ["std", "alloc", "lfn", "unicode"], optional = true }
 fastboot-protocol = { path = "vendor/fastboot-protocol" }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"], optional = true }
 ext4-view = { version = "1", features = ["std"], optional = true }
 zip = { version = "4", default-features = false, features = ["deflate"], optional = true }
 png = { version = "0.18", optional = true }

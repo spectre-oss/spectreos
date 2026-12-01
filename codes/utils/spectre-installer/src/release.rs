@@ -201,7 +201,7 @@ pub(crate) fn download(
             &bytes,
             progress,
             if local_firmware {
-                Some(factory_zip.ok_or("Download the official Pixel 4a TQ3A.230805.001.S2 factory ZIP, then enter its path.")?)
+                Some(factory_zip.ok_or("Download the official Pixel 4a TQ3A.230805.001.S2 factory ZIP, then select the ZIP.")?)
             } else {
                 None
             },
