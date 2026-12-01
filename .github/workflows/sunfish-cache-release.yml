@@ -70,6 +70,12 @@ jobs:
             test "$(stat -c %s "candidate/$name")" = "$size"
             echo "$digest  candidate/$name" | sha256sum -c -
           done < <(jq -r '.boot[] | [.name,.size,.sha256] | @tsv' candidate/sunfish.json)
+      - name: Enable the user namespace required by the private Nix store
+        run: |
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          unshare --user --map-root-user --mount true
       - name: Rebuild the image with the public Linux installer
         env:
           SPECTRE_SUNFISH_TEST_CACHE_KEY: ${{ vars.SUNFISH_NIX_CACHE_KEY }}
