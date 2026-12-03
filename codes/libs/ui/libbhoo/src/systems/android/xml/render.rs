@@ -1,5 +1,116 @@
 use super::*;
 
+fn contains_motion_scene(node: &Node, state: &LayoutState) -> bool {
+    state.motion_scenes.contains_key(node.id)
+        || node.children.iter().any(|child| contains_motion_scene(child, state))
+}
+
+// Rendering normally skips the children of an invisible container, although
+// Android's layout retains them. Collect only ancestors of layout targets;
+// the special probe must never change the normal hit-test geometry.
+fn invisible_collision_ancestors(node: &'static Node, target: &str, state: &LayoutState, out: &mut Vec<usize>) -> bool {
+    if node.id == target { return true; }
+    let found = node.children.iter().any(|child| invisible_collision_ancestors(child, target, state, out));
+    if found && node.effective_visibility(state) == Visibility::Invisible {
+        out.push(node as *const Node as usize);
+    }
+    found
+}
+
+pub(super) fn refresh_motion_descendant_geometry(root: &'static Node, scene: &'static str, bounds: Rect, f: &mut Frame<'_>, state: &mut LayoutState) {
+        // Motion input is handled before normal drawing. If there is no usable
+        // descendant geometry yet, lay out a cloned state with input disabled so
+        // a first-frame press or a resize can still find nested swipe regions.
+        let nested_target = |target: &str| target != root.id && !root.children.iter().any(|child| child.id == target);
+        let nested_collision = state.motion_scenes.get(scene).is_some_and(|motion| motion.key_triggers.iter().any(|trigger|
+            trigger.collision.is_some_and(nested_target))) || state.motion_view_key_triggers.iter().any(|(&(owner, _), triggers)|
+                owner == scene && triggers.iter().any(|trigger| trigger.collision.is_some_and(nested_target)))
+            || state.motion_independent_views.iter().any(|(&(owner, target), animation)| owner == scene && nested_target(target)
+                && animation.has_collision_triggers());
+        if (f.input.pointer.is_some() || nested_collision) && state.motion_scenes.contains_key(scene)
+            && (state.motion_descendant_roots.get(scene) != Some(&bounds) || state.motion_descendant_signatures.get(scene) != Some(&state.motion_descendant_signature(scene, f.time())))
+            && root.children.iter().any(|child| !child.children.is_empty() || matches!(child.kind, Kind::ListView | Kind::GridView | Kind::ExpandableListView)) {
+            let mut probe_state = state.clone();
+            probe_state.motion_descendant_bounds.retain(|(owner, _), _| *owner != scene);
+            probe_state.motion_collision_bounds.retain(|(owner, _), _| *owner != scene);
+            probe_state.motion_anonymous_bounds.retain(|(owner, _), _| *owner != scene);
+            probe_state.motion_collect_anonymous_bounds = true;
+            probe_state.motion_parent_bounds.clear();
+            probe_state.motion_parent_scroll.clear();
+            probe_state.motion_descendant_clips.retain(|(owner, _), _| *owner != scene);
+            probe_state.motion_descendant_transforms.retain(|(owner, _), _| *owner != scene);
+            probe_state.motion_hit_stack.clear();
+            probe_state.motion_collect_scene = Some(scene);
+            let mut probe_ui = crate::Ui::default();
+            probe_ui.theme = f.ui.theme;
+            probe_ui.text_metrics = f.ui.text_metrics;
+            probe_ui.viewport = Some(f.viewport());
+            probe_ui.high_contrast = f.ui.high_contrast;
+            probe_ui.motion_preference = f.ui.motion_preference;
+            probe_ui.frame(crate::Input { time: f.time(), ..crate::Input::default() }, bounds, 0.0, |probe| {
+                root.render_inner(probe, bounds, &mut probe_state);
+            });
+            let mut hidden_ancestors = Vec::new();
+            if let Some(motion) = state.motion_scenes.get(scene) {
+                for target in motion.key_triggers.iter().filter_map(|trigger| trigger.collision) {
+                    invisible_collision_ancestors(root, target, state, &mut hidden_ancestors);
+                }
+                for target in motion.swipe.and_then(|swipe| swipe.rotation_center).into_iter().chain(
+                    state.motion_transitions.get(scene).into_iter().flat_map(|(edges, _)|
+                        edges.iter().filter_map(|edge| edge.scene.swipe.and_then(|swipe| swipe.rotation_center)))) {
+                    invisible_collision_ancestors(root, target, state, &mut hidden_ancestors);
+                }
+            }
+            for (&(owner, _), triggers) in &state.motion_view_key_triggers {
+                if owner == scene {
+                    for target in triggers.iter().filter_map(|trigger| trigger.collision) {
+                        invisible_collision_ancestors(root, target, state, &mut hidden_ancestors);
+                    }
+                }
+            }
+            for (&(owner, target), animation) in &state.motion_independent_views {
+                if owner == scene && animation.has_collision_triggers() {
+                    invisible_collision_ancestors(root, target, state, &mut hidden_ancestors);
+                }
+            }
+            if !hidden_ancestors.is_empty() {
+                let mut collision_probe = state.clone();
+                collision_probe.motion_collision_probe_visible.extend(hidden_ancestors);
+                collision_probe.motion_collision_bounds.retain(|(owner, _), _| *owner != scene);
+                collision_probe.motion_parent_bounds.clear();
+                collision_probe.motion_parent_scroll.clear();
+                collision_probe.motion_hit_stack.clear();
+                collision_probe.motion_collect_scene = Some(scene);
+                let mut collision_ui = crate::Ui::default();
+                collision_ui.theme = f.ui.theme;
+                collision_ui.text_metrics = f.ui.text_metrics;
+                collision_ui.viewport = Some(f.viewport());
+                collision_ui.high_contrast = f.ui.high_contrast;
+                collision_ui.motion_preference = f.ui.motion_preference;
+                collision_ui.frame(crate::Input { time: f.time(), ..crate::Input::default() }, bounds, 0.0, |probe| {
+                    root.render_inner(probe, bounds, &mut collision_probe);
+                });
+                probe_state.motion_collision_bounds.retain(|(owner, _), _| *owner != scene);
+                probe_state.motion_collision_bounds.extend(collision_probe.motion_collision_bounds.into_iter().filter(|((owner, _), _)| *owner == scene));
+            }
+            state.motion_descendant_scroll_limits.retain(|(owner, _), _| *owner != scene);
+            state.motion_descendant_scroll_limits.extend(probe_ui.scroll_limits.iter().map(|(&id, &limit)| ((scene, id), limit)));
+            state.motion_descendant_bounds.retain(|(owner, _), _| *owner != scene);
+            state.motion_descendant_bounds.extend(probe_state.motion_descendant_bounds.into_iter().filter(|((owner, _), _)| *owner == scene));
+            state.motion_collision_bounds.retain(|(owner, _), _| *owner != scene);
+            state.motion_collision_bounds.extend(probe_state.motion_collision_bounds.into_iter().filter(|((owner, _), _)| *owner == scene));
+            state.motion_anonymous_bounds.retain(|(owner, _), _| *owner != scene);
+            state.motion_anonymous_bounds.extend(probe_state.motion_anonymous_bounds.into_iter().filter(|((owner, _), _)| *owner == scene));
+            state.motion_descendant_clips.retain(|(owner, _), _| *owner != scene);
+            state.motion_descendant_clips.extend(probe_state.motion_descendant_clips.into_iter().filter(|((owner, _), _)| *owner == scene));
+            state.motion_descendant_transforms.retain(|(owner, _), _| *owner != scene);
+            state.motion_descendant_transforms.extend(probe_state.motion_descendant_transforms.into_iter().filter(|((owner, _), _)| *owner == scene));
+            state.motion_descendant_roots.insert(scene, bounds);
+            state.motion_descendant_signatures.insert(scene, state.motion_descendant_signature(scene, f.time()));
+        }
+}
+
+
 impl Node {
     /// Set text in a TextSwitcher, optionally switching to its next child.
     /// The switcher must have a stable XML ID when nested in another layout.
@@ -46,11 +157,55 @@ impl Node {
         bounds: Rect,
         state: &mut LayoutState,
     ) -> Option<&'static str> {
+        if state.motion_measure_frame.is_none_or(|(time, _)| time != f.time()) {
+            state.motion_measure_swipe_fallback.borrow_mut().clear();
+        }
+        state.motion_measure_frame = Some((f.time(), f.reduced_motion()));
+        state.motion_measure_input = Some(f.input);
+        state.synchronize_motion_shared_values();
         let previous_theme = state
             .theme_style
             .bhoo_theme()
             .map(|theme| std::mem::replace(&mut f.ui.theme, theme));
-        let action = self.render_inner(f, bounds, state);
+        if state.motion_scenes.contains_key(self.id) {
+            let viewport = f.viewport();
+            state.motion_root_viewports.insert(self.id, viewport);
+            state.motion_root_parent_origins.insert(self.id, [viewport.x, viewport.y]);
+        }
+        state.prepare_motion_frame(self.id, bounds, f);
+        state.resolve_motion_variants(self.id, bounds);
+        state.refresh_motion_position_patterns(self.id);
+        let root = state.motion_start_node(self.id).unwrap_or(self);
+        refresh_motion_descendant_geometry(root, self.id, bounds, f, state);
+        let nested_owns_gesture = state.motion_nested_child_owns_gesture(root, f);
+        if !nested_owns_gesture { state.select_motion_swipe_edge(root, bounds, f); }
+        state.resolve_motion_variants(self.id, bounds);
+        state.refresh_motion_position_patterns(self.id);
+        let root = state.motion_start_node(self.id).unwrap_or(self);
+        refresh_motion_descendant_geometry(root, self.id, bounds, f, state);
+        let original_scroll = f.input.scroll;
+        let swipe = !nested_owns_gesture && state.handle_motion_swipe(root, bounds, f);
+        // A swipe may have changed progress since the input geometry probe.
+        // Refresh nested collision targets for that same rendered frame.
+        refresh_motion_descendant_geometry(root, self.id, bounds, f, state);
+        let previous_scene = state.motion_collect_scene;
+        if state.motion_scenes.contains_key(self.id) {
+            state.motion_descendant_bounds.retain(|(scene, _), _| *scene != self.id);
+            state.motion_descendant_clips.retain(|(scene, _), _| *scene != self.id);
+            state.motion_descendant_transforms.retain(|(scene, _), _| *scene != self.id);
+            state.motion_descendant_roots.insert(self.id, bounds);
+            state.motion_collect_scene = Some(self.id);
+            motion_layout::prepare_root_independent_view(self.id, f, state);
+        }
+        let action = f.cancel_pointer_input(swipe, |f| root.render_inner(f, bounds, state));
+        state.motion_collect_scene = previous_scene;
+        if state.motion_scenes.contains_key(self.id) {
+            state.motion_descendant_scroll_limits.retain(|(scene, _), _| *scene != self.id);
+            state.motion_descendant_scroll_limits.extend(f.ui.scroll_limits.iter().map(|(&id, &limit)| ((self.id, id), limit)));
+            state.motion_descendant_signatures.insert(self.id, state.motion_descendant_signature(self.id, f.time()));
+        }
+        f.input.scroll = original_scroll;
+        state.wake_for_motion_frame(self.id, f);
         if let Some(theme) = previous_theme {
             f.ui.theme = theme;
         }
@@ -233,6 +388,16 @@ impl Node {
         state.frame_time = f.time();
         state.frame_reduced_motion = f.reduced_motion();
         state.frame_scroll_dragging = f.any_scroll_dragging();
+        if !state.motion_child_visual.is_some_and(|(child, _)| child == id)
+            && let Some((scene, progress)) = motion_layout::nested_independent_progress(self, state)
+        {
+            state.motion_animated_view_progress.insert((scene, self.id), progress);
+            if state.motion_scenes.contains_key(self.id) {
+                state.seek_motion_progress(self.id, progress, true);
+            }
+        }
+        let b = if state.motion_child_visual.is_some_and(|(child, _)| child == id) { b }
+            else { motion_layout::nested_independent_position(self, b, state) };
         let visible = self.effective_visibility(state) == Visibility::Visible
             && !matches!(self.kind, Kind::Space);
         let rt_scale = if visible && !self.id.is_empty() {
@@ -250,14 +415,33 @@ impl Node {
         } else {
             1.0
         };
-        let xml_tr = if visible { self.view_transform() } else { None };
+        let motion_visual = state.motion_child_visual
+            .filter(|(child_id, _)| *child_id == id)
+            .map(|(_, visual)| visual);
+        let nested_visual = if motion_visual.is_none() {
+            motion_layout::nested_independent_visual(self, b, state)
+        } else { None };
+        let motion_transform = motion_visual.and_then(|visual| visual.transform)
+            .or_else(|| nested_visual.map(|(transform, pivot, _)| (transform, pivot)));
+        let xml_tr = if visible {
+            if motion_visual.is_some() || nested_visual.is_some() { motion_transform.map(|(tr, _)| tr) }
+            else { self.view_transform() }
+        } else {
+            None
+        };
+        let prior_pointer = f.input.pointer;
+        let prior_clip = f.clip;
+        let mut transformed_input = false;
+        let clip_motion_child = motion_visual.is_some_and(|visual| visual.clip_child)
+            && (motion_transform.is_some() || rt_scale.is_some() || rt_trans.is_some());
         let pushed_transform = if visible && (xml_tr.is_some() || rt_scale.is_some() || rt_trans.is_some()) {
             let (origin, xml_tx, xml_ty, xml_sx, xml_sy, rot_deg) = if let Some(tr) = xml_tr {
+                let [px, py] = motion_transform.map_or_else(
+                    || [tr.px.resolve(b.width, state), tr.py.resolve(b.height, state)],
+                    |(_, pivot)| pivot,
+                );
                 (
-                    [
-                        b.x + tr.px.resolve(b.width, state),
-                        b.y + tr.py.resolve(b.height, state),
-                    ],
+                    [b.x + px, b.y + py],
                     tr.tx_dp,
                     tr.ty_dp,
                     tr.sx,
@@ -273,18 +457,58 @@ impl Node {
             let ty = xml_ty + rty;
             let sx = xml_sx * rsx;
             let sy = xml_sy * rsy;
+            #[cfg(any(feature = "gles", target_arch = "wasm32"))]
+            let projective = xml_tr.and_then(|tr| {
+                if tr.rot_x_deg.abs() <= 1e-4 && tr.rot_y_deg.abs() <= 1e-4 { return None; }
+                crate::projective::ProjectiveTransform::camera_view(
+                    origin.map(f64::from), [state.dp(tx) as f64, state.dp(ty) as f64],
+                    [sx as f64, sy as f64], [tr.rot_x_deg as f64, tr.rot_y_deg as f64, rot_deg as f64], state.view_camera_projection_distance(self.id))
+            });
+            #[cfg(not(any(feature = "gles", target_arch = "wasm32")))]
+            let projective: Option<crate::projective::ProjectiveTransform> = None;
             if tx.abs() > 1e-4
                 || ty.abs() > 1e-4
                 || (sx - 1.0).abs() > 1e-4
                 || (sy - 1.0).abs() > 1e-4
                 || rot_deg.abs() > 1e-4
+                || projective.is_some()
             {
-                f.push_transform(
-                    origin,
-                    [state.dp(tx), state.dp(ty)],
-                    [sx, sy],
-                    rot_deg.to_radians(),
-                );
+                if motion_transform.is_some() || state.motion_collect_scene.is_some()
+                    || (!state.motion_scenes.is_empty() && self.children.iter().any(|child| contains_motion_scene(child, state)))
+                {
+                    transformed_input = true;
+                    if state.motion_collect_scene.is_some() {
+                        state.motion_hit_stack.push(motion_layout::MotionHitTransform {
+                            clip: prior_clip, origin, translate: [state.dp(tx), state.dp(ty)], scale: [sx,sy], angle: rot_deg.to_radians(), projective,
+                        });
+                    }
+                    f.input.pointer = prior_pointer
+                        .filter(|&point| prior_clip.contains(point))
+                        .and_then(|[x, y]| {
+                            if let Some(matrix) = projective {
+                                let mapped = matrix.inverse()?.map([x as f64, y as f64])?;
+                                return Some(mapped.map(|value| value as f32));
+                            }
+                            if sx.abs() <= f32::EPSILON || sy.abs() <= f32::EPSILON {
+                                return None;
+                            }
+                            let x = x - origin[0] - state.dp(tx);
+                            let y = y - origin[1] - state.dp(ty);
+                            let (sin, cos) = rot_deg.to_radians().sin_cos();
+                            Some([
+                                origin[0] + (cos * x + sin * y) / sx,
+                                origin[1] + (-sin * x + cos * y) / sy,
+                            ])
+                        });
+                }
+                #[cfg(any(feature = "gles", target_arch = "wasm32"))]
+                if let Some(matrix) = projective {
+                    f.push_projective(matrix.coefficients().map(|row| row.map(|value| value as f32)));
+                } else {
+                    f.push_transform(origin, [state.dp(tx), state.dp(ty)], [sx, sy], rot_deg.to_radians());
+                }
+                #[cfg(not(any(feature = "gles", target_arch = "wasm32")))]
+                f.push_transform(origin, [state.dp(tx), state.dp(ty)], [sx, sy], rot_deg.to_radians());
                 true
             } else {
                 false
@@ -292,7 +516,75 @@ impl Node {
         } else {
             false
         };
-        let effective_alpha = (self.view_alpha * rt_alpha).clamp(0.0, 1.0);
+        if clip_motion_child {
+            f.clip = if pushed_transform { b } else { prior_clip.intersect(b) };
+            f.commands.push(DrawCommand::PushClip(f.clip));
+        }
+        if self.id.is_empty() && visible && state.motion_collect_anonymous_bounds && let Some(scene) = state.motion_collect_scene {
+            state.motion_anonymous_bounds.insert((scene, id), b);
+        }
+        if !self.id.is_empty() && let Some(scene) = state.motion_collect_scene {
+            if visible {
+                state.motion_descendant_bounds.insert((scene, self.id), b);
+                state.motion_descendant_clips.insert((scene, self.id), b.intersect(f.clip));
+                state.motion_descendant_transforms.insert((scene, self.id), state.motion_hit_stack.clone());
+            }
+            let parent = state.motion_parent_bounds.last().copied()
+                .or_else(|| (self.id == scene).then(|| f.viewport()));
+            if let Some(parent) = parent {
+                let scroll = state.motion_parent_scroll.last().copied().unwrap_or([0.0; 2]);
+                let local = Rect { x: b.x - parent.x + scroll[0], y: b.y - parent.y + scroll[1], ..b };
+                let mut mapped = local;
+                let mut hit = local;
+                let xml = if motion_visual.is_some() || nested_visual.is_some() { motion_transform.map(|(tr, _)| tr) }
+                    else { self.view_transform() };
+                let runtime_scale = state.view_scale.get(self.id).copied().unwrap_or([1.0; 2]);
+                let runtime_translation = state.view_translation.get(self.id).copied().unwrap_or([0.0; 2]);
+                if xml.is_some() || runtime_scale != [1.0; 2] || runtime_translation != [0.0; 2] {
+                    let origin = xml.map_or([b.width * 0.5, b.height * 0.5], |tr| motion_transform.map_or_else(
+                        || [tr.px.resolve(b.width, state), tr.py.resolve(b.height, state)], |(_, pivot)| pivot));
+                    let scale = xml.map_or(runtime_scale, |tr| [tr.sx * runtime_scale[0], tr.sy * runtime_scale[1]]);
+                    let translation = xml.map_or(runtime_translation, |tr| [tr.tx_dp + runtime_translation[0], tr.ty_dp + runtime_translation[1]]).map(|v| state.dp(v));
+                    let (sin, cos) = xml.map_or(0.0, |tr| tr.rot_deg.to_radians()).sin_cos();
+                    let mut lo = [f32::INFINITY; 2];
+                    let mut hi = [f32::NEG_INFINITY; 2];
+                    for x in [local.x, local.x + local.width] {
+                        for y in [local.y, local.y + local.height] {
+                            let x = (x - origin[0]) * scale[0];
+                            let y = (y - origin[1]) * scale[1];
+                            let point = [origin[0] + cos*x - sin*y + translation[0], origin[1] + sin*x + cos*y + translation[1]];
+                            for axis in 0..2 { lo[axis] = lo[axis].min(point[axis]); hi[axis] = hi[axis].max(point[axis]); }
+                        }
+                    }
+                    mapped = Rect { x: lo[0], y: lo[1], width: hi[0]-lo[0], height: hi[1]-lo[1] };
+                    // getHitRect maps local view coordinates and then offsets by
+                    // its layout position; KeyTrigger instead maps the parent rect.
+                    hit = Rect { x: mapped.x + local.x - (cos * local.x * scale[0] - sin * local.y * scale[1]),
+                        y: mapped.y + local.y - (sin * local.x * scale[0] + cos * local.y * scale[1]), ..mapped };
+                    #[cfg(any(feature = "gles", target_arch = "wasm32"))]
+                    if let Some(tr) = xml.filter(|tr| tr.rot_x_deg.abs() > 1e-4 || tr.rot_y_deg.abs() > 1e-4)
+                        && let Some(camera) = crate::projective::ProjectiveTransform::camera_view(
+                            origin.map(f64::from), translation.map(f64::from), scale.map(f64::from),
+                            [tr.rot_x_deg as f64, tr.rot_y_deg as f64, tr.rot_deg as f64], state.view_camera_projection_distance(self.id))
+                        && let Some(m) = camera.map_rect([local.x as f64, local.y as f64, local.width as f64, local.height as f64])
+                        && let Some(h) = camera.map_rect([0.0, 0.0, local.width as f64, local.height as f64])
+                    {
+                        mapped = Rect { x: m[0] as f32, y: m[1] as f32, width: m[2] as f32, height: m[3] as f32 };
+                        hit = Rect { x: local.x + h[0] as f32, y: local.y + h[1] as f32, width: h[2] as f32, height: h[3] as f32 };
+                    }
+                }
+                // Android's getHitRect truncates transformed local edges before
+                // adding the integer layout position.
+                let left = local.x.trunc() + (hit.x - local.x).trunc();
+                let top = local.y.trunc() + (hit.y - local.y).trunc();
+                let right = local.x.trunc() + (hit.x + hit.width - local.x).trunc();
+                let bottom = local.y.trunc() + (hit.y + hit.height - local.y).trunc();
+                hit = Rect { x: left, y: top, width: right - left, height: bottom - top };
+                state.motion_collision_bounds.insert((scene, self.id), (local, mapped, hit));
+            }
+        }
+        let xml_alpha = motion_visual.map_or_else(|| nested_visual.map_or(self.view_alpha, |(_, _, alpha)| alpha), |visual| visual.alpha);
+        let effective_alpha = (xml_alpha * rt_alpha).clamp(0.0, 1.0);
         let pushed_layer = if visible && effective_alpha < 1.0 {
             let opacity = effective_alpha;
             let has_elev = self.relative_rules.iter().any(|r| r.kind == RULE_ELEVATION);
@@ -328,6 +620,8 @@ impl Node {
             let key=if self.id.is_empty() { format!("#{id}") } else { self.id.to_owned() };
             state.zoom_controls_fades.get(&key).copied().map(|fade|(key,fade))
         } else { None };
+        let track_motion_parent = !state.motion_scenes.is_empty();
+        if track_motion_parent { state.motion_parent_bounds.push(b); state.motion_parent_scroll.push([0.0; 2]); }
         let mut action=if let Some((key,fade))=fade {
             let done=f.reduced_motion() || f.time()-fade.start>=0.5;
             let opacity=if done { f32::from(fade.target_visible) } else { fade.value(f.time()) };
@@ -349,14 +643,23 @@ impl Node {
                 let mut child_action=None;f.within(b,|f|{child_action=node.draw(f,b,state,child_view_id(id,host.selected,node));});if child_action.is_some(){action=child_action;}
             }}}
         }
+        if track_motion_parent { state.motion_parent_bounds.pop(); state.motion_parent_scroll.pop(); }
         if !self.is_search_view_closed(state, id) {
             self.draw_post(f,b,state);
         }
         if pushed_layer {
             f.pop_layer();
         }
+        if clip_motion_child {
+            f.commands.push(DrawCommand::PopClip);
+            f.clip = prior_clip;
+        }
+        if transformed_input {
+            f.input.pointer = prior_pointer;
+        }
         if pushed_transform {
             f.pop_transform();
+            if transformed_input && state.motion_collect_scene.is_some() { state.motion_hit_stack.pop(); }
         }
         action
     }

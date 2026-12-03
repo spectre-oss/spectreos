@@ -2,12 +2,22 @@ use super::{
     ActiveLayer, ITALIC_SHEAR, MAX_LAYER_DEPTH, Renderer, Result,
     atlas::{GlyphKey, clip_glyph},
     fonts::text_glyph_params,
-    geometry::Affine2D,
+    geometry::PlanarTransform,
 };
 use crate::{DrawCommand, Rect};
 use glow::HasContext;
 
 impl Renderer {
+    fn child_clip(&mut self, local: PlanarTransform, size: [u32; 2], scale: f32) -> Result<Option<Rect>> {
+        let Some(clip) = self.local_clip else { return Ok(None) };
+        if let Some(mapped) = local.inverse_axis_aligned_rect(clip) { return Ok(Some(mapped)); }
+        if let Some(planes) = self.transform.rect_clip_planes(clip) {
+            self.flush_vertices(self.current_gpu_scissor(),size,scale)?;
+            self.inherited_clip_planes.extend(planes.map(|[a,b,c]| [a,b,c,0.0]));
+        }
+        Ok(None)
+    }
+
     pub(super) fn execute_commands(
         &mut self,
         commands: &[DrawCommand],
@@ -24,7 +34,8 @@ impl Renderer {
                         return Err("Bhoo scale stack is full".into());
                     }
                     let prev_scissor = self.current_gpu_scissor();
-                    let next_transform = self.transform.then(Affine2D::scale_y(*origin, *sy));
+                    let local = PlanarTransform::scale_y(*origin, *sy);
+                    let next_transform = self.transform.then(local);
                     let next_scissor = if next_transform.is_identity() {
                         None
                     } else {
@@ -33,13 +44,15 @@ impl Renderer {
                     if next_scissor != prev_scissor {
                         self.flush_vertices(prev_scissor, size, scale)?;
                     }
-                    self.transforms.push((self.transform, self.local_clip, true));
+                    let clip_count = self.inherited_clip_planes.len();
+                    let child_clip = self.child_clip(local,size,scale)?;
+                    self.transforms
+                        .push((self.transform, self.local_clip, true, clip_count));
                     self.transform = next_transform;
-                    self.local_clip = None;
+                    self.local_clip = child_clip;
                 }
                 DrawCommand::PopScaleY => {
-                    let Some((prev_transform, prev_local_clip, is_scale_y)) =
-                        self.transforms.pop()
+                    let Some((prev_transform, prev_local_clip, is_scale_y, clip_count)) = self.transforms.pop()
                     else {
                         return Err("Unbalanced Bhoo scale stack".into());
                     };
@@ -52,9 +65,10 @@ impl Renderer {
                     } else {
                         Some(self.screen_clip)
                     };
-                    if next_scissor != prev_scissor {
+                    if next_scissor != prev_scissor || clip_count != self.inherited_clip_planes.len() {
                         self.flush_vertices(prev_scissor, size, scale)?;
                     }
+                    self.inherited_clip_planes.truncate(clip_count);
                     self.transform = prev_transform;
                     self.local_clip = prev_local_clip;
                 }
@@ -68,7 +82,7 @@ impl Renderer {
                         return Err("Bhoo transform stack is full".into());
                     }
                     let prev_scissor = self.current_gpu_scissor();
-                    let local = Affine2D::from_parts(*origin, *translate, *s, *rotation_rad);
+                    let local = PlanarTransform::from_parts(*origin, *translate, *s, *rotation_rad);
                     let next_transform = self.transform.then(local);
                     let next_scissor = if next_transform.is_identity() {
                         None
@@ -78,14 +92,28 @@ impl Renderer {
                     if next_scissor != prev_scissor {
                         self.flush_vertices(prev_scissor, size, scale)?;
                     }
+                    let clip_count = self.inherited_clip_planes.len();
+                    let child_clip = self.child_clip(local,size,scale)?;
                     self.transforms
-                        .push((self.transform, self.local_clip, false));
+                        .push((self.transform, self.local_clip, false, clip_count));
                     self.transform = next_transform;
-                    self.local_clip = None;
+                    self.local_clip = child_clip;
+                }
+                DrawCommand::PushProjective { matrix } => {
+                    if self.transforms.len() >= 64 { return Err("Bhoo transform stack is full".into()); }
+                    let prev_scissor = self.current_gpu_scissor();
+                    let local = PlanarTransform::from_matrix(*matrix);
+                    let next_transform = self.transform.then(local);
+                    let next_scissor = if next_transform.is_identity() { None } else { Some(self.screen_clip) };
+                    if next_scissor != prev_scissor { self.flush_vertices(prev_scissor, size, scale)?; }
+                    let clip_count = self.inherited_clip_planes.len();
+                    let child_clip = self.child_clip(local,size,scale)?;
+                    self.transforms.push((self.transform, self.local_clip, false, clip_count));
+                    self.transform = next_transform;
+                    self.local_clip = child_clip;
                 }
                 DrawCommand::PopTransform => {
-                    let Some((prev_transform, prev_local_clip, is_scale_y)) =
-                        self.transforms.pop()
+                    let Some((prev_transform, prev_local_clip, is_scale_y, clip_count)) = self.transforms.pop()
                     else {
                         return Err("Unbalanced Bhoo transform stack".into());
                     };
@@ -98,9 +126,10 @@ impl Renderer {
                     } else {
                         Some(self.screen_clip)
                     };
-                    if next_scissor != prev_scissor {
+                    if next_scissor != prev_scissor || clip_count != self.inherited_clip_planes.len() {
                         self.flush_vertices(prev_scissor, size, scale)?;
                     }
+                    self.inherited_clip_planes.truncate(clip_count);
                     self.transform = prev_transform;
                     self.local_clip = prev_local_clip;
                 }
@@ -108,7 +137,7 @@ impl Renderer {
                     let prev_scissor = self.current_gpu_scissor();
                     let next_screen_clip = self
                         .screen_clip
-                        .intersect(self.transform.transform_rect_aabb(*bounds));
+                        .intersect(self.transform.transform_rect_aabb(*bounds, self.screen_clip));
                     let next_scissor = if self.transform.is_identity() {
                         None
                     } else {
@@ -140,12 +169,23 @@ impl Renderer {
                     self.screen_clip = prev_screen_clip;
                     self.local_clip = prev_local_clip;
                 }
-                DrawCommand::PushLayer { bounds, alpha } => {
-                    let alpha = alpha.clamp(0.0, 1.0);
-                    let composite_rect = self
-                        .transform
-                        .transform_rect_aabb(*bounds)
-                        .intersect(self.screen_clip);
+                DrawCommand::PushLayer { .. } | DrawCommand::PushRoundedLayer { .. } => {
+                    let (bounds, alpha, radius) = match command {
+                        DrawCommand::PushLayer { bounds, alpha } => {
+                            (bounds, alpha.clamp(0.0, 1.0), 0.0)
+                        }
+                        DrawCommand::PushRoundedLayer { bounds, radius } => (bounds, 1.0, *radius),
+                        _ => unreachable!(),
+                    };
+                    let screen_bounds = self.transform.transform_rect_aabb(*bounds, self.screen_clip);
+                    let composite_rect = screen_bounds.intersect(self.screen_clip);
+                    let rounded_bounds = (radius > 0.0).then(|| {
+                        let scale = (screen_bounds.width / bounds.width.max(1.0))
+                            .min(screen_bounds.height / bounds.height.max(1.0));
+                        let radius = (radius * scale)
+                            .min(screen_bounds.width.min(screen_bounds.height) * 0.5);
+                        (screen_bounds, radius)
+                    });
                     if alpha <= 0.0 || composite_rect.width <= 0.0 || composite_rect.height <= 0.0 {
                         let prev_scissor = self.current_gpu_scissor();
                         self.flush_vertices(prev_scissor, size, scale)?;
@@ -153,6 +193,7 @@ impl Renderer {
                             pool_index: 0,
                             alpha: 0.0,
                             composite_rect: Rect::default(),
+                            rounded_bounds: None,
                             prev_screen_clip: self.screen_clip,
                             prev_local_clip: self.local_clip,
                             skipped: true,
@@ -163,7 +204,7 @@ impl Renderer {
                         continue;
                     }
                     // Fast path: fully opaque layers need no offscreen FBO or GMEM resolve.
-                    if alpha >= 0.996 {
+                    if alpha >= 0.996 && rounded_bounds.is_none() {
                         let prev_scissor = self.current_gpu_scissor();
                         let next_scissor = if self.transform.is_identity() {
                             None
@@ -184,6 +225,7 @@ impl Renderer {
                             pool_index: 0,
                             alpha: 1.0,
                             composite_rect,
+                            rounded_bounds: None,
                             prev_screen_clip,
                             prev_local_clip,
                             skipped: true,
@@ -191,11 +233,7 @@ impl Renderer {
                         });
                         continue;
                     }
-                    let depth = self
-                        .active_layers
-                        .iter()
-                        .filter(|l| !l.skipped)
-                        .count();
+                    let depth = self.active_layers.iter().filter(|l| !l.skipped).count();
                     if depth >= MAX_LAYER_DEPTH {
                         return Err("Bhoo layer stack is full".into());
                     }
@@ -209,10 +247,8 @@ impl Renderer {
                     // and scissor-clear only `composite_rect` (padded by 2px for AA edges).
                     unsafe {
                         self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-                        self.gl.invalidate_framebuffer(
-                            glow::FRAMEBUFFER,
-                            &[glow::COLOR_ATTACHMENT0],
-                        );
+                        self.gl
+                            .invalidate_framebuffer(glow::FRAMEBUFFER, &[glow::COLOR_ATTACHMENT0]);
                         let pw = size[0] as f32;
                         let ph = size[1] as f32;
                         let x0 = ((composite_rect.x * scale).floor() - 2.0).clamp(0.0, pw) as i32;
@@ -245,6 +281,7 @@ impl Renderer {
                         pool_index: depth,
                         alpha,
                         composite_rect,
+                        rounded_bounds,
                         prev_screen_clip,
                         prev_local_clip,
                         skipped: false,
@@ -291,7 +328,9 @@ impl Renderer {
                     let u1 = (r.x + r.width) / logical_w;
                     let v0 = 1.0 - r.y / logical_h;
                     let v1 = 1.0 - (r.y + r.height) / logical_h;
-                    let half = [r.width * 0.5, r.height * 0.5];
+                    let (shape, radius) = layer.rounded_bounds.unwrap_or((r, 0.0));
+                    let half = [shape.width * 0.5, shape.height * 0.5];
+                    let center = [shape.x + half[0], shape.y + half[1]];
                     for ([cx, cy], [u, v]) in [
                         ([r.x, r.y], [u0, v0]),
                         ([r.x + r.width, r.y], [u1, v0]),
@@ -301,8 +340,8 @@ impl Renderer {
                         self.vertices.extend_from_slice(&[
                             cx,
                             cy,
-                            0.0,
-                            0.0,
+                            cx - center[0],
+                            cy - center[1],
                             u,
                             v,
                             1.0,
@@ -311,8 +350,9 @@ impl Renderer {
                             layer.alpha,
                             half[0],
                             half[1],
-                            0.0,
+                            radius,
                             0.1,
+                            1.0,
                         ]);
                     }
                     self.flush_vertices(None, size, scale)?;
@@ -464,7 +504,7 @@ impl Renderer {
                     }
                     let screen_bounds = self
                         .transform
-                        .transform_rect_aabb(*bounds)
+                        .transform_rect_aabb(*bounds, self.screen_clip)
                         .intersect(self.screen_clip);
                     if screen_bounds.width <= 0.0 || screen_bounds.height <= 0.0 {
                         continue;
@@ -491,8 +531,7 @@ impl Renderer {
                     } else {
                         0.0
                     };
-                    let width =
-                        (shaped.total_advance_px / scale * draw_factor + extra_ls).max(0.0);
+                    let width = (shaped.total_advance_px / scale * draw_factor + extra_ls).max(0.0);
                     let mut x = match style.align {
                         1 => bounds.x + (bounds.width - width) * 0.5,
                         2 => bounds.x + bounds.width - style.padding - width,
@@ -581,7 +620,13 @@ impl Renderer {
                         height: (bounds.height + 2.0 * pad).max(0.0),
                     };
                     let inner_r = (*radius + *spread).max(0.0);
-                    self.quad(b, [blur_r, inner_r, blur_r, inner_r], *color, inner_r, -0.75);
+                    self.quad(
+                        b,
+                        [blur_r, inner_r, blur_r, inner_r],
+                        *color,
+                        inner_r,
+                        -0.75,
+                    );
                 }
             }
         }

@@ -177,3 +177,7 @@ disclaimer are preserved in
 `codes/apps/wisp/docs/remote_control/licenses/OpenH264-BSD-2-Clause.txt`.
 Upstream: https://github.com/cisco/openh264. This build compiles the source; it
 does not download Cisco's separately licensed binary distribution.
+
+## Rust regular expression engine
+
+libbhoo uses the Rust `regex` crate (1.13.2), `regex-automata` (0.4.19), and `regex-syntax` (0.8.12), licensed MIT OR Apache-2.0, for runtime MotionLayout constraint-tag matching. Its enabled performance features also use `aho-corasick` (1.1.5) and `memchr` (2.8.3), licensed Unlicense OR MIT. Advanced patterns use `fancy-regex` (0.20.2), licensed MIT, and its dependencies `bit-set` (0.8.0) and `bit-vec` (0.8.0), licensed Apache-2.0 OR MIT. The crates' license files and accompanying Unicode notice are preserved in [libbhoo's reference licenses](codes/libs/ui/libbhoo/docs/reference-licenses/rust-regex/). See [rust-lang/regex](https://github.com/rust-lang/regex) and [fancy-regex](https://github.com/fancy-regex/fancy-regex).

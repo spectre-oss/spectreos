@@ -7,6 +7,7 @@ layout(location=3) in vec4 color;
 layout(location=4) in vec2 half_size;
 layout(location=5) in float radius;
 layout(location=6) in float mode;
+layout(location=7) in float homogeneous_w;
 uniform vec2 viewport;
 out vec2 v_local;
 out vec2 v_uv;
@@ -16,8 +17,9 @@ flat out float v_radius;
 flat out float v_mode;
 void main() {
     float vh = abs(viewport.y);
-    float ny = 1.0 - position.y / vh * 2.0;
-    gl_Position = vec4(position.x / viewport.x * 2.0 - 1.0, viewport.y < 0.0 ? -ny : ny, 0.0, 1.0);
+    float ny = homogeneous_w - position.y / vh * 2.0;
+    gl_Position = vec4(position.x / viewport.x * 2.0 - homogeneous_w,
+                       viewport.y < 0.0 ? -ny : ny, 0.0, homogeneous_w);
     v_local = local; v_uv = uv; v_color = color;
     v_half = half_size; v_radius = radius; v_mode = mode;
 }
@@ -26,6 +28,10 @@ pub(super) const FRAGMENT: &str = r#"#version 300 es
 precision highp float;
 uniform sampler2D atlas;
 uniform sampler2D image_atlas;
+uniform vec2 viewport;
+uniform float inherited_clip_scale;
+uniform int inherited_clip_count;
+uniform highp sampler2D inherited_clip_planes;
 in vec2 v_local;
 in vec2 v_uv;
 in vec4 v_color;
@@ -34,6 +40,14 @@ flat in float v_radius;
 flat in float v_mode;
 out vec4 output_color;
 void main() {
+    if (inherited_clip_count > 0) {
+        float y = gl_FragCoord.y / inherited_clip_scale;
+        if (viewport.y > 0.0) y = viewport.y - y;
+        vec3 point = vec3(gl_FragCoord.x / inherited_clip_scale, y, 1.0);
+        for (int i = 0; i < inherited_clip_count; i++) {
+            if (dot(texelFetch(inherited_clip_planes, ivec2(i, 0), 0).xyz, point) < 0.0) discard;
+        }
+    }
     // Hot path 1: solid axis-aligned rectangle (zero SDF / fwidth ALU cost)
     if (v_mode == 0.0 && v_radius <= 0.0) {
         float alpha = v_color.a;
@@ -54,7 +68,14 @@ void main() {
     }
     // Hot path 3: offscreen layer composite (premultiplied RGBA)
     if (v_mode > 0.05 && v_mode < 0.15) {
-        output_color = texture(image_atlas, v_uv) * v_color.a;
+        float coverage = 1.0;
+        if (v_radius > 0.0) {
+            vec2 q = abs(v_local) - v_half + v_radius;
+            float distance = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - v_radius;
+            float aa = max(fwidth(distance), 0.001);
+            coverage = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, distance);
+        }
+        output_color = texture(image_atlas, v_uv) * (v_color.a * coverage);
         return;
     }
     // Hot path 4b: MSDF (Multi-Channel Signed Distance Field) resolution-independent vector icon
@@ -172,4 +193,3 @@ void main() {
     output_color = vec4(v_color.rgb * alpha, alpha);
 }
 "#;
-

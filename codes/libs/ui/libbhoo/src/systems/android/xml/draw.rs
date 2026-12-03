@@ -39,6 +39,37 @@ pub(super) struct DrawCtx<'a> {
 }
 
 impl Node {
+    pub(super) fn xml_elevation(&self) -> Option<f32> {
+        self.relative_rules.iter()
+            .find(|rule| rule.kind == RULE_ELEVATION)
+            .and_then(|rule| rule.anchor.trim().parse::<f32>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+    }
+
+    pub(super) fn motion_base_elevation(&self, state: &LayoutState) -> f32 {
+        self.xml_elevation().unwrap_or_else(|| {
+            if self.enabled && (self.extended_fab_spec().is_some()
+                || (matches!(self.kind, Kind::Icon) && self.radius < 0.0
+                    && matches!(state.theme_style, AndroidTheme::Material3Light | AndroidTheme::Material3Dark)))
+            {
+                6.0
+            } else if self.enabled && self.uses_default_button_chrome(state)
+                && matches!(state.theme_style, AndroidTheme::MaterialLight | AndroidTheme::MaterialDark)
+            {
+                2.0
+            } else {
+                0.0
+            }
+        })
+    }
+
+    pub(super) fn xml_translation_z(&self) -> Option<f32> {
+        self.relative_rules.iter()
+            .find(|rule| rule.kind == RULE_TRANSLATION_Z)
+            .and_then(|rule| rule.anchor.trim().parse::<f32>().ok())
+            .filter(|value| value.is_finite())
+    }
+
     pub(super) fn draw_contents(
         &'static self, f:&mut Frame<'_>, mut b:Rect, state:&mut LayoutState, id:u64, wrapped_card:bool,
     ) -> Option<&'static str> {
@@ -305,8 +336,13 @@ impl Node {
             ..Response::default()
         });
         let view_key = if self.id.is_empty() { format!("#{id}") } else { self.id.to_owned() };
+        let motion_background = state.motion_child_visual.filter(|(child, _)| *child == id)
+            .and_then(|(_, visual)| visual.background_color)
+            .or_else(|| motion_layout::nested_independent_color(state, self, true));
         let explicit_background=if wrapped_card {
             None
+        } else if motion_background.is_some() {
+            motion_background
         } else if self.relative_rules.iter().any(|rule|rule.kind==96) {
             self.resolved_background(state,&view_key,view_response)
         } else {self.background};
@@ -314,7 +350,7 @@ impl Node {
             let mut parts = r.anchor.split(',').filter_map(|p| p.trim().parse::<u8>().ok());
             Some(Color(parts.next()?, parts.next()?, parts.next()?, parts.next()?))
         });
-        let scaled_radius = if self.radius < 0.0 { self.radius } else { state.dp(self.radius) };
+        let scaled_radius = if motion_background.is_some() { 0.0 } else if self.radius < 0.0 { self.radius } else { state.dp(self.radius) };
         if let Some(sv_spec) = self.search_view_ext() {
             let sv_action = self.draw_search_view_ext(
                 f,
@@ -330,27 +366,27 @@ impl Node {
             state.rtl = inherited_rtl;
             return sv_action;
         }
-        let corner_radii = self.resolved_corner_radii(state);
+        let corner_radii = if motion_background.is_some() { None } else { self.resolved_corner_radii(state) };
         let corner_family = self.resolved_corner_family();
-        let gradient = self.relative_rules.iter().find(|r| r.kind == RULE_GRADIENT).and_then(|r| parse_gradient(r.anchor));
-        let has_layers = self.relative_rules.iter().any(|r| r.kind == RULE_DRAWABLE_LAYER);
-        let has_stateful_layers = self.relative_rules.iter().any(|r| r.kind == RULE_STATEFUL_DRAWABLE_LAYER);
-        let bg_dynamic = if !wrapped_card {
+        let gradient = if motion_background.is_none() { self.relative_rules.iter().find(|r| r.kind == RULE_GRADIENT).and_then(|r| parse_gradient(r.anchor)) } else { None };
+        let has_layers = motion_background.is_none() && self.relative_rules.iter().any(|r| r.kind == RULE_DRAWABLE_LAYER);
+        let has_stateful_layers = motion_background.is_none() && self.relative_rules.iter().any(|r| r.kind == RULE_STATEFUL_DRAWABLE_LAYER);
+        let bg_dynamic = if !wrapped_card && motion_background.is_none() {
             self.dynamic_drawable_bg()
         } else {
             None
         };
-        let bg_anim_list = if !wrapped_card && bg_dynamic.is_none() && !self.is_image_src_kind() {
+        let bg_anim_list = if !wrapped_card && motion_background.is_none() && bg_dynamic.is_none() && !self.is_image_src_kind() {
             self.animation_list_spec()
         } else {
             None
         };
-        let bg_anim_vec = if !wrapped_card && bg_dynamic.is_none() && bg_anim_list.is_none() {
+        let bg_anim_vec = if !wrapped_card && motion_background.is_none() && bg_dynamic.is_none() && bg_anim_list.is_none() {
             self.animated_vector_spec(false)
         } else {
             None
         };
-        let bg_anim_sel_frame = if !wrapped_card
+        let bg_anim_sel_frame = if !wrapped_card && motion_background.is_none()
             && bg_dynamic.is_none()
             && bg_anim_list.is_none()
             && bg_anim_vec.is_none()
@@ -360,7 +396,7 @@ impl Node {
         } else {
             None
         };
-        let has_bg_image_rule = !wrapped_card
+        let has_bg_image_rule = !wrapped_card && motion_background.is_none()
             && (bg_dynamic.is_some()
                 || bg_anim_list.is_some()
                 || bg_anim_vec.is_some()
@@ -399,7 +435,18 @@ impl Node {
         let explicit_elevation = if suppress_elev {
             None
         } else {
-            self.relative_rules.iter().find(|r| r.kind == RULE_ELEVATION).and_then(|r| r.anchor.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.0)
+            state.motion_child_visual
+                .filter(|(child, _)| *child == id)
+                .map_or_else(|| {
+                    if let Some(elevation) = motion_layout::nested_independent_elevation(self, state) {
+                        return Some(elevation.max(0.0));
+                    }
+                    let elevation = self.xml_elevation();
+                    let translation = self.xml_translation_z();
+                    (elevation.is_some() || translation.is_some_and(|value| value != 0.0)).then(|| {
+                        (elevation.unwrap_or_else(|| self.motion_base_elevation(state)) + translation.unwrap_or_default()).max(0.0)
+                    })
+                }, |(_, visual)| visual.elevation)
         };
         let lift_on_scroll = self.lift_on_scroll_spec();
         let lift_t = if let Some(target_opt) = lift_on_scroll {
@@ -605,6 +652,7 @@ impl Node {
         let collapsing_spec = self.collapsing_toolbar_spec();
         let view_pager_spec = self.view_pager_spec();
         let use_default_button_chrome = toggle_seg.is_none()
+            && motion_background.is_none()
             && ext_fab.is_none()
             && split_role.is_none()
             && !snackbar_text_btn
@@ -867,7 +915,7 @@ impl Node {
             let is_oval = self.radius < 0.0 && corner_radii.is_none();
             paint_shape_fill_with_family(f, state, visual_b, is_oval, corner_radii, visual_radius, corner_family, fill);
         } else if !suppress_generic_bg {
-            let is_oval = self.radius < 0.0 && corner_radii.is_none();
+            let is_oval = motion_background.is_none() && self.radius < 0.0 && corner_radii.is_none();
             if let Some(spec) = gradient {
                 let radii = corner_radii.unwrap_or([scaled_radius.max(0.0); 4]);
                 paint_gradient(f, state, b, spec, is_oval, radii, corner_family, background_tint);
@@ -988,7 +1036,7 @@ impl Node {
                 overlay,
             );
         }
-        if !wrapped_card && active_btn_variant.is_none() && chip_spec.is_none() && toggle_seg.is_none() && ext_fab.is_none() && let Some(color) = self.background_stroke {
+        if !wrapped_card && motion_background.is_none() && active_btn_variant.is_none() && chip_spec.is_none() && toggle_seg.is_none() && ext_fab.is_none() && let Some(color) = self.background_stroke {
             let sw = state.dp(self.background_stroke_width);
             let is_oval = self.radius < 0.0 && corner_radii.is_none();
             paint_shape_outline_with_family(f, b, is_oval, corner_radii, scaled_radius, corner_family, sw, color);
@@ -1203,6 +1251,9 @@ impl Node {
         }
         state.lifted_appbar_active = prev_lifted_appbar;
         state.rtl = inherited_rtl;
+        if matches!(self.kind, Kind::ConstraintLayout) {
+            motion_layout::handle_click(self.id, action, state, f);
+        }
         action
     }
 }

@@ -115,6 +115,7 @@ impl Node {
                         if (destination-*offset).abs()>0.01 {if f.reduced_motion(){*offset=destination;}else{state.expandable_scrolls.insert(key.clone(),crate::android_expandable_list::ExpansionScroll{from:*offset,to:destination,start:now});}f.continuous(inner);}
                     }
                 }
+                f.ui.scroll_limits.insert(id, max);
                 let start=geometry.index_at((*offset-item_origin).max(0.0)).min(count);let end=geometry.index_at((*offset+inner.height-item_origin).max(0.0)).saturating_add(1).min(count);let scroll=*offset;let rtl=state.rtl;let mut chosen=None;let mut fixed_choice=None;let mut fixed_control_choice=None;let mut control_action=None;let row_state_environment=row_state.as_ref().cloned();
                 let dim=|kind|self.relative_rules.iter().find(|rule|rule.kind==kind).and_then(|rule|rule.anchor.parse::<f32>().ok());
                 let intrinsic=self.relative_rules.iter().filter(|rule|rule.kind==131).filter_map(|rule|rule.anchor.splitn(3,',').nth(2)).filter_map(|name|indicator_images.get(name).map(|image|image.width() as f32*indicator_scales.get(name).copied().unwrap_or(1.0))).fold(0.0_f32,f32::max);
@@ -1527,6 +1528,7 @@ impl Node {
                 let mut max=(geometry.prefix(row_count)-if row_count==0{0.0}else{vertical_spacing}-inner.height).max(0.0);
                 let dragging=f.scroll_viewport(id,inner,offset,max);
                 if geometry.measure_grid_window(entries,columns,*offset,inner.height,column_width,metrics,template,&mut row_state,id,bindings) {max=(geometry.prefix(row_count)-if row_count==0{0.0}else{vertical_spacing}-inner.height).max(0.0);f.continuous(inner);}
+                f.ui.scroll_limits.insert(id, max);
                 let scroll=*offset;let start=geometry.index_at(scroll.max(0.0)).min(row_count);let end=geometry.index_at((scroll+inner.height).max(0.0)).saturating_add(1).min(row_count);
                 let long_enabled=state.list_long_click_enabled.get(&key).copied().unwrap_or(false);
                 let hold=state.list_holds.entry(key.clone()).or_default();
@@ -1606,6 +1608,7 @@ impl Node {
                     }
                     f.continuous(inner);
                 }
+                f.ui.scroll_limits.insert(id, max);
                 let scroll=*offset;let local=scroll-item_origin;
                 let (start,end)=if local+inner.height<=0.0 {(0,0)} else {(geometry.index_at(local.max(0.0)),geometry.index_at((local+inner.height).max(0.0)).saturating_add(1))};
                 let start=start.min(entries.len());let end=end.min(entries.len());

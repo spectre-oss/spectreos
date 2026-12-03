@@ -18,3 +18,5 @@ mod tab_widget;
 mod toolbar;
 mod video_view;
 mod xml;
+
+mod motion_layout;

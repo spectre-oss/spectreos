@@ -4,7 +4,7 @@ Checked 2026-11-08. Five source-only snapshots are available under `context/refe
 
 These are selected library source files at exact commits, not complete repository mirrors, SDKs or buildable standalone distributions. Binary/media assets, dependencies, tests, localization/generated icon payloads and most build configuration were omitted. Some supporting files are included to make component state and motion logic understandable.
 
-The ignored [local manifest](../../../context/reference-sources/manifest.json) records a SHA-256 digest, byte count and immutable raw URL for every downloaded file. The tracked [reference index](reference-sources.json) records source revisions, reviewed license paths and per-component matches.
+The ignored [local manifest](../../context/reference-sources/manifest.json) records a SHA-256 digest, byte count and immutable raw URL for every downloaded file. The tracked [reference index](reference-sources.json) records source revisions, reviewed license paths and per-component matches.
 
 ## Source snapshots
 
@@ -17,6 +17,14 @@ The ignored [local manifest](../../../context/reference-sources/manifest.json) r
 | Flutter material_ui | [565c65738619](https://github.com/flutter/packages/tree/565c6573861992fbd225ca138bbc2d3b8aeb5d00) | 201 | 5,482,633 | [BSD-3-Clause](reference-licenses/flutter-material/AUTHORS) |
 
 Project-level licenses do not replace file-specific notices. Read the [license and attribution review](licenses-and-attribution.md) for source reuse requirements and scope limits. Flutter's snapshot uses the current standalone `material_ui` package source rather than assuming Material still lives only in the Flutter SDK.
+
+## Waft animation reference
+
+Waft is available in the ignored [local context checkout](../../../../../context/waft) at [revision `326fa841190faf3fa39c0d00c323611d12593e7f`](https://github.com/waos-dev/waft/tree/326fa841190faf3fa39c0d00c323611d12593e7f). The upstream project declares [MIT](https://github.com/waos-dev/waft/blob/326fa841190faf3fa39c0d00c323611d12593e7f/LICENSE). It is a research reference for the planned Android XML MotionLayout work.
+
+- [Animation controller](https://github.com/waos-dev/waft/blob/326fa841190faf3fa39c0d00c323611d12593e7f/crates/waft-animation/src/animation_controller.rs) for seekable progress, forward and reverse playback, and completion.
+- [Tweens](https://github.com/waos-dev/waft/blob/326fa841190faf3fa39c0d00c323611d12593e7f/crates/waft-animation/src/tween.rs) and [curves](https://github.com/waos-dev/waft/blob/326fa841190faf3fa39c0d00c323611d12593e7f/crates/waft-animation/src/curves.rs) for separating the clock, easing, and property sampling.
+- [Android MotionLayout](https://developer.android.com/develop/ui/views/animations/motionlayout) and [MotionScene](https://developer.android.com/training/constraint-layout/motionlayout/ref/motionscene) define the XML and Android interaction behavior.
 
 ## Per-component source index
 

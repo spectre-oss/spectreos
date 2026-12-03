@@ -2,6 +2,13 @@ use super::draw::DrawCtx;
 use super::*;
 
 impl Node {
+    fn resolved_motion_text_color(&self, state: &LayoutState, id: u64, key: &str, response: Response) -> Option<Color> {
+        state.motion_child_visual.filter(|(child, _)| *child == id)
+            .and_then(|(_, visual)| visual.text_color)
+            .or_else(|| motion_layout::nested_independent_color(state, self, false))
+            .or_else(|| self.resolved_state_color(self.text_color_states, self.color, state, key, response))
+    }
+
     pub(super) fn draw_widgets(
         &'static self,
         f: &mut Frame<'_>,
@@ -39,6 +46,14 @@ impl Node {
         } = ctx;
         let mut view_response = *view_response_out;
         let mut action = *action_out;
+        if matches!(self.kind, Kind::ProgressBar | Kind::SeekBar)
+            && let Some(progress) = state.motion_child_visual.filter(|(child, _)| *child == id)
+                .and_then(|(_, visual)| visual.progress)
+                .or_else(|| motion_layout::nested_independent_integer_progress(self, state))
+        {
+            let key = if self.id.is_empty() { format!("#{id}") } else { self.id.to_string() };
+            state.progress.insert(key, (progress as f32).clamp(self.min, self.max));
+        }
         match self.kind {
             Kind::Text | Kind::CheckedText | Kind::Chronometer | Kind::TextClock => {
                 if matches!(self.kind, Kind::TextClock) {
@@ -108,7 +123,7 @@ impl Node {
                 } else {inner};
                 let text_key = if self.id.is_empty() { format!("#{id}") } else { self.id.to_string() };
                 let default_text_color = if state.snackbar_active { t.inverse_on_surface } else { t.text };
-                let text_color=self.resolved_state_color(self.text_color_states,self.color,state,&text_key,view_response).unwrap_or(default_text_color);
+                let text_color=self.resolved_motion_text_color(state, id, &text_key, view_response).unwrap_or(default_text_color);
                 let text = self.display_text_for(state.text.get(&text_key).map_or(self.text, String::as_str), state);
                 let align = self.resolved_text_alignment(state.rtl).unwrap_or_else(|| match self.content_gravity[0] {
                     0 if state.rtl => 2,
@@ -459,7 +474,7 @@ impl Node {
                 f.paint_rect(b, r4, fill.opacity(if response.enabled { 1.0 } else { 0.38 }));
                 self.paint_state_layer(f, response, r4, corner_radii, t.text);
                 let label = self.display_text_for(if checked { self.text_on } else { self.text_off }, state);
-                let text_color=self.resolved_state_color(self.text_color_states,self.color,state,&key,response).unwrap_or_else(|| t.text.opacity(if response.enabled { 1.0 } else { 0.38 }));
+                let text_color=self.resolved_motion_text_color(state, id, &key, response).unwrap_or_else(|| t.text.opacity(if response.enabled { 1.0 } else { 0.38 }));
                 let text_size = self.scaled_text_size(state);
                 let (italic, family) = self.text_style_ext();
                 f.styled_text(inner, &label, text_color, TextStyle { size:text_size, align:1, weight:if self.text_bold {700}else{400},letter_spacing:self.letter_spacing_em*text_size,italic,family,..TextStyle::default() });
@@ -1469,7 +1484,7 @@ impl Node {
                         let x=if state.rtl {inner.x+inner.width-center-w/2.0}else{inner.x+center-w/2.0};
                         f.paint_rect(Rect{x,y:inner.y+center-h/2.0,width:w,height:h},r,color);
                     }
-                    let color=self.resolved_state_color(self.text_color_states,self.color,state,&key,response);
+                    let color=self.resolved_motion_text_color(state, id, &key, response);
                     let scaled_text=self.scaled_text_size(state);
                     for command in &mut f.commands[start..] {
                         if let DrawCommand::Text{text,style,color:target,..}=command && text.as_ref()==label && style.size==14.0 {
@@ -1529,7 +1544,7 @@ impl Node {
                     });
                     view_response = response;
                     state.checked.insert(key.clone(), selected);
-                    let text_color = self.resolved_state_color(self.text_color_states, self.color, state, &key, response)
+                    let text_color = self.resolved_motion_text_color(state, id, &key, response)
                         .unwrap_or_else(|| t.text.opacity(if response.enabled { 1.0 } else { 0.38 }));
                     f.within(inner, |f| {
                         f.styled_text(
@@ -1663,7 +1678,7 @@ impl Node {
                         let x=if state.rtl {inner.x+inner.width-center-w/2.0}else{inner.x+center-w/2.0};
                         f.paint_rect(Rect{x,y:inner.y+center-h/2.0,width:w,height:h},r,color);
                     }
-                    let color=self.resolved_state_color(self.text_color_states,self.color,state,&key,response);
+                    let color=self.resolved_motion_text_color(state, id, &key, response);
                     let scaled_text=self.scaled_text_size(state);
                     for command in &mut f.commands[start..] {
                         if let DrawCommand::Text{text,style,color:target,..}=command && text.as_ref()==label && style.size==14.0 {
@@ -1749,7 +1764,7 @@ impl Node {
                     });
                     view_response = response;
                     state.checked.insert(key.clone(), selected);
-                    let text_color = self.resolved_state_color(self.text_color_states, self.color, state, &key, response)
+                    let text_color = self.resolved_motion_text_color(state, id, &key, response)
                         .unwrap_or_else(|| t.text.opacity(if response.enabled { 1.0 } else { 0.38 }));
                     f.within(inner, |f| {
                         f.styled_text(
@@ -1919,7 +1934,7 @@ impl Node {
                     });
                     view_response = response;
                     state.checked.insert(key.clone(), checked_val);
-                    let text_color = self.resolved_state_color(self.text_color_states, self.color, state, &key, response)
+                    let text_color = self.resolved_motion_text_color(state, id, &key, response)
                         .unwrap_or_else(|| t.text.opacity(if response.enabled { 1.0 } else { 0.38 }));
                     f.within(inner, |f| {
                         f.styled_text(
@@ -2017,8 +2032,7 @@ impl Node {
                         self.paint_state_layer(f, Response { bounds: seg_b, ..r }, state_r, Some(seg_radii), fg_base);
                     });
                     f.focus_ring(Response { bounds: seg_b, ..r });
-                    let text_color = self
-                        .resolved_state_color(self.text_color_states, self.color, state, &key, r)
+                    let text_color = self.resolved_motion_text_color(state, id, &key, r)
                         .unwrap_or(fg_color);
                     let text = self.display_text_for(label, state);
                     let (text_size, weight, italic, family) = self.effective_text_font(state);
@@ -2185,8 +2199,7 @@ impl Node {
                     let text_x = chip_rect.x + if state.rtl { trail_space } else { lead_space };
                     let text_w = (chip_rect.width - lead_space - trail_space).max(0.0);
                     let text_rect = Rect { x: text_x, y: chip_rect.y, width: text_w, height: chip_rect.height };
-                    let text_color = self
-                        .resolved_state_color(self.text_color_states, self.color, state, &key, r)
+                    let text_color = self.resolved_motion_text_color(state, id, &key, r)
                         .unwrap_or(fg_color);
                     let text = self.display_text_for(label, state);
                     let (text_size, weight, italic, family) = self.effective_text_font(state);
@@ -2220,8 +2233,7 @@ impl Node {
                     } else {
                         t.primary.opacity(if enabled { 1.0 } else { 0.38 })
                     };
-                    let fg_color = self
-                        .resolved_state_color(self.text_color_states, self.color, state, &key, r)
+                    let fg_color = self.resolved_motion_text_color(state, id, &key, r)
                         .unwrap_or(default_fg);
                     let label_color = fg_color.opacity(fab_p.clamp(0.0, 1.0));
                     let shapes = self.compound_drawables(state, state.rtl);
@@ -2487,7 +2499,7 @@ impl Node {
                         }
                     }
                 };
-                let text_color=self.resolved_state_color(self.text_color_states,self.color,state,&key,r).unwrap_or(default_text_color);
+                let text_color=self.resolved_motion_text_color(state, id, &key, r).unwrap_or(default_text_color);
                 let text = self.display_text_for(label, state);
                 if split_role.is_some_and(|sr| sr.is_trailing_chevron) && text.is_empty() && shapes.iter().all(Option::is_none) {
                     let cx = b.x + b.width * 0.5;
@@ -2882,8 +2894,7 @@ impl Node {
                             (text_rect, pad_x, style)
                         };
                         if !text.is_empty() {
-                            let text_color = self
-                                .resolved_state_color(self.text_color_states, self.color, state, &key, response)
+                            let text_color = self.resolved_motion_text_color(state, id, &key, response)
                                 .unwrap_or(t.text)
                                 .opacity(if response.enabled { 1.0 } else { 0.38 });
                             self.paint_edit_text(
@@ -3013,7 +3024,7 @@ impl Node {
                                 ..TextStyle::default()
                             };
                             if !text.is_empty() {
-                                let text_color = self.resolved_state_color(self.text_color_states, self.color, state, &key, response)
+                                let text_color = self.resolved_motion_text_color(state, id, &key, response)
                                     .unwrap_or(t.text)
                                     .opacity(if response.enabled { 1.0 } else { 0.38 });
                                 self.paint_edit_text(
@@ -3128,7 +3139,7 @@ impl Node {
                                 }
                             }
                             if !text.is_empty() {
-                                let text_color = self.resolved_state_color(self.text_color_states, self.color, state, &key, response)
+                                let text_color = self.resolved_motion_text_color(state, id, &key, response)
                                     .unwrap_or(t.text)
                                     .opacity(if response.enabled { 1.0 } else { 0.38 });
                                 let top_off = state.dp(16.0);

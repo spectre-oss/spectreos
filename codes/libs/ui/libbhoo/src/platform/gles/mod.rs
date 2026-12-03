@@ -8,7 +8,7 @@ mod shaders;
 use crate::{Color, DrawCommand, Rect};
 use atlas::{Glyph, GlyphKey, ShapeKey};
 use fonts::{FontSet, ShapedLine};
-use geometry::Affine2D;
+use geometry::PlanarTransform;
 use glow::HasContext;
 use shaders::{FRAGMENT, VERTEX};
 use std::{collections::HashMap, error::Error, path::Path, sync::Arc};
@@ -16,10 +16,10 @@ use std::{collections::HashMap, error::Error, path::Path, sync::Arc};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const GLYPH_ATLAS: usize = 2048;
 const IMAGE_ATLAS: usize = 2048;
-const STRIDE: i32 = 14 * 4;
+const VERTEX_FLOATS: usize = 15;
+const STRIDE: i32 = (VERTEX_FLOATS * 4) as i32;
 const ITALIC_SHEAR: f32 = 0.212_556_56; // tan(12 deg) oblique fallback
 const MAX_LAYER_DEPTH: usize = 16;
-
 struct LayerTarget {
     fbo: glow::Framebuffer,
     texture: glow::Texture,
@@ -40,6 +40,7 @@ struct ActiveLayer {
     pool_index: usize,
     alpha: f32,
     composite_rect: Rect,
+    rounded_bounds: Option<(Rect, f32)>,
     prev_screen_clip: Rect,
     prev_local_clip: Option<Rect>,
     skipped: bool,
@@ -114,17 +115,22 @@ pub struct Renderer {
     screen_clip: Rect,
     local_clip: Option<Rect>,
     clips: Vec<(Rect, Option<Rect>)>,
-    transform: Affine2D,
-    transforms: Vec<(Affine2D, Option<Rect>, bool)>,
+    transform: PlanarTransform,
+    transforms: Vec<(PlanarTransform, Option<Rect>, bool, usize)>,
+    inherited_clip_planes: Vec<[f32; 4]>,
+    uploaded_clip_planes: Vec<[f32; 4]>,
     layer_pool: Vec<LayerTarget>,
     active_layers: Vec<ActiveLayer>,
     target_fbo: Option<glow::Framebuffer>,
     texture: glow::Texture,
     image_texture: glow::Texture,
+    inherited_clip_texture: glow::Texture,
     image_atlas: Vec<u8>,
     image_shelf: [usize; 3],
     images: HashMap<u32, [f32; 4]>,
     viewport: glow::UniformLocation,
+    inherited_clip_count: glow::UniformLocation,
+    inherited_clip_scale: glow::UniformLocation,
     fonts: FontSet,
     glyphs: HashMap<GlyphKey, Glyph>,
     shape_cache: HashMap<ShapeKey, Arc<ShapedLine>>,
@@ -185,16 +191,19 @@ impl Renderer {
             let viewport = gl
                 .get_uniform_location(program, "viewport")
                 .ok_or("Missing viewport uniform")?;
+            let inherited_clip_count = gl.get_uniform_location(program, "inherited_clip_count").ok_or("Missing clip count uniform")?;
+            let inherited_clip_scale = gl.get_uniform_location(program, "inherited_clip_scale").ok_or("Missing clip scale uniform")?;
             let vao = gl.create_vertex_array()?;
             let vbo = gl.create_buffer()?;
             let ebo = gl.create_buffer()?;
             let texture = gl.create_texture()?;
             let image_texture = gl.create_texture()?;
+            let inherited_clip_texture = gl.create_texture()?;
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
             let mut offset = 0;
-            for (index, size) in [2, 2, 2, 4, 2, 1, 1].into_iter().enumerate() {
+            for (index, size) in [2, 2, 2, 4, 2, 1, 1, 1].into_iter().enumerate() {
                 gl.enable_vertex_attrib_array(index as u32);
                 gl.vertex_attrib_pointer_f32(
                     index as u32,
@@ -277,9 +286,20 @@ impl Renderer {
                 glow::PixelUnpackData::Slice(Some(&image_atlas)),
             );
             gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.active_texture(glow::TEXTURE2);
+            gl.bind_texture(glow::TEXTURE_2D, Some(inherited_clip_texture));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            // Four planes per level of the existing 64-level transform stack.
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA32F as i32, 256, 1, 0,
+                glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(None));
             gl.use_program(Some(program));
             gl.uniform_1_i32(gl.get_uniform_location(program, "atlas").as_ref(), 0);
             gl.uniform_1_i32(gl.get_uniform_location(program, "image_atlas").as_ref(), 1);
+            gl.uniform_1_i32(gl.get_uniform_location(program, "inherited_clip_planes").as_ref(), 2);
+            gl.active_texture(glow::TEXTURE0);
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.bind_vertex_array(None);
@@ -307,17 +327,22 @@ impl Renderer {
                 screen_clip: Rect::default(),
                 local_clip: None,
                 clips: Vec::new(),
-                transform: Affine2D::IDENTITY,
+                transform: PlanarTransform::IDENTITY,
                 transforms: Vec::new(),
+                inherited_clip_planes: Vec::new(),
+                uploaded_clip_planes: Vec::new(),
                 layer_pool: Vec::new(),
                 active_layers: Vec::new(),
                 target_fbo: None,
                 texture,
                 image_texture,
+                inherited_clip_texture,
                 image_atlas,
                 image_shelf: [16, 16, 0],
                 images: HashMap::new(),
                 viewport,
+                inherited_clip_count,
+                inherited_clip_scale,
                 fonts,
                 glyphs: HashMap::new(),
                 shape_cache: HashMap::new(),
@@ -522,14 +547,26 @@ impl Renderer {
         if self.vertices.is_empty() {
             return Ok(());
         }
-        let batch_quads = self.vertices.len() / (14 * 4);
+        let batch_quads = self.vertices.len() / (VERTEX_FLOATS * 4);
         if batch_quads == 0 {
             self.vertices.clear();
             return Ok(());
         }
-        let quad_bytes = 14 * 4 * 4;
+        let quad_bytes = VERTEX_FLOATS * 4 * 4;
         // SAFETY: all objects belong to the context kept current by the window runner.
         unsafe {
+            self.gl.uniform_1_i32(Some(&self.inherited_clip_count), self.inherited_clip_planes.len() as i32);
+            self.gl.uniform_1_f32(Some(&self.inherited_clip_scale), scale);
+            if !self.inherited_clip_planes.is_empty() {
+                self.gl.active_texture(glow::TEXTURE2);
+                self.gl.bind_texture(glow::TEXTURE_2D,Some(self.inherited_clip_texture));
+                if self.uploaded_clip_planes != self.inherited_clip_planes {
+                    self.gl.tex_sub_image_2d(glow::TEXTURE_2D,0,0,0,self.inherited_clip_planes.len() as i32,1,
+                        glow::RGBA,glow::FLOAT,glow::PixelUnpackData::Slice(Some(bytemuck::cast_slice(&self.inherited_clip_planes))));
+                    self.uploaded_clip_planes.clone_from(&self.inherited_clip_planes);
+                }
+                self.gl.active_texture(glow::TEXTURE0);
+            }
             if let Some(clip) = scissor {
                 let pw = size[0] as f32;
                 let ph = size[1] as f32;
@@ -635,13 +672,7 @@ impl Renderer {
         self.render_at(commands, size, scale, 0.0)
     }
 
-    pub(super) fn render_at(
-        &mut self,
-        commands: &[DrawCommand],
-        size: [u32; 2],
-        scale: f32,
-        time: f64,
-    ) -> Result<()> {
+    pub(super) fn render_at(&mut self, commands: &[DrawCommand], size: [u32; 2], scale: f32, time: f64) -> Result<()> {
         let image_dirty = self.prepare_images(commands)?;
         let glyph_dirty = self.prepare_glyphs(commands, scale)?;
         let logical_w = size[0] as f32 / scale;
@@ -658,6 +689,7 @@ impl Renderer {
         self.vertices.clear();
         self.clips.clear();
         self.transforms.clear();
+        self.inherited_clip_planes.clear();
         self.active_layers.clear();
         self.vbo_quad_offset = 0;
         self.frame_vbo_orphaned = false;
@@ -666,7 +698,7 @@ impl Renderer {
             image_rows: image_dirty.map_or(0, |(y0, y1)| (y1 - y0) as u32),
             ..RenderStats::default()
         };
-        self.transform = Affine2D::IDENTITY;
+        self.transform = PlanarTransform::IDENTITY;
         self.local_clip = None;
         self.screen_clip = Rect {
             x: 0.0,
@@ -818,6 +850,7 @@ impl Drop for Renderer {
             }
             self.gl.delete_texture(self.texture);
             self.gl.delete_texture(self.image_texture);
+            self.gl.delete_texture(self.inherited_clip_texture);
             self.gl.delete_buffer(self.vbo);
             self.gl.delete_buffer(self.ebo);
             self.gl.delete_vertex_array(self.vao);
@@ -860,7 +893,7 @@ mod tests {
 
     #[test]
     fn affine2d_matches_canvas_order_and_composition() {
-        let m = Affine2D::from_parts(
+        let m = PlanarTransform::from_parts(
             [10.0, 20.0],
             [5.0, -3.0],
             [2.0, 3.0],
@@ -873,8 +906,8 @@ mod tests {
         let p = m.apply([11.0, 20.0]);
         assert!((p[0] - 15.0).abs() < 1e-4 && (p[1] - 19.0).abs() < 1e-4);
         // Nesting: parent translate(10,0) * local scale(2,2) on (5,0) -> (20,0).
-        let parent = Affine2D::from_parts([0.0, 0.0], [10.0, 0.0], [1.0, 1.0], 0.0);
-        let local = Affine2D::from_parts([0.0, 0.0], [0.0, 0.0], [2.0, 2.0], 0.0);
+        let parent = PlanarTransform::from_parts([0.0, 0.0], [10.0, 0.0], [1.0, 1.0], 0.0);
+        let local = PlanarTransform::from_parts([0.0, 0.0], [0.0, 0.0], [2.0, 2.0], 0.0);
         let composed = parent.then(local);
         let q = composed.apply([5.0, 0.0]);
         assert!((q[0] - 20.0).abs() < 1e-4 && q[1].abs() < 1e-4);

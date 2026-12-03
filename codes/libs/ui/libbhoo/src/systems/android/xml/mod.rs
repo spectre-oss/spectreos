@@ -253,7 +253,9 @@ impl AndroidTheme {
 }
 /// Map an unscaled Android elevation in dp to a discrete Material elevation level.
 fn elevation_level_from_dp(dp: f32) -> u8 {
-    if dp <= 1.0 {
+    if dp <= 0.0 {
+        0
+    } else if dp <= 1.0 {
         1
     } else if dp <= 3.0 {
         2
@@ -279,7 +281,7 @@ fn paint_elevation_level_alpha(
     alpha_scale: f32,
 ) {
     let scale = alpha_scale.clamp(0.0, 1.0);
-    if scale <= 0.001 {
+    if scale <= 0.001 || level == 0 {
         return;
     }
     let d = if density.is_finite() && density > 0.0 { density } else { 1.0 };
@@ -440,7 +442,7 @@ pub const RULE_STATEFUL_DRAWABLE_LAYER: u16 = 231;
 /// - legacy: `"<orient:0|1>|<wrap:none|chain|aligned>|<h_gap_dp>|<v_gap_dp>|<max_wrap>|<id1>,<id2>,..."`
 /// - compact/extended: `"<orient:h|v>|<wrap:none|chain|aligned>|<hgap_dp>,<vgap_dp>|<id1>,<id2>,...[|<hstyle>,<vstyle>,<hbias>,<vbias>,<halign>,<valign>,<max_wrap>]"`.
 pub const RULE_FLOW: u16 = 232;
-/// ConstraintLayout circular positioning `"<target_id>,<radius_dp>,<angle_deg>"` (0 deg = 12 o'clock, clockwise).
+/// ConstraintLayout circular positioning `"<target_id>,<radius>,<angle_deg>"`; radius accepts dp, px or sp (bare values are dp), and 0 degrees is 12 o'clock clockwise.
 pub const RULE_CONSTRAINT_CIRCLE: u16 = 233;
 /// Clips child draw commands inside the view's rounded outline bounds (`"true"`).
 pub const RULE_CLIP_TO_OUTLINE: u16 = 234;
@@ -616,6 +618,15 @@ pub const RULE_TEXT_LINKS_SPANS: u16 = 306;
 /// Sampled `<animated-vector>` frame sequence playback (repeatable, one per `src` / `bg`):
 /// `"<ctx:src|bg>:<repeat:0|1>:<dur_ms>|<img_key_0>,<img_key_1>,..."`.
 pub const RULE_ANIMATED_VECTOR: u16 = 309;
+/// Static translation along the elevation axis, in dp.
+pub const RULE_TRANSLATION_Z: u16 = 310;
+/// Original logical and physical horizontal anchors, retained for runtime overrides.
+pub const RULE_CONSTRAINT_ANCHOR_SOURCES: u16 = 311;
+/// ConstraintLayout baseline aligned to a sibling's top or bottom edge.
+pub const RULE_CONSTRAINT_BASELINE_TO_TOP: u16 = 312;
+pub const RULE_CONSTRAINT_BASELINE_TO_BOTTOM: u16 = 313;
+/// Baseline anchor margin, with optional dp, px or sp suffix.
+pub const RULE_CONSTRAINT_BASELINE_MARGIN: u16 = 314;
 /// DrawerLayout lock mode: unlocked (normal open/close, edge swipe, scrim dismiss).
 pub const DRAWER_LOCK_MODE_UNLOCKED: u8 = 0;
 /// DrawerLayout lock mode: locked closed (forces panel closed, blocks edge swipe-to-open).
@@ -1220,6 +1231,132 @@ impl SlidingDrawerState {
 }
 #[derive(Clone)]
 pub struct LayoutState {
+    motion_scenes: HashMap<&'static str, MotionScene>,
+    motion_layout_policies: HashMap<(&'static str, Option<usize>), motion_layout::MotionLayoutPolicy>,
+    motion_spring_configs: HashMap<(&'static str, usize), motion_layout::MotionSpringConfig>,
+    motion_layout_bounds_cache: HashMap<&'static str, motion_layout::MotionLayoutBoundsCache>,
+    motion_wrap_available: std::cell::RefCell<HashMap<(&'static str, bool), ((f32, bool, bool), bool)>>,
+    motion_measure_frame: Option<(f64, bool)>,
+    motion_measure_input: Option<Input>,
+    motion_measure_swipe_fallback: std::cell::RefCell<HashMap<&'static str, (f64, usize, f32, [f32; 2], f32, f32, f32)>>,
+    motion_transition_arcs: HashMap<(&'static str, Option<usize>), MotionPathArc>,
+    motion_transition_durations: HashMap<(&'static str, Option<usize>), f64>,
+    motion_scene_default_durations: HashMap<&'static str, f64>,
+    motion_transition_templates: HashMap<(&'static str, Option<&'static str>), usize>,
+    motion_transition_enabled: HashMap<(&'static str, &'static str), bool>,
+    motion_transitions: HashMap<&'static str, (std::sync::Arc<[MotionTransition]>, usize)>,
+    motion_inserted_set_bases: HashMap<(&'static str, &'static str), &'static Node>,
+    motion_inserted_set_defaults: HashMap<(&'static str, &'static str), motion_layout::MotionConstraintSet>,
+    motion_inserted_edge_start_sets: HashMap<(&'static str, usize), &'static str>,
+    motion_inserted_edge_templates: HashMap<(&'static str, usize), usize>,
+    motion_inserted_edge_source_config: HashMap<(&'static str, usize), motion_layout::MotionSourceConfig>,
+    motion_runtime_set_source_config: HashMap<(&'static str, &'static str), motion_layout::MotionSourceConfig>,
+    motion_declared_transition_indices: HashMap<&'static str, Vec<usize>>,
+    motion_variant_units: HashMap<(&'static str, &'static str), Vec<[MotionDimensionUnit; 4]>>,
+    motion_all_states_deltas: HashMap<&'static str, Vec<MotionViewTransition>>,
+    motion_independent_views: HashMap<(&'static str, &'static str), motion_layout::MotionIndependentView>,
+    motion_finished_independent: HashMap<(&'static str, &'static str), motion_layout::MotionIndependentView>,
+    motion_independent_sequence: u64,
+    motion_shared_values: HashMap<&'static str, i32>,
+    motion_shared_subscription: Option<motion_layout::MotionSharedSubscription>,
+    motion_shared_listener_values: HashMap<(&'static str, &'static str), i32>,
+    motion_view_tags: std::collections::HashSet<(&'static str, &'static str, &'static str)>,
+    motion_view_enabled: HashMap<(&'static str, &'static str), bool>,
+    motion_view_patterns: HashMap<(&'static str, &'static str), motion_layout::MotionTargetPattern>,
+    motion_constraint_tags: HashMap<(&'static str, &'static str), String>,
+    motion_set_tags: HashMap<(&'static str, &'static str), &'static [(&'static str, &'static str)]>,
+    motion_set_pivot_targets: HashMap<(&'static str, &'static str), &'static [(&'static str, &'static str)]>,
+    motion_set_path_rotations: HashMap<(&'static str, &'static str), &'static [(&'static str, f32)]>,
+    motion_runtime_set_pivots: HashMap<(&'static str, &'static str), HashMap<&'static str, &'static str>>,
+    motion_runtime_set_visibility_modes: HashMap<(&'static str, &'static str), HashMap<&'static str, bool>>,
+    motion_set_visibility_modes: HashMap<(&'static str, &'static str), &'static [&'static str]>,
+    motion_view_pivot_deltas: HashMap<(&'static str, &'static str), &'static str>,
+    motion_all_set_pivot_deltas: HashMap<(&'static str, &'static str), &'static str>,
+    motion_runtime_set_tags: HashMap<(&'static str, &'static str), HashMap<&'static str, String>>,
+    motion_set_custom: HashMap<(&'static str, &'static str), &'static [(&'static str, &'static str, MotionCustomValue)]>,
+    motion_runtime_set_custom: HashMap<(&'static str, &'static str), HashMap<(&'static str, &'static str), MotionCustomValue>>,
+    motion_runtime_set_native: HashMap<(&'static str, &'static str), HashMap<(&'static str, MotionProperty), MotionNativeValue>>,
+    motion_runtime_set_biases: HashMap<(&'static str, &'static str), HashMap<(&'static str, bool), f32>>,
+    motion_runtime_set_percents: HashMap<(&'static str, &'static str), HashMap<(&'static str, bool), f32>>,
+    motion_runtime_set_ratios: HashMap<(&'static str, &'static str), HashMap<&'static str, String>>,
+    motion_runtime_set_size_bounds: HashMap<(&'static str, &'static str), HashMap<(&'static str, MotionSizeBound), MotionSizeValue>>,
+    motion_view_size_deltas: HashMap<(&'static str, &'static str), Vec<(MotionSizeBound, MotionSizeValue)>>,
+    motion_all_set_size_deltas: HashMap<(&'static str, &'static str, MotionSizeBound), MotionSizeValue>,
+    motion_view_ratio_deltas: HashMap<(&'static str, &'static str), &'static str>,
+    motion_all_set_ratio_deltas: HashMap<(&'static str, &'static str), String>,
+    motion_view_percent_deltas: HashMap<(&'static str, &'static str), Vec<(bool, f32)>>,
+    motion_all_set_percent_deltas: HashMap<(&'static str, &'static str, bool), f32>,
+    motion_view_bias_deltas: HashMap<(&'static str, &'static str), Vec<(bool, f32)>>,
+    motion_all_set_bias_deltas: HashMap<(&'static str, &'static str, bool), f32>,
+    motion_view_native_deltas: HashMap<(&'static str, &'static str), Vec<(MotionProperty, MotionNativeValue)>>,
+    motion_all_set_native_deltas: HashMap<(&'static str, &'static str, MotionProperty), MotionNativeValue>,
+    motion_view_custom_deltas: HashMap<(&'static str, &'static str), &'static [(&'static str, MotionCustomValue)]>,
+    motion_all_set_custom_deltas: HashMap<(&'static str, &'static str, &'static str), MotionCustomValue>,
+    motion_view_constraint_tag_deltas: HashMap<(&'static str, &'static str), &'static str>,
+    motion_all_set_tag_deltas: HashMap<(&'static str, &'static str), String>,
+    motion_responsive_tag_sets: HashMap<(&'static str, &'static str), &'static [&'static str]>,
+    motion_view_transitions: HashMap<&'static str, &'static [MotionViewTransition]>,
+    motion_view_key_triggers: HashMap<(&'static str, &'static str), &'static [MotionKeyTrigger]>,
+    motion_view_key_units: HashMap<(&'static str, &'static str, &'static str, MotionProperty), &'static [MotionDimensionUnit]>,
+    motion_abstract_clicks: HashMap<(&'static str, &'static str), &'static str>,
+    motion_abstract_click_templates: HashMap<(&'static str, &'static str), usize>,
+    motion_set_animations: HashMap<&'static str, motion_layout::MotionSetAnimation>,
+    motion_finished_temporary: HashMap<&'static str, motion_layout::MotionSetAnimation>,
+    motion_runtime_sets: HashMap<(&'static str, &'static str), std::sync::Arc<[Node]>>,
+    motion_layout_derivatives: HashMap<(&'static str, &'static str), motion_layout::MotionViewDerivatives>,
+    motion_rendered_poses: HashMap<(&'static str, &'static str), motion_layout::MotionViewSample>,
+    motion_dynamic_starts: HashMap<&'static str, motion_layout::MotionDynamicStart>,
+    motion_descendant_bounds: HashMap<(&'static str, &'static str), Rect>,
+    motion_nested_gesture_owner: HashMap<&'static str, &'static str>,
+    motion_intercept_touch_flags: std::collections::HashSet<(&'static str, usize)>,
+    motion_declined_touch: std::collections::HashSet<&'static str>,
+    motion_collision_bounds: HashMap<(&'static str, &'static str), (Rect, Rect, Rect)>,
+    motion_anonymous_bounds: HashMap<(&'static str, u64), Rect>,
+    motion_collect_anonymous_bounds: bool,
+    motion_parent_bounds: Vec<Rect>,
+    motion_parent_scroll: Vec<[f32; 2]>,
+    motion_collision_probe_visible: std::collections::HashSet<usize>,
+    motion_descendant_clips: HashMap<(&'static str, &'static str), Rect>,
+    motion_descendant_transforms: HashMap<(&'static str, &'static str), Vec<motion_layout::MotionHitTransform>>,
+    motion_hit_stack: Vec<motion_layout::MotionHitTransform>,
+    motion_descendant_roots: HashMap<&'static str, Rect>,
+    motion_root_viewports: HashMap<&'static str, Rect>,
+    motion_root_parent_origins: HashMap<&'static str, [f32; 2]>,
+    motion_descendant_signatures: HashMap<&'static str, u64>,
+    motion_descendant_scroll_limits: HashMap<(&'static str, u64), f32>,
+    motion_collect_scene: Option<&'static str>,
+    motion_playback: HashMap<&'static str, motion_layout::MotionPlayback>,
+    motion_custom_values: HashMap<(&'static str, &'static str, &'static str), MotionCustomValue>,
+    motion_animated_view_progress: HashMap<(&'static str, &'static str), f32>,
+    motion_set_progress_values: HashMap<(&'static str, &'static str), &'static [(&'static str, f32)]>,
+    motion_time_phases: HashMap<(&'static str, &'static str, MotionProperty), motion_layout::MotionTimePhase>,
+    motion_trigger_states: HashMap<(&'static str, usize), motion_layout::MotionTriggerState>,
+    motion_trigger_history: HashMap<(&'static str, usize, usize), (MotionKeyTrigger, motion_layout::MotionTriggerState)>,
+    motion_trigger_edge_groups: HashMap<(&'static str, usize), usize>,
+    motion_trigger_key_groups: HashMap<(&'static str, usize, usize, usize), usize>,
+    motion_trigger_key_order: HashMap<(&'static str, usize, usize, usize), (usize, bool)>,
+    motion_trigger_key_identity: HashMap<(&'static str, usize, usize, usize), usize>,
+    motion_trigger_key_patterns: HashMap<(&'static str, usize, usize, usize), (Option<motion_layout::MotionTargetPattern>, bool)>,
+    motion_trigger_pattern_matches: HashMap<(&'static str, usize), bool>,
+    motion_trigger_patterns_dirty: std::collections::HashSet<&'static str>,
+    motion_position_key_patterns: HashMap<(&'static str, usize, usize, usize, usize), (Option<motion_layout::MotionTargetPattern>, bool)>,
+    motion_position_key_fits: HashMap<(&'static str, usize, usize, usize, usize), (usize, bool, usize, bool)>,
+    motion_position_selected_keys: HashMap<(&'static str, &'static str), Vec<MotionPositionKey>>,
+    motion_position_selected_fits: HashMap<(&'static str, &'static str), bool>,
+    motion_position_patterns_dirty: std::collections::HashSet<&'static str>,
+    motion_property_key_candidates: HashMap<(&'static str, usize, usize, &'static str, MotionProperty), Vec<motion_layout::MotionPropertyKeyCandidate>>,
+    motion_property_selected_keys: HashMap<(&'static str, &'static str, MotionProperty), motion_layout::MotionSelectedPropertyKeys>,
+    motion_custom_key_candidates: HashMap<(&'static str, usize, usize, &'static str, &'static str), Vec<motion_layout::MotionCustomKeyCandidate>>,
+    motion_custom_selected_keys: HashMap<(&'static str, &'static str, &'static str), motion_layout::MotionSelectedCustomKeys>,
+    motion_cycle_key_candidates: HashMap<(&'static str, usize, usize, &'static str, MotionProperty), Vec<motion_layout::MotionCycleKeyCandidate>>,
+    motion_cycle_selected_keys: HashMap<(&'static str, &'static str, MotionProperty), motion_layout::MotionSelectedCycleKeys>,
+    motion_time_cycle_key_candidates: HashMap<(&'static str, usize, usize, &'static str, MotionProperty), Vec<motion_layout::MotionCycleKeyCandidate>>,
+    motion_time_cycle_selected_keys: HashMap<(&'static str, &'static str, MotionProperty), motion_layout::MotionSelectedCycleKeys>,
+    motion_trigger_identity_history: HashMap<(&'static str, usize, usize), motion_layout::MotionTriggerState>,
+    motion_trigger_events: std::collections::VecDeque<MotionTriggerEvent>,
+    motion_transition_events: std::collections::VecDeque<MotionTransitionEvent>,
+    motion_schedules: HashMap<&'static str, std::collections::VecDeque<&'static str>>,
+    motion_child_visual: Option<(u64, motion_layout::MotionChildVisual)>,
     /// Active Android Material / Material 3 theme preset; defaults to `AndroidTheme::Bhoo`.
     pub theme_style: AndroidTheme,
     /// Runtime display density multiplier (`dp` -> logical px). Defaults to `1.0`.
@@ -1512,6 +1649,8 @@ pub struct LayoutState {
     pub view_scale: HashMap<String, [f32; 2]>,
     /// Runtime translation overrides `[tx_dp, ty_dp]` (matching Android `View.setTranslationX`/`setTranslationY`), keyed by XML ID.
     pub view_translation: HashMap<String, [f32; 2]>,
+    /// Camera projection distances in Skia points, keyed by XML ID.
+    view_camera_distance: HashMap<String, f32>,
     /// Bounded cache of rasterized radial/sweep (and cut-corner linear) gradient images.
     gradient_images: HashMap<GradientCacheKey, Image>,
     gradient_image_bytes: usize,
@@ -1571,6 +1710,10 @@ mod constraint_layout;
 mod draw;
 mod draw_adapter_views;
 mod draw_containers;
+mod motion_layout;
+pub use motion_layout::{MotionAutoTransition, MotionClick, MotionClickAction, MotionConstraintSet, MotionCustomTrack, MotionCustomValue, MotionNativeValue, MotionSizeBound, MotionSizeValue, MotionSizeMode, MotionChainStyle, MotionDimensionUnit, MotionCycleKey, MotionCycleTrack, MotionOffsetUnit, MotionWave, MotionEasing, MotionKeyTrigger, MotionPathArc, MotionPositionKey, MotionPositionMode, MotionPositionTrack, MotionProperty, MotionPropertyTrack, MotionQuantizer, MotionScene, MotionStateVariant, MotionResponsivePair, MotionSpringConfig, MotionSwipe, MotionSwipeDirection, MotionSwipeRelease, MotionSwipeSide, MotionTransition, MotionTransitionEvent, MotionTransitionEventKind, MotionViewTransition, MotionViewTouch, MotionTriggerEvent};
+pub use motion_layout::{MotionSharedValues, MotionSharedValuesListener};
+pub use motion_layout::MotionLayoutPolicy;
 mod draw_widgets;
 mod drawables;
 mod helpers;

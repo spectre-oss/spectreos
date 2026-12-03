@@ -16,6 +16,46 @@ fn button(ui: &mut Ui, input: Input) -> Response {
 }
 
 #[test]
+fn text_input_request_only_follows_an_enabled_text_field_tap() {
+    for (role, enabled, expected) in [
+        (Role::TextField, true, Some((1, BOUNDS))),
+        (Role::TextField, false, None),
+        (Role::Button, true, None),
+    ] {
+        let mut ui = Ui::default();
+        let input = Input {
+            pointer: Some([10.0, 10.0]),
+            ..Input::default()
+        };
+        ui.frame(
+            Input {
+                pressed: true,
+                ..input
+            },
+            BOUNDS,
+            0.0,
+            |f| {
+                f.target(1, BOUNDS, "Field", enabled, role);
+                assert_eq!(f.take_text_input_request(), None);
+            },
+        );
+        ui.frame(
+            Input {
+                released: true,
+                ..input
+            },
+            BOUNDS,
+            0.0,
+            |f| {
+                f.target(1, BOUNDS, "Field", enabled, role);
+                assert_eq!(f.take_text_input_request(), expected);
+                assert_eq!(f.take_text_input_request(), None);
+            },
+        );
+    }
+}
+
+#[test]
 fn click_requires_press_then_release_inside() {
     let mut ui = Ui::default();
     let inside = Input {
@@ -137,4 +177,38 @@ fn theme_mix_interpolates_between_dark_and_light() {
     let mid = dark.mix(light, 0.5);
     assert!(mid.background.0 > dark.background.0 && mid.background.0 < light.background.0);
     assert!(mid.primary.1 != dark.primary.1 || mid.primary.0 != dark.primary.0);
+}
+
+#[test]
+fn system_font_updates_shared_text_and_measurement() {
+    let mut ui = Ui::default();
+    let default = TextStyle::default();
+    let fixed = SystemFont::Default.apply(default);
+
+    for (font, family, tracking, em) in [
+        (SystemFont::Default, FontFamily::Sans, 0.0, 0.55),
+        (SystemFont::Serif, FontFamily::Serif, 0.0, 0.7),
+        (SystemFont::Monospace, FontFamily::Monospace, 0.0, 0.6),
+        (SystemFont::CompactSans, FontFamily::Sans, -0.38, 0.55),
+    ] {
+        ui.text_metrics.serif = [[0.7; 95]; 2];
+        let commands = ui.frame(Input::default(), BOUNDS, 8.0, |f| {
+            f.set_system_font(font);
+            let width = f.text_width("AA", default);
+            assert!((width - (2.0 * 16.0 * em + tracking)).abs() < 0.001);
+            f.label("App text");
+            f.styled_text(BOUNDS, "Fixed sans", Color(0, 0, 0, 255), fixed);
+        });
+        let styles: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                DrawCommand::Text { style, .. } => Some(*style),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(styles[0].family, family);
+        assert_eq!(styles[0].letter_spacing, tracking);
+        assert_eq!(styles[1], fixed);
+        assert_eq!(ui.text_metrics.system_font, SystemFont::Default);
+    }
 }

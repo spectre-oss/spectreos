@@ -123,18 +123,25 @@ impl FontFace {
                 lcd_subpixel: None,
                 preserve_linear_metrics: true,
             };
-            if let Ok(hinter) =
-                HintingInstance::new(&outlines, size, LocationRef::default(), mode)
+            if let Ok(hinter) = HintingInstance::new(&outlines, size, LocationRef::default(), mode)
             {
-                glyph.draw(DrawSettings::hinted(&hinter, false), &mut pen).is_ok()
+                glyph
+                    .draw(DrawSettings::hinted(&hinter, false), &mut pen)
+                    .is_ok()
             } else {
                 glyph
-                    .draw(DrawSettings::unhinted(size, LocationRef::default()), &mut pen)
+                    .draw(
+                        DrawSettings::unhinted(size, LocationRef::default()),
+                        &mut pen,
+                    )
                     .is_ok()
             }
         } else {
             glyph
-                .draw(DrawSettings::unhinted(size, LocationRef::default()), &mut pen)
+                .draw(
+                    DrawSettings::unhinted(size, LocationRef::default()),
+                    &mut pen,
+                )
                 .is_ok()
         };
 
@@ -154,16 +161,17 @@ impl FontFace {
             .offset(Vector::new(sub_x, 0.0))
             .render();
 
-        let (width, height, bitmap) = if synthetic_bold && placement.width > 0 && placement.height > 0 {
-            dilate_bold_bitmap(
-                placement.width as usize,
-                placement.height as usize,
-                bitmap,
-                px_size,
-            )
-        } else {
-            (placement.width as usize, placement.height as usize, bitmap)
-        };
+        let (width, height, bitmap) =
+            if synthetic_bold && placement.width > 0 && placement.height > 0 {
+                dilate_bold_bitmap(
+                    placement.width as usize,
+                    placement.height as usize,
+                    bitmap,
+                    px_size,
+                )
+            } else {
+                (placement.width as usize, placement.height as usize, bitmap)
+            };
 
         Some(RasterizedGlyph {
             left: placement.left,
@@ -277,7 +285,10 @@ pub(crate) fn discover_system_font_dirs() -> Vec<PathBuf> {
         }
     }
 
-    for cfg in ["/etc/fonts/conf.d/00-nixos-cache.conf", "/etc/fonts/fonts.conf"] {
+    for cfg in [
+        "/etc/fonts/conf.d/00-nixos-cache.conf",
+        "/etc/fonts/fonts.conf",
+    ] {
         if let Ok(text) = std::fs::read_to_string(cfg) {
             let mut rest = text.as_str();
             while let Some(start) = rest.find("<dir>") {
@@ -411,7 +422,14 @@ impl FontSet {
         };
 
         let sans_light = load_sibling(&mut faces, &["-Light", "Light"]).or_else(|| {
-            load_from_dirs(&mut faces, &["RobotoStatic-Light.ttf", "Roboto-Light.ttf", "NotoSans-Light.ttf"])
+            load_from_dirs(
+                &mut faces,
+                &[
+                    "RobotoStatic-Light.ttf",
+                    "Roboto-Light.ttf",
+                    "NotoSans-Light.ttf",
+                ],
+            )
         });
         let sans_medium = load_sibling(&mut faces, &["-Medium", "Medium"]).or_else(|| {
             load_from_dirs(
@@ -441,21 +459,22 @@ impl FontSet {
         let sans_black = load_sibling(&mut faces, &["-Black", "Black"]).or_else(|| {
             load_from_dirs(&mut faces, &["RobotoStatic-Black.ttf", "Roboto-Black.ttf"])
         });
-        let sans_italic = load_sibling(&mut faces, &["-Italic", "-Oblique", "Italic", "Oblique"]).or_else(|| {
-            load_from_dirs(
-                &mut faces,
-                &[
-                    "RobotoStatic-Italic.ttf",
-                    "Roboto-Italic.ttf",
-                    "AdwaitaSans-Italic.ttf",
-                    "DejaVuSans-Oblique.ttf",
-                    "LiberationSans-Italic.ttf",
-                    "NotoSans-Italic.ttf",
-                    "SourceSansPro-Italic.ttf",
-                    "Lato-Italic.ttf",
-                ],
-            )
-        });
+        let sans_italic = load_sibling(&mut faces, &["-Italic", "-Oblique", "Italic", "Oblique"])
+            .or_else(|| {
+                load_from_dirs(
+                    &mut faces,
+                    &[
+                        "RobotoStatic-Italic.ttf",
+                        "Roboto-Italic.ttf",
+                        "AdwaitaSans-Italic.ttf",
+                        "DejaVuSans-Oblique.ttf",
+                        "LiberationSans-Italic.ttf",
+                        "NotoSans-Italic.ttf",
+                        "SourceSansPro-Italic.ttf",
+                        "Lato-Italic.ttf",
+                    ],
+                )
+            });
         let sans_bold_italic = load_sibling(
             &mut faces,
             &["-BoldItalic", "-BoldOblique", "BoldItalic", "BoldOblique"],
@@ -705,10 +724,24 @@ impl FontSet {
                         if self.faces[last.0 as usize].has_char(ch) {
                             (last.0, last.1, last.2)
                         } else {
-                            self.resolve_face_for_char(ch, primary_id, syn_i, syn_b, italic, weight_bucket)
+                            self.resolve_face_for_char(
+                                ch,
+                                primary_id,
+                                syn_i,
+                                syn_b,
+                                italic,
+                                weight_bucket,
+                            )
                         }
                     } else {
-                        self.resolve_face_for_char(ch, primary_id, syn_i, syn_b, italic, weight_bucket)
+                        self.resolve_face_for_char(
+                            ch,
+                            primary_id,
+                            syn_i,
+                            syn_b,
+                            italic,
+                            weight_bucket,
+                        )
                     };
                     if let Some(last) = subruns.last_mut()
                         && last.0 == fid
@@ -812,7 +845,7 @@ impl FontSet {
 
 pub(super) fn family_index(family: FontFamily) -> u8 {
     match family {
-        FontFamily::Sans => 0,
+        FontFamily::System | FontFamily::Sans => 0,
         FontFamily::Serif => 1,
         FontFamily::Monospace => 2,
     }
@@ -902,6 +935,17 @@ impl Renderer {
             let ch = char::from_u32(code).unwrap();
             metrics.normal[code as usize - 32] = measure(reg, ch);
             metrics.medium[code as usize - 32] = measure(med, ch);
+        }
+        for (family, advances) in [(1, &mut metrics.serif), (2, &mut metrics.monospace)] {
+            for (bucket, widths) in advances.iter_mut().enumerate() {
+                let (id, _, _) =
+                    self.fonts
+                        .select(family, weight_bucket([400, 500][bucket]), false);
+                let face = self.fonts.face(id);
+                for (index, width) in widths.iter_mut().enumerate() {
+                    *width = measure(face, (32 + index as u8) as char);
+                }
+            }
         }
         metrics.normal_baseline_offset = (reg.ascent_norm + reg.descent_norm) * 0.5;
         metrics.medium_baseline_offset = (med.ascent_norm + med.descent_norm) * 0.5;

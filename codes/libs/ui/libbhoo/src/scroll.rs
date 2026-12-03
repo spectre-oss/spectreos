@@ -545,6 +545,19 @@ impl crate::Frame<'_> {
         if let Some(state) = self.ui.scrolls.get_mut(&id) { state.cancel(); }
     }
 
+    pub(crate) fn resume_scroll_drag(
+        &mut self,
+        id: u64,
+        coordinate: f32,
+        time: f64,
+        offset: f32,
+    ) {
+        let state = self.ui.scrolls.entry(id).or_default();
+        state.begin(coordinate, time);
+        state.offset = offset;
+        state.dragging = true;
+    }
+
     /// Horizontal counterpart of `scroll_viewport`, using the same fling physics.
     pub fn scroll_viewport_horizontal(&mut self, id: u64, b: crate::Rect, offset: &mut f32, max: f32) -> bool {
         self.scroll_viewport_axis(id, b, offset, max, true, false)
@@ -556,6 +569,7 @@ impl crate::Frame<'_> {
     }
 
     fn scroll_viewport_axis(&mut self, id: u64, b: crate::Rect, offset: &mut f32, max: f32, horizontal: bool, rtl: bool) -> bool {
+        self.ui.scroll_limits.insert(id, max.max(0.0));
         let input = self.input;
         let inside = self.pointer_in(b);
         let reduced = self.reduced_motion();

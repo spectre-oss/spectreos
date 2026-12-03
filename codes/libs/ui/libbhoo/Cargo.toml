@@ -14,7 +14,7 @@ exclude = [
     "tests/",
     "Makefile",
     "DEVELOPMENT.md",
-    # These examples include demo sources from ../../../apps/bhoo-web (outside this crate).
+    # These examples include demo sources from ../../apps/bhoo-web (outside this crate).
     "examples/image_reflection.rs",
     "examples/android_gmail_capture.rs",
     "examples/android_launcher_capture.rs",
@@ -30,6 +30,8 @@ gles = ["dep:glow", "dep:harfrust", "dep:skrifa", "dep:zeno", "dep:unicode-bidi"
 wayland = ["gles", "dep:winit", "dep:glutin", "dep:glutin-winit", "dep:raw-window-handle"]
 
 [dependencies]
+regex = { version = "=1.13.2", default-features = false, features = ["std", "perf", "unicode-perl"] }
+fancy-regex = "=0.20.2"
 unicode-segmentation = "=1.13.3"
 unicode-linebreak = "=0.1.5"
 winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "rwh_06"], optional = true }
@@ -67,6 +69,10 @@ codegen-units = 1
 
 [[example]]
 name = "effects"
+required-features = ["wayland"]
+
+[[example]]
+name = "projective_smoke"
 required-features = ["wayland"]
 
 [[example]]

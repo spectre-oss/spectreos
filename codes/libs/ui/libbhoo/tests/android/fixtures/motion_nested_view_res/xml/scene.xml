@@ -1,0 +1,27 @@
+<MotionScene xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+    <Transition android:id="@+id/move" app:constraintSetStart="@id/start" app:constraintSetEnd="@id/end" app:motionInterpolator="linear">
+        <KeyFrameSet>
+            <KeyTrigger app:motionTarget="@id/marker" app:framePosition="50" app:triggerReceiver="@id/nested_target"
+                app:viewTransitionOnPositiveCross="@id/nudge" />
+            <KeyTrigger app:motionTarget="@id/marker" app:framePosition="50" app:triggerReceiver="@id/motion"
+                app:viewTransitionOnPositiveCross="@id/root_nudge" />
+        </KeyFrameSet>
+    </Transition>
+    <ViewTransition android:id="@+id/nudge" app:motionTarget="@id/nested_target" app:viewTransitionMode="noState"
+        app:motionInterpolator="linear" app:duration="1000">
+        <KeyFrameSet><KeyAttribute app:framePosition="50" app:curveFit="linear" android:translationX="20dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/root_nudge" app:motionTarget="@id/motion" app:viewTransitionMode="noState"
+        app:motionInterpolator="linear" app:duration="1000">
+        <KeyFrameSet><KeyAttribute app:framePosition="50" app:curveFit="linear" android:translationY="10dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ConstraintSet android:id="@+id/start">
+        <Constraint android:id="@id/wrapper" android:layout_width="100dp" android:layout_height="60dp"
+            app:layout_constraintStart_toStartOf="parent" app:layout_constraintTop_toTopOf="parent" />
+        <Constraint android:id="@id/marker" android:layout_width="20dp" android:layout_height="20dp"
+            app:layout_constraintEnd_toEndOf="parent" app:layout_constraintTop_toTopOf="parent" />
+    </ConstraintSet>
+    <ConstraintSet android:id="@+id/end" app:deriveConstraintsFrom="@id/start">
+        <ConstraintOverride app:motionTarget="@id/marker" android:layout_marginTop="20dp" />
+    </ConstraintSet>
+</MotionScene>

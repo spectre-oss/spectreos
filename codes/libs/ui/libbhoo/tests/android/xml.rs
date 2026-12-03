@@ -3637,6 +3637,74 @@ fn view_elevation_emits_shadow_before_background() {
 }
 
 #[test]
+fn explicit_zero_elevation_suppresses_material_button_shadow() {
+    use bhoo::android_xml::{AndroidTheme, RULE_ELEVATION};
+    static ZERO: &[RelativeRule] = &[RelativeRule { kind: RULE_ELEVATION, anchor: "0" }];
+    static NORMAL: Node = Node { kind: Kind::Button, text: "Button", ..button("normal", Visibility::Visible, Size::Dp(48.), 0.) };
+    static FLAT: Node = Node { relative_rules: ZERO, ..NORMAL };
+    let bounds = Rect { x: 0.0, y: 0.0, width: 160.0, height: 48.0 };
+    let mut ui = Ui::default();
+    let mut state = LayoutState::default();
+    state.theme_style = AndroidTheme::MaterialLight;
+    let normal = ui.frame(Input::default(), bounds, 0.0, |f| { NORMAL.render(f, bounds, &mut state); });
+    let flat = ui.frame(Input::default(), bounds, 0.0, |f| { FLAT.render(f, bounds, &mut state); });
+    assert!(normal.iter().any(|command| matches!(command, DrawCommand::Shadow { .. })));
+    assert!(!flat.iter().any(|command| matches!(command, DrawCommand::Shadow { .. })));
+    static ZERO_Z: &[RelativeRule] = &[RelativeRule { kind: bhoo::android_xml::RULE_TRANSLATION_Z, anchor: "0" }];
+    static Z_ONLY: Node = Node { relative_rules: ZERO_Z, ..NORMAL };
+    let unchanged = ui.frame(Input::default(), bounds, 0.0, |f| { Z_ONLY.render(f, bounds, &mut state); });
+    assert!(unchanged.iter().any(|command| matches!(command, DrawCommand::Shadow { .. })));
+
+    static LOWERED_Z: &[RelativeRule] = &[RelativeRule { kind: bhoo::android_xml::RULE_TRANSLATION_Z, anchor: "-2" }];
+    static LOWERED: Node = Node { relative_rules: LOWERED_Z, ..NORMAL };
+    let lowered = ui.frame(Input::default(), bounds, 0.0, |f| { LOWERED.render(f, bounds, &mut state); });
+    assert!(!lowered.iter().any(|command| matches!(command, DrawCommand::Shadow { .. })));
+
+}
+
+#[test]
+fn material_fab_translation_z_uses_implicit_elevation() {
+    use bhoo::android_xml::{AndroidTheme, RULE_TRANSLATION_Z};
+    static LOWERED: &[RelativeRule] = &[RelativeRule { kind: RULE_TRANSLATION_Z, anchor: "-6" }];
+    static FAB: Node = Node { kind: Kind::Icon, radius: -1.0, ..button("fab", Visibility::Visible, Size::Dp(56.), 0.) };
+    static FLAT: Node = Node { relative_rules: LOWERED, ..FAB };
+    let bounds = Rect { x: 0.0, y: 0.0, width: 56.0, height: 56.0 };
+    let mut ui = Ui::default();
+    let mut state = LayoutState::default();
+    state.theme_style = AndroidTheme::Material3Light;
+    let normal = ui.frame(Input::default(), bounds, 0.0, |f| { FAB.render(f, bounds, &mut state); });
+    let flat = ui.frame(Input::default(), bounds, 0.0, |f| { FLAT.render(f, bounds, &mut state); });
+    assert!(normal.iter().any(|command| matches!(command, DrawCommand::Shadow { .. })));
+    assert!(!flat.iter().any(|command| matches!(command, DrawCommand::Shadow { .. })));
+}
+
+#[test]
+fn static_translation_z_contributes_to_shadow_elevation() {
+    use bhoo::android_xml::{RULE_ELEVATION, RULE_TRANSLATION_Z};
+    static RULES: &[RelativeRule] = &[
+        RelativeRule { kind: RULE_ELEVATION, anchor: "0" },
+        RelativeRule { kind: RULE_TRANSLATION_Z, anchor: "6" },
+    ];
+    static ELEVATED: Node = Node {
+        kind: Kind::View, background: Some(Color(240, 240, 240, 255)),
+        relative_rules: RULES, ..button("z_view", Visibility::Visible, Size::Dp(64.), 0.)
+    };
+    let bounds = Rect { x: 0., y: 0., width: 160., height: 64. };
+    let mut ui = Ui::default();
+    let mut state = LayoutState::default();
+    let commands = ui.frame(Input::default(), bounds, 0., |f| { ELEVATED.render(f, bounds, &mut state); });
+    assert!(commands.iter().any(|command| matches!(command, DrawCommand::Shadow { .. })));
+    static NEGATIVE: &[RelativeRule] = &[
+        RelativeRule { kind: RULE_ELEVATION, anchor: "4" },
+        RelativeRule { kind: RULE_TRANSLATION_Z, anchor: "-4" },
+    ];
+    static FLAT: Node = Node { relative_rules: NEGATIVE, ..ELEVATED };
+    let flat = ui.frame(Input::default(), bounds, 0., |f| { FLAT.render(f, bounds, &mut state); });
+    assert!(!flat.iter().any(|command| matches!(command, DrawCommand::Shadow { .. })));
+
+}
+
+#[test]
 fn view_background_tint_overrides_background_fill() {
     use bhoo::android_xml::RULE_BACKGROUND_TINT;
     static RULES: &[RelativeRule] = &[RelativeRule { kind: RULE_BACKGROUND_TINT, anchor: "12,134,200,255" }];
@@ -7304,16 +7372,23 @@ fn collapsing_toolbar_interpolates_height_title_scrim_and_medium_variant_on_scro
     let mid_cmds = ui.frame(Input::default(), bounds, 0., |f| {
         LARGE_COORD.render(f, bounds, &mut state);
     });
-    let mid_title = mid_cmds
+    let (title_index, mid_title) = mid_cmds
         .iter()
-        .find_map(|c| match c {
-            DrawCommand::Text { text, bounds: r, style, .. } if text.as_ref() == "Explore" => {
-                Some((*r, *style))
+        .enumerate()
+        .find_map(|(index, command)| match command {
+            DrawCommand::Text { text, bounds, style, .. } if text.as_ref() == "Explore" => {
+                Some((index, (*bounds, *style)))
             }
             _ => None,
         })
         .expect("Mid-collapsed title missing");
-    assert!((mid_title.1.size - 25.0).abs() < 0.1, "Mid-collapse title size should be 25sp, got {}", mid_title.1.size);
+    let Some(DrawCommand::PushTransform { scale, .. }) =
+        title_index.checked_sub(1).and_then(|index| mid_cmds.get(index))
+    else {
+        panic!("Mid-collapsed title is missing its scale transform");
+    };
+    let rendered_size = mid_title.1.size * scale[1];
+    assert!((rendered_size - 25.0).abs() < 0.1, "Mid-collapse title size should be 25sp, got {rendered_size}");
     assert!(mid_title.0.y < exp_title.0.y && mid_title.0.y > 20.0);
     assert!(mid_title.0.x > 16.0 && mid_title.0.x < 56.0);
     assert!(mid_cmds.iter().any(|c| matches!(
@@ -12729,6 +12804,13 @@ fn wave19a_constraint_layout_physical_vs_logical_pinning_in_rtl() {
         RelativeRule { kind: RULE_CONSTRAINT_HORIZONTAL_BIAS, anchor: "0.25" },
         RelativeRule { kind: RULE_CONSTRAINT_PHYS_FLAGS, anchor: "7" },
     ];
+    static PHYS_BIAS_RELATIVE_MARGIN_RULES: &[RelativeRule] = &[
+        RelativeRule { kind: RULE_CONSTRAINT_START_TO_START, anchor: "parent" },
+        RelativeRule { kind: RULE_CONSTRAINT_END_TO_END, anchor: "parent" },
+        RelativeRule { kind: RULE_CONSTRAINT_TOP_TO_TOP, anchor: "parent" },
+        RelativeRule { kind: RULE_CONSTRAINT_HORIZONTAL_BIAS, anchor: "0.25" },
+        RelativeRule { kind: RULE_CONSTRAINT_PHYS_FLAGS, anchor: "11" },
+    ];
     static PHYS_TO_RIGHT_OF_RULES: &[RelativeRule] = &[
         RelativeRule { kind: RULE_CONSTRAINT_START_TO_END, anchor: "p_left" },
         RelativeRule { kind: RULE_CONSTRAINT_TOP_TO_TOP, anchor: "parent" },
@@ -12743,6 +12825,7 @@ fn wave19a_constraint_layout_physical_vs_logical_pinning_in_rtl() {
             Node { width: Size::Dp(40.), margin: [0., 60., 15., 0.], text: "PhysRight", relative_rules: PHYS_RIGHT_RULES, ..button("p_right", Visibility::Visible, Size::Dp(30.), 0.) },
             Node { width: Size::Dp(40.), margin: [0., 90., 0., 0.], text: "PhysBothLogBias", relative_rules: PHYS_BOTH_LOG_BIAS_RULES, ..button("p_both3", Visibility::Visible, Size::Dp(30.), 0.) },
             Node { width: Size::Dp(40.), margin: [20., 120., 40., 0.], margin_relative: [Some(20.), Some(40.)], text: "PhysAll7", relative_rules: PHYS_ALL_RULES, ..button("p_all7", Visibility::Visible, Size::Dp(30.), 0.) },
+            Node { width: Size::Dp(40.), margin: [0., 180., 0., 0.], margin_relative: [Some(20.), Some(40.)], text: "PhysRelativeMargins", relative_rules: PHYS_BIAS_RELATIVE_MARGIN_RULES, ..button("p_relative", Visibility::Visible, Size::Dp(30.), 0.) },
             Node { width: Size::Dp(40.), margin: [5., 150., 0., 0.], text: "RightOfPhysLeft", relative_rules: PHYS_TO_RIGHT_OF_RULES, ..button("p_after", Visibility::Visible, Size::Dp(30.), 0.) },
         ],
         ..button("cl_phys_root", Visibility::Visible, Size::Match, 0.)
@@ -12764,6 +12847,7 @@ fn wave19a_constraint_layout_physical_vs_logical_pinning_in_rtl() {
     assert!((ltr_phys_right - 245.0).abs() < 0.05);
     // PhysAll7: [20 .. 260], span=240, avail=200, bias=0.25 -> 20 + 50 = 70
     assert!((ltr_phys_all7 - 70.0).abs() < 0.05);
+    assert!((rect_of(&ui, "PhysRelativeMargins").x - 70.0).abs() < 0.05);
     assert!((ltr_after - 55.0).abs() < 0.05);
 
     // RTL: logical mirrors, physical stays pinned!
@@ -12777,6 +12861,7 @@ fn wave19a_constraint_layout_physical_vs_logical_pinning_in_rtl() {
     assert!((rect_of(&ui, "PhysBothLogBias").x - 195.0).abs() < 0.05);
     // flags=7: anchors, bias, and margins all physical -> identical x = 70 in RTL!
     assert!((rect_of(&ui, "PhysAll7").x - ltr_phys_all7).abs() < 0.05, "bit 2 physical bias + margins must match LTR in RTL");
+    assert!((rect_of(&ui, "PhysRelativeMargins").x - 90.0).abs() < 0.05, "physical bias stays fixed while relative margins swap");
 
     // Physical horizontal chain vs logical horizontal chain in RTL
     static CHAIN_A_PHYS: &[RelativeRule] = &[
@@ -12791,6 +12876,8 @@ fn wave19a_constraint_layout_physical_vs_logical_pinning_in_rtl() {
         RelativeRule { kind: RULE_CONSTRAINT_START_TO_END, anchor: "ch_a" },
         RelativeRule { kind: RULE_CONSTRAINT_END_TO_END, anchor: "parent" },
         RelativeRule { kind: RULE_CONSTRAINT_TOP_TO_TOP, anchor: "parent" },
+        RelativeRule { kind: RULE_CHAIN_STYLE_H, anchor: "packed" },
+        RelativeRule { kind: RULE_CONSTRAINT_HORIZONTAL_BIAS, anchor: "0.0" },
         RelativeRule { kind: RULE_CONSTRAINT_PHYS_FLAGS, anchor: "7" },
     ];
     static CHAIN_ROOT: Node = Node {

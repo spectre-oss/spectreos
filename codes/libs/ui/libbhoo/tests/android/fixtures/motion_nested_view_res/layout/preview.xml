@@ -1,0 +1,8 @@
+<androidx.constraintlayout.motion.widget.MotionLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto" android:id="@+id/motion"
+    android:layout_width="match_parent" android:layout_height="match_parent" app:layoutDescription="@xml/scene">
+    <FrameLayout android:id="@+id/wrapper" android:layout_width="100dp" android:layout_height="60dp">
+        <TextView android:id="@+id/nested_target" android:layout_width="60dp" android:layout_height="40dp" android:text="Nested target" />
+    </FrameLayout>
+    <TextView android:id="@+id/marker" android:layout_width="20dp" android:layout_height="20dp" android:text="Marker" />
+</androidx.constraintlayout.motion.widget.MotionLayout>

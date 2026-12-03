@@ -365,6 +365,7 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
         match Graphics::new(event_loop, &self.options, self.fragment) {
             Ok(graphics) => {
                 self.ui.text_metrics = graphics.renderer.text_metrics();
+                self.ui.text_metrics.system_font = crate::SystemFont::load_session();
                 graphics.window.request_redraw();
                 self.graphics = Some(graphics);
             }

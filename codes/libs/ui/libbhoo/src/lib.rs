@@ -9,22 +9,23 @@ pub mod icons;
 pub mod media;
 pub mod motion;
 pub mod platform;
+pub mod projective;
 mod ripple;
 pub mod scroll;
 pub mod shapes;
 pub mod systems;
 pub mod timing;
 
-pub use icons::SystemIcon;
-pub use media::{Image, ImageFit};
-pub use scroll::EdgeStretch;
-pub use shapes::{beercss_shapes, shape_data};
 #[cfg(feature = "gles")]
 pub use glow;
+pub use icons::SystemIcon;
+pub use media::{Image, ImageFit};
 #[cfg(feature = "gles")]
 pub use platform::gles::{RenderStats as GlesRenderStats, Renderer as GlesRenderer};
 #[cfg(feature = "wayland")]
 pub use platform::window;
+pub use scroll::EdgeStretch;
+pub use shapes::{beercss_shapes, shape_data};
 
 // Backward-compatible top-level re-exports for Material widgets and Android compatibility.
 pub use systems::android::{
@@ -88,7 +89,14 @@ pub struct DividerOptions {
 }
 impl Default for DividerOptions {
     fn default() -> Self {
-        Self { orientation: DividerOrientation::Horizontal, inset_start: 0.0, inset_end: 0.0, thickness: 1.0, rtl: false, color: None }
+        Self {
+            orientation: DividerOrientation::Horizontal,
+            inset_start: 0.0,
+            inset_end: 0.0,
+            thickness: 1.0,
+            rtl: false,
+            color: None,
+        }
     }
 }
 
@@ -276,7 +284,9 @@ impl Theme {
             on_error: self.on_error.mix(other.on_error, t),
             on_secondary: self.on_secondary.mix(other.on_secondary, t),
             secondary_container: self.secondary_container.mix(other.secondary_container, t),
-            on_secondary_container: self.on_secondary_container.mix(other.on_secondary_container, t),
+            on_secondary_container: self
+                .on_secondary_container
+                .mix(other.on_secondary_container, t),
             surface_low: self.surface_low.mix(other.surface_low, t),
             surface_high: self.surface_high.mix(other.surface_high, t),
             surface_highest: self.surface_highest.mix(other.surface_highest, t),
@@ -284,7 +294,9 @@ impl Theme {
             primary_container: self.primary_container.mix(other.primary_container, t),
             on_primary_container: self.on_primary_container.mix(other.on_primary_container, t),
             tertiary_container: self.tertiary_container.mix(other.tertiary_container, t),
-            on_tertiary_container: self.on_tertiary_container.mix(other.on_tertiary_container, t),
+            on_tertiary_container: self
+                .on_tertiary_container
+                .mix(other.on_tertiary_container, t),
             inverse_surface: self.inverse_surface.mix(other.inverse_surface, t),
             inverse_on_surface: self.inverse_on_surface.mix(other.inverse_on_surface, t),
             inverse_primary: self.inverse_primary.mix(other.inverse_primary, t),
@@ -351,9 +363,78 @@ pub struct Input {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FontFamily {
     #[default]
+    System,
     Sans,
     Serif,
     Monospace,
+}
+
+/// User preference for text that uses the system font.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SystemFont {
+    #[default]
+    Default,
+    Serif,
+    Monospace,
+    CompactSans,
+}
+
+impl SystemFont {
+    pub const fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Serif,
+            2 => Self::Monospace,
+            3 => Self::CompactSans,
+            _ => Self::Default,
+        }
+    }
+
+    /// Read the Spectre session preference used by native libbhoo hosts.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_session() -> Self {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+            });
+        config
+            .and_then(|path| std::fs::read_to_string(path.join("wisp/settings.conf")).ok())
+            .and_then(|settings| {
+                settings.lines().rev().find_map(|line| {
+                    let (key, value) = line.split_once('=')?;
+                    if key.trim() != "font_style" {
+                        return None;
+                    }
+                    value.trim().parse::<usize>().ok()
+                })
+            })
+            .map_or(Self::Default, |index| Self::from_index(index.min(3)))
+    }
+
+    /// Apply the preference to text commands built outside a libbhoo frame.
+    pub fn resolve_commands(self, commands: &mut [DrawCommand]) {
+        for command in commands {
+            if let DrawCommand::Text { style, .. } = command
+                && style.family == FontFamily::System
+            {
+                *style = self.apply(*style);
+            }
+        }
+    }
+
+    /// Apply this choice explicitly, for example when painting a font sample.
+    pub fn apply(self, mut style: TextStyle) -> TextStyle {
+        style.family = match self {
+            Self::Default | Self::CompactSans => FontFamily::Sans,
+            Self::Serif => FontFamily::Serif,
+            Self::Monospace => FontFamily::Monospace,
+        };
+        if self == Self::CompactSans {
+            style.letter_spacing -= 0.38;
+        }
+        style
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -376,7 +457,7 @@ impl Default for TextStyle {
             padding: 0.0,
             letter_spacing: 0.0,
             italic: false,
-            family: FontFamily::Sans,
+            family: FontFamily::System,
         }
     }
 }
@@ -388,14 +469,17 @@ impl TextStyle {
         padding: 16.0,
         letter_spacing: 0.096,
         italic: false,
-        family: FontFamily::Sans,
+        family: FontFamily::System,
     };
 }
 /// Backend-supplied normalized ASCII advances. Fixed storage; no per-frame font queries.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextMetrics {
     pub normal: [f32; 95],
     pub medium: [f32; 95],
+    pub serif: [[f32; 95]; 2],
+    pub monospace: [[f32; 95]; 2],
+    pub system_font: SystemFont,
     /// Baseline displacement from the center of a text line, in em units.
     pub normal_baseline_offset: f32,
     pub medium_baseline_offset: f32,
@@ -405,12 +489,49 @@ impl Default for TextMetrics {
         Self {
             normal: [0.55; 95],
             medium: [0.55; 95],
+            serif: [[0.55; 95]; 2],
+            monospace: [[0.60; 95]; 2],
+            system_font: SystemFont::Default,
             normal_baseline_offset: 0.3,
             medium_baseline_offset: 0.3,
         }
     }
 }
 impl TextMetrics {
+    /// Set browser-calibrated ASCII advances for a family and two weight groups.
+    pub fn set_family_advance(&mut self, family: u32, code: u32, normal: f32, medium: f32) {
+        if !(32..127).contains(&code)
+            || !(0.0..=2.0).contains(&normal)
+            || !(0.0..=2.0).contains(&medium)
+        {
+            return;
+        }
+        let index = code as usize - 32;
+        match family {
+            0 => {
+                self.normal[index] = normal;
+                self.medium[index] = medium;
+            }
+            1 => {
+                self.serif[0][index] = normal;
+                self.serif[1][index] = medium;
+            }
+            2 => {
+                self.monospace[0][index] = normal;
+                self.monospace[1][index] = medium;
+            }
+            _ => {}
+        }
+    }
+
+    fn resolve(&self, style: TextStyle) -> TextStyle {
+        if style.family == FontFamily::System {
+            self.system_font.apply(style)
+        } else {
+            style
+        }
+    }
+
     pub fn lines(
         &self,
         text: &str,
@@ -453,17 +574,26 @@ impl TextMetrics {
         count
     }
     pub fn width(&self, text: &str, style: TextStyle) -> f32 {
-        let advances = if style.weight >= 500 {
-            &self.medium
-        } else {
-            &self.normal
+        let style = self.resolve(style);
+        let medium = style.weight >= 500;
+        let advances = match style.family {
+            FontFamily::Serif => &self.serif[usize::from(medium)],
+            FontFamily::Monospace => &self.monospace[usize::from(medium)],
+            _ if medium => &self.medium,
+            _ => &self.normal,
         };
         let mut count = 0;
         let mut width = 0.0;
         // ASCII is the common path. For other text use one fallback advance per
         // grapheme, so combining marks and joined emoji are not counted twice.
-        let visible = |c:char| !c.is_control() && !matches!(c,'\u{00ad}'|'\u{200b}'|'\u{200c}'|'\u{200d}'|'\u{2060}'|'\u{feff}');
-        let mut add = |ch:char,wide:bool| {
+        let visible = |c: char| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{00ad}' | '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}'
+                )
+        };
+        let mut add = |ch: char, wide: bool| {
             let code = ch as usize;
             width += if wide {
                 style.size
@@ -475,11 +605,17 @@ impl TextMetrics {
             count += 1;
         };
         if text.is_ascii() {
-            for ch in text.chars().filter(|c|visible(*c)) {add(ch,false);}
+            for ch in text.chars().filter(|c| visible(*c)) {
+                add(ch, false);
+            }
         } else {
             for grapheme in text.graphemes(true) {
-                let columns=UnicodeWidthStr::width(grapheme);
-                if columns>0 && let Some(ch)=grapheme.chars().find(|c|visible(*c)) {add(ch,columns>=2);}
+                let columns = UnicodeWidthStr::width(grapheme);
+                if columns > 0
+                    && let Some(ch) = grapheme.chars().find(|c| visible(*c))
+                {
+                    add(ch, columns >= 2);
+                }
             }
         }
         width + (count - 1).max(0) as f32 * style.letter_spacing
@@ -494,8 +630,16 @@ pub enum DrawCommand {
         radius: f32,
         color: Color,
     },
-    Ellipse { bounds: Rect, color: Color },
-    Outline { bounds: Rect, radius:f32, width:f32, color:Color },
+    Ellipse {
+        bounds: Rect,
+        color: Color,
+    },
+    Outline {
+        bounds: Rect,
+        radius: f32,
+        width: f32,
+        color: Color,
+    },
     Text {
         bounds: Rect,
         text: Arc<str>,
@@ -573,10 +717,16 @@ pub enum DrawCommand {
         scale: [f32; 2],
         rotation_rad: f32,
     },
+    /// Projective transform. Renderer support varies by backend.
+    PushProjective { matrix: [[f32; 3]; 3] },
     PopTransform,
     PushLayer {
         bounds: Rect,
         alpha: f32,
+    },
+    PushRoundedLayer {
+        bounds: Rect,
+        radius: f32,
     },
     PopLayer,
 }
@@ -701,6 +851,7 @@ pub struct Ui {
     tooltip_started: Option<(u64, f64)>,
     tooltip_showing: Option<u64>,
     semantics: Vec<SemanticNode>,
+    scroll_limits: HashMap<u64, f32>,
     text_cache: HashMap<Arc<str>, CachedText>,
     text_bytes: usize,
     epoch: u64,
@@ -742,6 +893,7 @@ impl Default for Ui {
             tooltip_started: None,
             tooltip_showing: None,
             semantics: Vec::new(),
+            scroll_limits: HashMap::new(),
             text_cache: HashMap::new(),
             text_bytes: 0,
             epoch: 0,
@@ -826,6 +978,7 @@ impl Ui {
         self.continuous = false;
         self.wakeup = None;
         self.semantics.clear();
+        self.scroll_limits.clear();
         self.seen.clear();
         self.next_focus_order.clear();
         self.overlays.clear();
@@ -871,6 +1024,7 @@ impl Ui {
             commands: std::mem::take(commands),
             enabled: true,
             key_consumed: false,
+            pointer_activation: None,
             feedback_blocked: false,
             overlay_phase: None,
             overlay_nested_scroll: 0.0,
@@ -879,6 +1033,7 @@ impl Ui {
         frame
             .commands
             .push(DrawCommand::Clear(frame.ui.theme.background));
+        let system_font = frame.ui.text_metrics.system_font;
         build(&mut frame);
         if input.released
             || input.cancelled
@@ -943,6 +1098,12 @@ impl Ui {
             .checkbox_transitions
             .retain(|id, _| frame.ui.seen.contains(id));
         frame.commands.append(&mut frame.ui.overlays);
+        frame
+            .ui
+            .text_metrics
+            .system_font
+            .resolve_commands(&mut frame.commands);
+        frame.ui.text_metrics.system_font = system_font;
         *commands = frame.commands;
         std::mem::swap(&mut frame.ui.focus_order, &mut frame.ui.next_focus_order);
         // Reclaim unused labels at a low frequency. Cache insertions are hard-bounded.
@@ -983,6 +1144,7 @@ pub struct Frame<'a> {
     commands: Vec<DrawCommand>,
     enabled: bool,
     key_consumed: bool,
+    pointer_activation: Option<u64>,
     feedback_blocked: bool,
     overlay_phase: Option<systems::material::OverlayPhase>,
     overlay_nested_scroll: f32,
@@ -995,6 +1157,23 @@ impl Frame<'_> {
     pub fn input(&self) -> Input {
         self.input
     }
+    /// Consume a text-field tap so the host can show its input method.
+    /// Call after building the interactive view.
+    pub fn take_text_input_request(&mut self) -> Option<(u64, Rect)> {
+        let id = self.pointer_activation.take()?;
+        self.text_input_bounds(id).map(|bounds| (id, bounds))
+    }
+
+    /// Bounds of an enabled text field registered in this frame.
+    pub fn text_input_bounds(&self, id: u64) -> Option<Rect> {
+        self.ui
+            .semantics
+            .iter()
+            .rev()
+            .find(|node| node.id == id && node.role == Role::TextField && node.enabled)
+            .map(|node| node.bounds)
+    }
+
     pub fn clear(&mut self, color: Color) {
         self.commands.push(DrawCommand::Clear(color));
     }
@@ -1033,6 +1212,18 @@ impl Frame<'_> {
     fn text_at(&mut self, bounds: Rect, text: &str, color: Color) {
         self.styled_text(bounds, text, color, TextStyle::default());
     }
+    /// Copy the paint commands emitted by a view so they can be drawn again without its input targets.
+    pub fn record_paint(&mut self, build: impl FnOnce(&mut Self)) -> Vec<DrawCommand> {
+        let start = self.commands.len();
+        build(self);
+        self.commands[start..].to_vec()
+    }
+
+    /// Replay a balanced sequence returned by `record_paint` in the current transform and clip.
+    pub fn replay_paint(&mut self, commands: &[DrawCommand]) {
+        self.commands.extend_from_slice(commands);
+    }
+
     pub fn styled_text(&mut self, bounds: Rect, text: &str, color: Color, style: TextStyle) {
         let text = self.ui.text(text);
         self.commands.push(DrawCommand::Text {
@@ -1042,6 +1233,12 @@ impl Frame<'_> {
             style,
         });
     }
+    /// Set the system font for layout and painting in the current frame.
+    /// Call this before building any text widgets.
+    pub fn set_system_font(&mut self, font: SystemFont) {
+        self.ui.text_metrics.system_font = font;
+    }
+
     pub fn text_width(&self, text: &str, style: TextStyle) -> f32 {
         self.ui.text_metrics.width(text, style)
     }
@@ -1080,12 +1277,36 @@ impl Frame<'_> {
     pub fn pop_transform(&mut self) {
         self.commands.push(DrawCommand::PopTransform);
     }
+    /// Push a homography. Call `pop_transform` after drawing.
+    pub fn push_projective(&mut self, matrix: [[f32; 3]; 3]) -> bool {
+        if !matrix.iter().flatten().all(|value| value.is_finite()) { return false; }
+        self.commands.push(DrawCommand::PushProjective { matrix });
+        true
+    }
     pub fn push_layer(&mut self, bounds: Rect, alpha: f32) {
         self.commands.push(DrawCommand::PushLayer {
             bounds,
             alpha: alpha.clamp(0.0, 1.0),
         });
     }
+    /// Clip a group of drawing commands to an axis-aligned rounded rectangle.
+    /// Use screen-space bounds, then put any content transforms inside the layer.
+    pub fn within_rounded_layer(
+        &mut self,
+        bounds: Rect,
+        radius: f32,
+        build: impl FnOnce(&mut Self),
+    ) {
+        if radius <= 0.0 {
+            self.within(bounds, build);
+            return;
+        }
+        self.commands
+            .push(DrawCommand::PushRoundedLayer { bounds, radius });
+        build(self);
+        self.pop_layer();
+    }
+
     pub fn pop_layer(&mut self) {
         self.commands.push(DrawCommand::PopLayer);
     }
@@ -1141,6 +1362,9 @@ impl Frame<'_> {
                 && self.input.released
             {
                 clicked = hovered;
+                if clicked {
+                    self.pointer_activation = Some(id);
+                }
             }
             if self.ui.focused == Some(id)
                 && !self.key_consumed

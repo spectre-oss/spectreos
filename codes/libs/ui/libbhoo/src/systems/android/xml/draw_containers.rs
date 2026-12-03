@@ -2059,7 +2059,7 @@ impl Node {
                 let trailing = if horizontal { match main_gravity { 0 => state.rtl, 2 => !state.rtl, 4 => true, _ => false } } else { main_gravity == 2 };
                 let shift = if main_gravity == 1 { remaining * 0.5 } else if trailing { remaining } else { 0.0 };
                 let mut cursor = if horizontal && state.rtl { inner.x + inner.width - remaining + shift } else if horizontal { inner.x + shift } else { inner.y + shift };
-                let order: Vec<usize> = if let Some(selected) = selected_child {
+                let mut order: Vec<usize> = if let Some(selected) = selected_child {
                     let mut result = Vec::with_capacity(2);
                     if let Some(t) = transition.filter(|t| {
                         t.active
@@ -2075,6 +2075,15 @@ impl Node {
                     if selected < self.children.len() { result.push(selected); }
                     result
                 } else { (0..self.children.len()).collect() };
+                if matches!(self.kind, Kind::Frame) && selected_child.is_none()
+                    && self.children.iter().any(|child| motion_layout::nested_independent_elevation(child, state).is_some())
+                {
+                    order.sort_by(|&a, &b| {
+                        let depth = |child: &Node| motion_layout::nested_independent_elevation(child, state)
+                            .unwrap_or_else(|| child.motion_base_elevation(state) + child.xml_translation_z().unwrap_or_default());
+                        depth(&self.children[a]).total_cmp(&depth(&self.children[b]))
+                    });
+                }
                 struct DrawerSlot {
                     motion_key: String,
                     open_key: String,
@@ -2947,6 +2956,64 @@ impl Node {
                 } else {
                     Vec::new()
                 };
+                // Linear containers lay out in authored order, but Android
+                // draws siblings by Z. Preserve each child's original cursor
+                // and divider index before sorting the rendering pass.
+                let linear_depth_plan = if matches!(self.kind, Kind::Linear | Kind::RadioGroup | Kind::TableRow)
+                    && self.children.iter().any(|child| motion_layout::nested_independent_elevation(child, state).is_some())
+                {
+                    let mut slots = vec![(cursor, 0usize); self.children.len()];
+                    let mut planned_cursor = cursor;
+                    let mut count = 0usize;
+                    for &i in &order {
+                        let child = &self.children[i];
+                        if child.effective_visibility(state) == Visibility::Gone { continue; }
+                        slots[i] = (planned_cursor, count);
+                        if count > 0 && extra_gap > 0.0 && matches!(self.kind, Kind::Linear) {
+                            if horizontal && state.rtl { planned_cursor -= extra_gap; } else { planned_cursor += extra_gap; }
+                        }
+                        let before = self.divider_color.is_some()
+                            && if count == 0 { self.divider_flags & 1 != 0 } else { self.divider_flags & 2 != 0 };
+                        if before {
+                            let rect = if horizontal {
+                                Rect { x: if state.rtl { planned_cursor - divider_thickness } else { planned_cursor },
+                                    y: inner.y + divider_padding, width: divider_thickness, height: (inner.height - 2.0 * divider_padding).max(0.0) }
+                            } else {
+                                Rect { x: inner.x + divider_padding, y: planned_cursor,
+                                    width: (inner.width - 2.0 * divider_padding).max(0.0), height: divider_thickness }
+                            };
+                            if let Some(color) = self.divider_color { f.paint_rect(rect, 0.0, color); }
+                            if horizontal && state.rtl { planned_cursor -= divider_thickness; } else { planned_cursor += divider_thickness; }
+                        }
+                        count += 1;
+                        if horizontal {
+                            let extent = lengths[i] + child.margin_for_axis(horizontal, state);
+                            if state.rtl { planned_cursor -= extent; } else { planned_cursor += extent; }
+                        } else {
+                            let margin = child.resolved_margin(state);
+                            let (top, bottom) = appbar_scroll_updates.iter().find(|u| u.ci == i)
+                                .map_or((margin[1], margin[3]), |u| (u.eff_top, u.eff_bot));
+                            planned_cursor += lengths[i] + top + bottom;
+                        }
+                    }
+                    if count > 0 && self.divider_flags & 4 != 0 && let Some(color) = self.divider_color {
+                        let rect = if horizontal {
+                            Rect { x: if state.rtl { planned_cursor - divider_thickness } else { planned_cursor },
+                                y: inner.y + divider_padding, width: divider_thickness, height: (inner.height - 2.0 * divider_padding).max(0.0) }
+                        } else {
+                            Rect { x: inner.x + divider_padding, y: planned_cursor,
+                                width: (inner.width - 2.0 * divider_padding).max(0.0), height: divider_thickness }
+                        };
+                        f.paint_rect(rect, 0.0, color);
+                    }
+                    order.sort_by(|&a, &b| {
+                        let depth = |child: &Node| motion_layout::nested_independent_elevation(child, state)
+                            .unwrap_or_else(|| child.motion_base_elevation(state) + child.xml_translation_z().unwrap_or_default());
+                        depth(&self.children[a]).total_cmp(&depth(&self.children[b]))
+                    });
+                    Some((slots, planned_cursor, count))
+                } else { None };
+                let depth_dividers_prepainted = linear_depth_plan.is_some();
                 let mut visible_index = 0usize;
                 for (order_pos, &i) in order.iter().enumerate() {
                     let n = &self.children[i];
@@ -2955,6 +3022,9 @@ impl Node {
                     }
                     if is_drawer && n.is_drawer_panel_child() {
                         continue;
+                    }
+                    if let Some((slots, _, _)) = &linear_depth_plan {
+                        (cursor, visible_index) = slots[i];
                     }
                     if matches!(self.kind, Kind::Frame) {
                         let cid = child_view_id(id, i, n);
@@ -2972,7 +3042,7 @@ impl Node {
                     if before {
                         let thickness=divider_thickness;
                         let rect=if horizontal { Rect { x:if state.rtl { cursor-thickness } else { cursor }, y:inner.y+divider_padding, width:thickness, height:(inner.height-2.0*divider_padding).max(0.0) } } else { Rect { x:inner.x+divider_padding, y:cursor, width:(inner.width-2.0*divider_padding).max(0.0), height:thickness } };
-                        if let Some(color)=self.divider_color { f.paint_rect(rect,0.0,color); }
+                        if !depth_dividers_prepainted && let Some(color)=self.divider_color { f.paint_rect(rect,0.0,color); }
                         if horizontal && state.rtl { cursor-=thickness; } else { cursor+=thickness; }
                     }
                     visible_index+=1;
@@ -3125,15 +3195,32 @@ impl Node {
                     } else {
                         state.split_button_role.take()
                     };
-                    let pointer_occluded = !frame_child_rects.is_empty()
+                    let pointer_occluded = (!frame_child_rects.is_empty() || linear_depth_plan.is_some())
                         && !f.any_scroll_dragging()
                         && f.input.pointer.is_some_and(|ptr| {
                             order[order_pos + 1..].iter().any(|&later_i| {
                                 let later = &self.children[later_i];
                                 let later_id = child_view_id(id, later_i, later);
-                                later.blocks_pointer_for_lower_siblings_in(state, later_id)
-                                    && frame_child_rects[later_i]
-                                        .is_some_and(|lr| lr.intersect(f.clip).contains(ptr))
+                                let cached = frame_child_rects.get(later_i).copied().flatten().map(|rect| (rect, false))
+                                    .or_else(|| linear_depth_plan.as_ref().and_then(|_| state.motion_collect_scene)
+                                        .and_then(|scene| if later.id.is_empty() {
+                                            state.motion_anonymous_bounds.get(&(scene, later_id)).copied()
+                                        } else {
+                                            state.motion_collision_bounds.get(&(scene, later.id)).map(|(local, _, _)| {
+                                                let parent = state.motion_parent_bounds.last().copied().unwrap_or(b);
+                                                let scroll = state.motion_parent_scroll.last().copied().unwrap_or([0.0; 2]);
+                                                Rect { x: parent.x + local.x - scroll[0], y: parent.y + local.y - scroll[1], ..*local }
+                                            })
+                                        })
+                                        .map(|rect| (rect, true)));
+                                later.effective_visibility(state) == Visibility::Visible
+                                    && later.blocks_pointer_for_lower_siblings_in(state, later_id)
+                                    && cached.is_some_and(|(lr, sampled)| {
+                                        if state.motion_collect_scene.is_some() {
+                                            f.clip.contains(ptr) && (self.clip_children_disabled || lr.contains(ptr))
+                                                && motion_layout::nested_independent_hit_contains(later, lr, state, ptr, sampled)
+                                        } else { lr.intersect(f.clip).contains(ptr) }
+                                    })
                             })
                         });
                     let bs_info = bs_geometry.iter().find(|(idx, _, _, _, _, _)| *idx == i).cloned();
@@ -3310,6 +3397,10 @@ impl Node {
                         }
                         action = Some(a)
                     }
+                }
+                if let Some((_, final_cursor, count)) = linear_depth_plan {
+                    cursor = final_cursor;
+                    visible_index = count;
                 }
                 for u in appbar_scroll_updates {
                     if let Some((child_key, next_st)) = u.commit {
@@ -3612,7 +3703,7 @@ impl Node {
                     }
                     state.swipe_refresh_motion.insert(view_key.clone(), srm);
                 }
-                if matches!(self.kind,Kind::Linear|Kind::RadioGroup|Kind::TableRow) && visible_index>0 && self.divider_flags & 4 != 0 && let Some(color)=self.divider_color {
+                if !depth_dividers_prepainted && matches!(self.kind,Kind::Linear|Kind::RadioGroup|Kind::TableRow) && visible_index>0 && self.divider_flags & 4 != 0 && let Some(color)=self.divider_color {
                     let rect=if horizontal { Rect { x:if state.rtl { cursor-divider_thickness } else { cursor }, y:inner.y+divider_padding, width:divider_thickness, height:(inner.height-2.0*divider_padding).max(0.0) } } else { Rect { x:inner.x+divider_padding, y:cursor, width:(inner.width-2.0*divider_padding).max(0.0), height:divider_thickness } };
                     f.paint_rect(rect,0.0,color);
                 }
@@ -3943,13 +4034,54 @@ impl Node {
                     let data=state.dialer_filters.entry(key.clone()).or_default();let letters_primary=matches!(data.mode,DialerMode::DigitsAndLettersNoDigits|DialerMode::LettersOnly);let primary=if letters_primary{data.letters.clone()}else{data.digits.clone()};let hint=if letters_primary{data.digits.clone()}else{data.letters.clone()};let editable=data.filter_text().to_owned();let hint_visibility=match data.mode{DialerMode::DigitsAndLetters=>Visibility::Visible,DialerMode::DigitsAndLettersNoDigits|DialerMode::DigitsAndLettersNoLetters=>Visibility::Invisible,_=>Visibility::Gone};state.text.insert(key,editable);state.text.insert("android:primary".into(),primary);state.text.insert("android:hint".into(),hint);state.visibility.insert("android:primary".into(),Visibility::Visible);state.visibility.insert("android:hint".into(),hint_visibility);
                 }
                 let is_cl = matches!(self.kind, Kind::ConstraintLayout);
+                let nested_motion = is_cl && state.motion_collect_scene != Some(self.id)
+                    && state.motion_scenes.contains_key(self.id);
+                let mut nested_swipe = false;
+                let (positions, motion_visuals) = if is_cl {
+                    if nested_motion {
+                        let count = state.motion_parent_bounds.len();
+                        let parent = count.checked_sub(2).and_then(|index| state.motion_parent_bounds.get(index)).copied().unwrap_or(f.viewport());
+                        let scroll = count.checked_sub(2).and_then(|index| state.motion_parent_scroll.get(index)).copied().unwrap_or([0.0; 2]);
+                        state.motion_root_parent_origins.insert(self.id, [parent.x - scroll[0], parent.y - scroll[1]]);
+                        state.prepare_motion_frame(self.id, b, f);
+                        state.resolve_motion_variants(self.id, b);
+                        state.refresh_motion_position_patterns(self.id);
+                        let root = state.motion_start_node(self.id).unwrap_or(self);
+                        super::render::refresh_motion_descendant_geometry(root, self.id, b, f, state);
+                        let nested_owns_gesture = state.motion_nested_child_owns_gesture(root, f);
+                        let declined = state.motion_nested_declines_touch(self.id, b, f, nested_owns_gesture);
+                        if !nested_owns_gesture && !declined { state.select_motion_swipe_edge(root, b, f); }
+                        state.resolve_motion_variants(self.id, b);
+                        state.refresh_motion_position_patterns(self.id);
+                        let root = state.motion_start_node(self.id).unwrap_or(self);
+                        super::render::refresh_motion_descendant_geometry(root, self.id, b, f, state);
+                        nested_swipe = !nested_owns_gesture && !declined && state.handle_motion_swipe(root, b, f);
+                    }
+                    match motion_layout::sample(self, id, inner, state, f) {
+                        Some((positions, visuals)) => (positions, Some(visuals)),
+                        None => (constraint_layout_positions(self, id, inner, state, f.ui.text_metrics, false, false), None),
+                    }
+                } else {
+                    (relative_layout::layout(self, id, inner, state, f.ui.text_metrics, false, false), None)
+                };
+                if nested_motion { state.wake_for_motion_frame(self.id, f); }
+                let children = if motion_visuals.is_some() {
+                    state.motion_start_node(self.id).map_or(self.children, |start| start.children)
+                } else {
+                    self.children
+                };
                 let (ph_to_target, target_to_ph) = if is_cl {
-                    resolve_constraint_placeholders(self.children, state)
+                    resolve_constraint_placeholders(children, state)
                 } else {
                     (Vec::new(), Vec::new())
                 };
-                let cl_vis = if is_cl { Some(constraint_group_visibilities(self.children, state)) } else { None };
-                let positions=if is_cl { constraint_layout_positions(self,id,inner,state,f.ui.text_metrics,false,false) } else { relative_layout::layout(self,id,inner,state,f.ui.text_metrics,false,false) };
+                let cl_vis = if let Some(visuals) = &motion_visuals {
+                    Some(visuals.iter().map(|visual| visual.visibility).collect())
+                } else if is_cl {
+                    Some(constraint_group_visibilities(children, state))
+                } else {
+                    None
+                };
                 struct ClLayerGroup {
                     layer_idx: usize,
                     members: Vec<usize>,
@@ -3957,16 +4089,16 @@ impl Node {
                     bg_rect: Rect,
                 }
                 let mut layer_groups: Vec<ClLayerGroup> = Vec::new();
-                let mut slot_to_layer: Vec<Option<usize>> = vec![None; self.children.len()];
-                if is_cl && self.children.iter().any(is_constraint_layer) {
+                let mut slot_to_layer: Vec<Option<usize>> = vec![None; children.len()];
+                if is_cl && children.iter().any(is_constraint_layer) {
                     let mut id_to_slot: HashMap<&'static str, usize> = HashMap::new();
-                    for (ci, cn) in self.children.iter().enumerate() {
+                    for (ci, cn) in children.iter().enumerate() {
                         if !cn.id.is_empty() {
                             let slot = target_to_ph.get(ci).copied().flatten().unwrap_or(ci);
                             id_to_slot.insert(cn.id, slot);
                         }
                     }
-                    for (li, ln) in self.children.iter().enumerate() {
+                    for (li, ln) in children.iter().enumerate() {
                         if !is_constraint_layer(ln) {
                             continue;
                         }
@@ -3981,7 +4113,7 @@ impl Node {
                                     && slot != li
                                     && slot_to_layer[slot].is_none()
                                     && !members.contains(&slot)
-                                    && !is_constraint_helper(&self.children[slot])
+                                    && !is_constraint_helper(&children[slot])
                                     && target_to_ph.get(slot).copied().flatten().is_none()
                                     && cl_vis.as_ref().is_none_or(|v| v[slot] == Visibility::Visible)
                                 {
@@ -4029,12 +4161,33 @@ impl Node {
                         });
                     }
                 }
+                let mut draw_order: Vec<usize> = (0..children.len()).collect();
+                if layer_groups.is_empty() {
+                    if let Some(visuals) = &motion_visuals {
+                        draw_order.sort_by(|&a, &b| visuals[a].depth.total_cmp(&visuals[b].depth));
+                    } else if children.iter().any(|child| motion_layout::nested_independent_elevation(child, state).is_some()) {
+                        draw_order.sort_by(|&a, &b| {
+                            let depth = |child: &Node| motion_layout::nested_independent_elevation(child, state)
+                                .unwrap_or_else(|| child.motion_base_elevation(state) + child.xml_translation_z().unwrap_or_default());
+                            depth(&children[a]).total_cmp(&depth(&children[b]))
+                        });
+                    }
+                }
                 let padding_clip = !self.clip_to_padding_disabled && inner != b;
+                let input_before_children = f.input;
+                if nested_swipe {
+                    f.ui.active = None;
+                    f.input.cancelled = true;
+                    f.input.pointer = None;
+                    f.input.pressed = false;
+                    f.input.released = false;
+                    f.input.scroll = [0.0, 0.0];
+                }
                 let render_slot = |slot_i: usize, f: &mut Frame<'_>, state: &mut LayoutState| -> Option<&'static str> {
-                    let vis = cl_vis.as_ref().map_or_else(|| self.children[slot_i].effective_visibility(state), |v| v[slot_i]);
+                    let vis = cl_vis.as_ref().map_or_else(|| children[slot_i].effective_visibility(state), |v| v[slot_i]);
                     if vis == Visibility::Gone
                         || (is_cl
-                            && (is_constraint_helper(&self.children[slot_i])
+                            && (is_constraint_helper(&children[slot_i])
                                 || vis == Visibility::Invisible
                                 || target_to_ph.get(slot_i).copied().flatten().is_some()))
                     {
@@ -4043,18 +4196,18 @@ impl Node {
                     let (n, child_id) = if is_cl
                         && let Some(t_idx) = ph_to_target.get(slot_i).copied().flatten()
                     {
-                        let tn = &self.children[t_idx];
+                        let tn = &children[t_idx];
                         (tn, child_view_id(id, t_idx, tn))
                     } else {
-                        let cn = &self.children[slot_i];
+                        let cn = &children[slot_i];
                         (cn, child_view_id(id, slot_i, cn))
                     };
                     let rect = positions[slot_i];
                     let pointer_occluded = !dialer
                         && !f.any_scroll_dragging()
                         && f.input.pointer.is_some_and(|ptr| {
-                            self.children[slot_i + 1..].iter().enumerate().any(|(offset, later)| {
-                                let later_i = slot_i + 1 + offset;
+                            draw_order.iter().copied().skip_while(|&index| index != slot_i).skip(1).any(|later_i| {
+                                let later = &children[later_i];
                                 if is_cl && target_to_ph.get(later_i).copied().flatten().is_some() {
                                     return false;
                                 }
@@ -4062,7 +4215,7 @@ impl Node {
                                 let eff_later = if is_cl
                                     && let Some(t_idx) = ph_to_target.get(later_i).copied().flatten()
                                 {
-                                    &self.children[t_idx]
+                                    &children[t_idx]
                                 } else {
                                     later
                                 };
@@ -4070,15 +4223,32 @@ impl Node {
                                 lvis == Visibility::Visible
                                     && !(is_cl && is_constraint_helper(later))
                                     && eff_later.blocks_pointer_for_lower_siblings_in(state, eff_later_id)
-                                    && positions[later_i].intersect(f.clip).contains(ptr)
+                                    && f.clip.contains(ptr)
+                                    && motion_visuals.as_ref().map_or_else(
+                                        || if state.motion_collect_scene.is_some() {
+                                            (self.clip_children_disabled || positions[later_i].contains(ptr))
+                                                && motion_layout::nested_independent_hit_contains(eff_later, positions[later_i], state, ptr, false)
+                                        } else { positions[later_i].contains(ptr) },
+                                        |visuals| motion_layout::contains_transformed_point(
+                                            positions[later_i], visuals[later_i], state, ptr,
+                                        ),
+                                    )
                             })
                         });
                     let mut child_action = None;
+                    let runtime_transform = !n.id.is_empty() && (state.view_translation.contains_key(n.id) || state.view_scale.contains_key(n.id));
                     let mut draw = |f: &mut Frame<'_>| {
                         let semantics = f.ui.semantics.len();
                         f.without_input(dialer, |f| {
                             f.without_pointer_input(pointer_occluded, |f| {
+                                let previous = state.motion_child_visual;
+                                state.motion_child_visual = motion_visuals.as_ref().map(|visuals| {
+                                    let mut sample = visuals[slot_i];
+                                    sample.clip_child = !self.clip_children_disabled;
+                                    (child_id, sample)
+                                });
                                 child_action = n.draw(f, rect, state, child_id);
+                                state.motion_child_visual = previous;
                             });
                         });
                         if dialer {
@@ -4087,18 +4257,20 @@ impl Node {
                     };
                     if self.clip_children_disabled {
                         draw(f);
+                    } else if motion_visuals.as_ref().is_some_and(|visuals| visuals[slot_i].transform.is_some() || runtime_transform) {
+                        f.within_unclipped(rect, &mut draw);
                     } else {
                         f.within(rect, &mut draw);
                     }
                     child_action
                 };
-                for i in 0..self.children.len() {
+                for &i in &draw_order {
                     if let Some(g_idx) = slot_to_layer[i] {
                         let group = &layer_groups[g_idx];
                         if group.members[0] != i {
                             continue;
                         }
-                        let ln = &self.children[group.layer_idx];
+                        let ln = &children[group.layer_idx];
                         let union = group.union;
                         let bg_rect = group.bg_rect;
                         let mut draw_group = |f: &mut Frame<'_>| {
@@ -4198,6 +4370,7 @@ impl Node {
                         }
                     }
                 }
+                if nested_swipe { f.input = input_before_children; }
             }
             Kind::Scroll | Kind::HorizontalScroll => {
                 if matches!(self.kind, Kind::HorizontalScroll)
@@ -4233,6 +4406,11 @@ impl Node {
                     } else {
                         Rect { x: inner.x + margin[0], y: inner.y + margin[1] - *offset, width: cross, height: length }
                     };
+                    // View.getLeft/getTop are layout coordinates; scrolling
+                    // changes the painted position without changing them.
+                    if let Some(scroll) = state.motion_parent_scroll.last_mut() {
+                        *scroll = if horizontal { [if state.rtl { -*offset } else { *offset }, 0.0] } else { [0.0, *offset] };
+                    }
                     let child_id = if child.id.is_empty() { anonymous_child_id(id, 0) } else { view_id(child.id) };
                     let mut draw_child = |f: &mut Frame<'_>| {
                         f.cancel_pointer_input(dragging, |f| {

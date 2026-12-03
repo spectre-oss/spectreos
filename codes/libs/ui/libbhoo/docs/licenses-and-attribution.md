@@ -2,6 +2,8 @@
 
 Review scope: the selected upstream source snapshots and the Material Web documentation snapshot used by Bhoo. Checked 2026-11-08. This is a source-provenance review, not a complete license audit of SpectreOS, Cargo dependencies, or upstream transitive dependencies.
 
+MotionLayout runtime constraint-tag patterns use the `regex` and `fancy-regex` crates and their transitive matching crates. Their pinned versions and licenses are listed in [third-party notices](../../../../../THIRD_PARTY_NOTICES.md#rust-regular-expression-engine), with [local license texts](reference-licenses/rust-regex/).
+
 ## Findings
 
 | Reference | Project-level license | Evidence retained |
@@ -93,6 +95,18 @@ The bundled Material Symbols Outlined icon set was expanded from 25 to 40 icons 
 | Destination | `codes/libs/ui/libbhoo/assets/material-symbols/` (40 SVG originals) and `codes/libs/ui/libbhoo/src/icons/material_symbols.rs` (triangulated Rust meshes exposed via `MaterialIcon` in `codes/libs/ui/libbhoo/src/systems/material/mod.rs`) |
 | Changes | `tools/generate-material-symbols.py` normalizes each 24×24 SVG viewBox and samples/triangulates vector contours into static Rust `ShapeData` geometry; no icon font or network dependency is required |
 | Distribution | Apache-2.0 license and attribution accompany source and binary/webxdc distributions via `codes/libs/ui/libbhoo/assets/material-symbols/LICENSE.txt` and [THIRD_PARTY_NOTICES.md](../../../../../THIRD_PARTY_NOTICES.md) |
+
+### AndroidX gone-margin behavior
+
+Bhoo's gone-margin handling follows AndroidX ConstraintLayout core's `ConstraintAnchor.java` (Copyright 2015 The Android Open Source Project, Apache-2.0), while using Bhoo's own solver. [Pinned source](https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/core/src/main/java/androidx/constraintlayout/core/widgets/ConstraintAnchor.java), [local source and license](../../../../../context/reference-sources/androidx-motionlayout/).
+
+### AndroidX constraint direction resolution
+
+Runtime physical and logical anchor precedence follows AndroidX ConstraintLayout's `resolveLayoutDirection` behavior (Copyright 2015 The Android Open Source Project, Apache-2.0), expressed through Bhoo's own axis solver. [Pinned source](https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/widget/ConstraintLayout.java), [local source and license](../../../../../context/reference-sources/androidx-motionlayout/).
+
+### AndroidX weighted chain behavior
+
+Bhoo's chain solver follows the defined, undefined and zero-weight behavior in the AndroidX ConstraintLayout core's `Chain.java` and `ChainHead.java` (Copyright 2017–2018 The Android Open Source Project, Apache-2.0). The Rust implementation uses Bhoo's own axis solver and endpoint pipeline. [Pinned Chain.java](https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/core/src/main/java/androidx/constraintlayout/core/widgets/Chain.java), [pinned ChainHead.java](https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/core/src/main/java/androidx/constraintlayout/core/widgets/ChainHead.java), [local sources and license](../../../../../context/reference-sources/androidx-motionlayout/).
 
 ### AndroidX ConstraintLayout reference
 
@@ -217,3 +231,24 @@ Under the `gles` feature, `libbhoo` uses pure-Rust crates for text shaping and g
 - [`unicode-bidi`](https://github.com/servo/unicode-bidi) (`0.3`, MIT / Apache-2.0): UAX #9 bidirectional visual run ordering.
 
 The 68 Material Symbols Outlined system icons (`codes/libs/ui/libbhoo/assets/material-system/*_24px.svg`, Apache-2.0, pinned rev `10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7`) are compiled offline into `codes/libs/ui/libbhoo/assets/material-system/icons.msdf` by `tools/msdf-icon-gen` using [`fdsm`](https://crates.io/crates/fdsm) (`0.8`, MIT / Apache-2.0; build-time generator only, not linked into runtime binaries).
+
+## AOSP 13 Monet / Material You dynamic color engine
+
+The pure-Rust CAM16/HCT solver, tonal palette generator, wallpaper seed scorer, and Monet style tables in `codes/libs/ui/libbhoo/src/monet.rs` adapt AOSP 13 SystemUI Monet and Material Color Utilities under Apache-2.0:
+
+| Field | Record |
+| --- | --- |
+| Origin (AOSP 13 Monet & WallpaperColors) | [`aosp-mirror/platform_frameworks_base`](https://github.com/aosp-mirror/platform_frameworks_base/tree/d27f9960456403533af0a0d5d9f14cf71c9c8cf6) at commit `d27f9960456403533af0a0d5d9f14cf71c9c8cf6`: `packages/SystemUI/monet/src/com/android/systemui/monet/ColorScheme.kt`, `packages/SystemUI/monet/src/com/android/systemui/monet/Shades.java`, and `core/java/android/app/WallpaperColors.java` (local snapshot `context/reference-sources/aosp-wallpaper-service/`) |
+| Origin (Material Color Utilities) | [`material-components/material-components-android`](https://github.com/material-components/material-components-android/tree/66b0eeb53afeb6025ffbbd37734b08e5bce197ed/lib/java/com/google/android/material/color/utilities) at commit `66b0eeb53afeb6025ffbbd37734b08e5bce197ed`: `Cam16.java`, `ViewingConditions.java`, `ColorUtils.java`, `HctSolver.java`, `CorePalette.java`, `Scheme.java`, and `MaterialDynamicColors.java` (local snapshot `context/reference-repos/material-android/lib/java/com/google/android/material/color/utilities/`) |
+| License evidence | Apache-2.0, Copyright 2017–2022 The Android Open Source Project; original source headers retained in snapshots and Apache-2.0 license text preserved at `codes/libs/ui/libbhoo/docs/reference-licenses/material-android/LICENSE` |
+| Destination | `codes/libs/ui/libbhoo/src/monet.rs` (re-exported via `codes/libs/ui/libbhoo/src/lib.rs`) |
+| Changes | Independently translated to pure Rust with area-bounded strided RGB555 quantization (`WallpaperColors::from_rgba`), 7 AOSP 13 `MonetStyle` variants, 13-tone `TonalPalette`, 16 Android 13 basic presets (`BASIC_COLOR_SEEDS`), and direct 28-token `bhoo::Theme` mapping |
+| Distribution | Apache-2.0 attribution retained in `codes/libs/ui/libbhoo/src/monet.rs`, this document, and [THIRD_PARTY_NOTICES.md](../../../../../THIRD_PARTY_NOTICES.md) |
+
+The [circular reveal](components/circular-reveal.md) references Android 13 SystemUI's Apache-2.0 `QSDetailClipper` and `QSCustomizer`. The local reference copies retain the Android Open Source Project notices. The runtime uses libbhoo's rounded layer and its own frame and input handling.
+
+The [reorderable grid](components/reorderable-grid.md) references the 150 ms move configuration in Android 13 SystemUI's Apache-2.0 TileAdapter and QSCustomizer. Bhoo uses its own keyed placement implementation.
+
+The [dialog container transform](components/dialog-container-transform.md) references Android 13 SystemUI's Apache-2.0 FgsManagerController. Bhoo implements the transform with its own rendering and motion code.
+
+MotionLayout spring completion follows AndroidX ConstraintLayout core `SpringStopEngine.java` and its `StopLogic` wrapper (Copyright 2021 The Android Open Source Project, Apache-2.0). [Pinned engine](https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/core/src/main/java/androidx/constraintlayout/core/motion/utils/SpringStopEngine.java), [pinned wrapper](https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/utils/StopLogic.java), [local sources and license](../../../../../context/reference-sources/androidx-motionlayout/).

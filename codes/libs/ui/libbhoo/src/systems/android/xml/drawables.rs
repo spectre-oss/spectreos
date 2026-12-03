@@ -264,6 +264,8 @@ pub(super) struct ViewTransformSpec {
     pub(super) sx: f32,
     pub(super) sy: f32,
     pub(super) rot_deg: f32,
+    pub(super) rot_x_deg: f32,
+    pub(super) rot_y_deg: f32,
     pub(super) px: TransformPivot,
     pub(super) py: TransformPivot,
 }
@@ -288,13 +290,15 @@ pub(super) fn parse_view_transform(anchor: &str) -> Option<ViewTransformSpec> {
     let rot_deg = parts.next()?.trim().parse::<f32>().ok()?;
     let px = parse_transform_pivot(parts.next().unwrap_or("center"))?;
     let py = parse_transform_pivot(parts.next().unwrap_or("center"))?;
+    let rot_x_deg = parts.next().unwrap_or("0").trim().parse::<f32>().ok()?;
+    let rot_y_deg = parts.next().unwrap_or("0").trim().parse::<f32>().ok()?;
     if parts.next().is_some() {
         return None;
     }
-    if ![tx_dp, ty_dp, sx, sy, rot_deg].iter().all(|v| v.is_finite()) {
+    if ![tx_dp, ty_dp, sx, sy, rot_deg, rot_x_deg, rot_y_deg].iter().all(|v| v.is_finite()) {
         return None;
     }
-    Some(ViewTransformSpec { tx_dp, ty_dp, sx, sy, rot_deg, px, py })
+    Some(ViewTransformSpec { tx_dp, ty_dp, sx, sy, rot_deg, rot_x_deg, rot_y_deg, px, py })
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum AnimPivot {

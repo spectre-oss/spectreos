@@ -1,0 +1,197 @@
+<MotionScene xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <Transition android:id="@+id/expand" app:constraintSetStart="@id/compact" app:constraintSetEnd="@id/expanded"
+        app:duration="700" app:motionInterpolator="linear" app:pathMotionArc="startVertical" app:staggered="0.5" app:autoTransition="animateToEnd">
+        <OnSwipe app:dragDirection="dragRight" app:dragThreshold="10" />
+        <OnClick app:targetId="@id/moving" app:clickAction="toggle" />
+        <OnClick app:targetId="@id/caption" app:clickAction="jumpToStart" />
+        <KeyFrameSet>
+            <KeyPosition app:motionTarget="@id/moving" app:framePosition="50" app:keyPositionType="parentRelative" app:percentX="0.2" app:percentY="0.55" app:curveFit="linear" app:pathMotionArc="startHorizontal" app:transitionEasing="cubic(0.333333333,0,0.666666667,0.333333333)" />
+            <KeyAttribute app:motionTarget="@id/caption" app:framePosition="50" android:alpha="0.9" android:rotation="25" android:transformPivotX="12dp" android:transformPivotY="8dp" android:scaleX="0.65" android:scaleY="0.75" android:translationX="8dp" android:translationY="10dp" app:curveFit="linear" />
+            <KeyAttribute app:motionTarget="review_.*" app:framePosition="75" android:alpha="0.2" app:curveFit="linear" />
+            <KeyTrigger app:motionTarget="@id/caption" app:framePosition="50" app:triggerId="@+id/caption_midpoint" app:triggerSlack="0.1"
+                app:onCross=".CAPTION.*" app:onPositiveCross="captionForward" app:onNegativeCross="captionBackward">
+                <CustomAttribute app:attributeName="captionPulse" app:customFloatValue="2.5" />
+                <CustomAttribute app:attributeName="ignored" app:customFloatValue="9" />
+            </KeyTrigger>
+            <KeyTrigger app:motionTarget="@id/moving" app:triggerId="@+id/marker_collision" app:triggerReceiver="@id/first_row"
+                app:motion_triggerOnCollision="@id/marker" app:motion_postLayoutCollision="true"
+                app:onPositiveCross="markerEnter" app:onNegativeCross="markerExit" />
+            <KeyAttribute app:motionTarget="@id/moving" app:framePosition="50" app:transitionPathRotate="12" app:curveFit="linear" />
+        </KeyFrameSet>
+    </Transition>
+    <Transition android:id="@+id/return" app:constraintSetStart="@id/expanded"
+        app:constraintSetEnd="@id/compact" app:duration="300" app:motionInterpolator="linear" app:autoTransition="animateToEnd">
+        <OnSwipe app:dragDirection="dragLeft" app:onTouchUp="decelerate" app:maxAcceleration="1.25" />
+    </Transition>
+    <Transition android:id="@+id/spring" app:constraintSetStart="@id/compact" app:constraintSetEnd="@id/expanded" app:motionInterpolator="linear">
+        <OnSwipe app:dragDirection="dragRight" app:autoCompleteMode="spring" app:springStiffness="100" app:springDamping="5" app:springStopThreshold="0.001" app:springBoundary="bounceEnd" />
+        <KeyFrameSet>
+            <KeyTrigger app:motionTarget="@id/orbit" app:framePosition="50"
+                app:triggerReceiver="@id/orbit" app:viewTransitionOnPositiveCross="@id/nudge" />
+        </KeyFrameSet>
+    </Transition>
+    <Transition android:id="@+id/rotate" app:constraintSetStart="@id/compact" app:constraintSetEnd="@id/expanded" app:motionInterpolator="linear">
+        <OnSwipe app:dragDirection="dragClockwise" app:onTouchUp="stop" />
+        <KeyFrameSet>
+            <KeyAttribute app:motionTarget="@id/orbit" app:framePosition="50" app:curveFit="linear">
+                <CustomAttribute app:attributeName="intensity" app:customFloatValue="10" />
+            </KeyAttribute>
+            <KeyCycle app:motionTarget="@id/marker" app:framePosition="50"
+                android:translationX="4dp" app:wavePeriod="1" app:waveOffset="8dp" />
+            <KeyCycle app:motionTarget="@id/orbit" app:framePosition="50"
+                android:translationX="10dp" app:wavePeriod="1" app:waveOffset="20dp"
+                app:waveShape="wave(0,0.1,1,0)">
+                <CustomAttribute app:attributeName="cycleFloat" app:customFloatValue="2" />
+            </KeyCycle>
+            <KeyTimeCycle app:motionTarget="@id/orbit" app:framePosition="50"
+                android:translationY="4dp" app:wavePeriod="1" app:waveOffset="8dp">
+                <CustomAttribute app:attributeName="timeFloat" app:customFloatValue="3" />
+            </KeyTimeCycle>
+            <KeyTimeCycle app:motionTarget="@id/orbit" app:framePosition="50" app:wavePeriod="1">
+                <CustomAttribute app:attributeName="timeTint" app:customColorValue="#80ff0000" />
+                <CustomAttribute app:attributeName="timeDimension" app:customDimension="5dp" />
+            </KeyTimeCycle>
+        </KeyFrameSet>
+    </Transition>
+    <Transition android:id="@+id/disabled_slide" app:constraintSetStart="@id/compact" app:constraintSetEnd="@id/expanded" app:transitionDisable="true">
+        <OnSwipe app:dragDirection="dragDown" app:onTouchUp="stop" />
+    </Transition>
+    <Transition android:id="@+id/slide" app:constraintSetStart="@id/compact" app:constraintSetEnd="@id/swiped" app:motionInterpolator="linear">
+        <OnSwipe app:dragDirection="dragDown" app:onTouchUp="stop" />
+    </Transition>
+    <Transition android:id="@+id/nested_scroll" app:constraintSetStart="@id/compact" app:constraintSetEnd="@id/swiped" app:motionInterpolator="linear">
+        <OnSwipe app:dragDirection="dragDown" app:touchRegionId="@id/nested" app:onTouchUp="autoCompleteToEnd"
+            app:nestedScrollFlags="disablePostScroll" app:moveWhenScrollAtTop="true" />
+    </Transition>
+    <Transition android:id="@+id/responsive_expand" app:constraintSetStart="@id/responsive" app:constraintSetEnd="@id/expanded" app:motionInterpolator="@interpolator/responsive_accelerate">
+        <KeyFrameSet>
+            <KeyTrigger app:motionTarget="@id/moving" app:framePosition="25" app:triggerId="@+id/responsive_cross" />
+        </KeyFrameSet>
+    </Transition>
+    <ViewTransition android:id="@+id/shrink" app:motionTarget="@id/moving" app:motionInterpolator="@interpolator/responsive_accelerate" app:setsTag="@+id/shrunk" app:ifTagNotSet="@id/shrunk" app:duration="1000">
+        <ConstraintOverride android:layout_width="76dp" /><KeyFrameSet><KeyTrigger app:framePosition="50" app:triggerId="@+id/stateful_halfway" app:onCross="onHalfway" /><KeyTrigger app:triggerId="@+id/stateful_collision" app:motion_triggerOnCollision="@id/marker" app:motion_postLayoutCollision="true" /><KeyTrigger app:triggerId="@+id/stateful_root_collision" app:motion_triggerOnCollision="@id/motion" app:motion_postLayoutCollision="true" /><KeyTrigger app:triggerId="@+id/stateful_nested_collision" app:motion_triggerOnCollision="@id/first_row" app:motion_postLayoutCollision="true" /><KeyPosition app:framePosition="25" app:keyPositionType="parentRelative" app:percentX="0.25" app:percentY="0.25" app:transitionEasing="accelerate" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/shrink_all" app:motionTarget="@id/moving" app:duration="1000" app:viewTransitionMode="allStates">
+        <ConstraintOverride android:layout_width="76dp" />
+    </ViewTransition>
+    <ViewTransition android:id="@+id/end_order_observer" app:motionTarget="@id/marker" app:duration="1000" app:viewTransitionMode="noState" app:motionInterpolator="linear">
+        <KeyFrameSet><KeyTrigger app:triggerId="@+id/end_order_collision" app:motion_triggerOnCollision="@id/moving" app:motion_postLayoutCollision="true" /><KeyAttribute app:framePosition="100" android:translationY="-45dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/long_order_observer" app:motionTarget="@id/marker" app:duration="2000" app:viewTransitionMode="noState" app:motionInterpolator="linear">
+        <KeyFrameSet><KeyTrigger app:triggerId="@+id/long_order_collision" app:motion_triggerOnCollision="@id/moving" app:motion_postLayoutCollision="true" /><KeyAttribute app:framePosition="100" android:translationY="-45dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/end_order_mover" app:motionTarget="@id/moving" app:duration="1000" app:viewTransitionMode="noState" app:motionInterpolator="linear">
+        <KeyFrameSet><KeyAttribute app:framePosition="100" android:translationY="50dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/order_observer" app:motionTarget="@id/marker" app:duration="1000" app:viewTransitionMode="noState" app:motionInterpolator="linear">
+        <KeyFrameSet><KeyTrigger app:triggerId="@+id/order_collision" app:motion_triggerOnCollision="@id/moving" app:motion_postLayoutCollision="true" /><KeyTrigger app:triggerId="@+id/order_threshold" app:framePosition="50" /><KeyAttribute app:framePosition="100" android:translationY="-80dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/order_mover" app:motionTarget="@id/moving" app:duration="1000" app:viewTransitionMode="noState" app:motionInterpolator="linear">
+        <KeyFrameSet><KeyAttribute app:framePosition="100" android:translationY="80dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/final_collision" app:motionTarget="@id/marker" app:duration="1000" app:viewTransitionMode="noState" app:motionInterpolator="linear">
+        <KeyFrameSet><KeyTrigger app:triggerId="@+id/final_collision_trigger" app:motion_triggerOnCollision="@id/moving" app:motion_postLayoutCollision="true" /><KeyAttribute app:framePosition="100" android:translationY="-80dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/final_custom" app:motionTarget="@id/marker" app:duration="1000" app:viewTransitionMode="noState" app:motionInterpolator="linear">
+        <KeyFrameSet><KeyTrigger app:triggerId="@+id/final_custom_trigger" app:motion_triggerOnCollision="@id/moving" app:motion_postLayoutCollision="true" /><KeyAttribute app:framePosition="0"><CustomMethod app:methodName="setTranslationY" app:customFloatValue="0" /></KeyAttribute><KeyAttribute app:framePosition="100"><CustomMethod app:methodName="setTranslationY" app:customFloatValue="-80" /></KeyAttribute></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/nudge" app:motionTarget="@id/marker" app:onStateTransition="actionDown" app:duration="1000" app:viewTransitionMode="noState">
+        <KeyFrameSet><KeyTrigger app:framePosition="50" app:triggerId="@+id/view_halfway" app:onCross="onHalfway" /><KeyTrigger app:triggerId="@+id/view_collision" app:motion_triggerOnCollision="@id/moving" app:motion_postLayoutCollision="true" /><KeyTrigger app:triggerId="@+id/view_root_collision" app:motion_triggerOnCollision="@id/motion" app:motion_postLayoutCollision="true" /><KeyTrigger app:triggerId="@+id/view_nested_collision" app:motion_triggerOnCollision="@id/first_row" app:motion_postLayoutCollision="true" /><KeyAttribute app:framePosition="0"><CustomAttribute app:attributeName="gain" app:customFloatValue="0" /></KeyAttribute><KeyAttribute app:framePosition="100"><CustomAttribute app:attributeName="gain" app:customFloatValue="100" /></KeyAttribute><KeyPosition app:framePosition="25" app:keyPositionType="parentRelative" app:percentX="0.25" app:percentY="0.25" app:transitionEasing="accelerate" /><KeyAttribute app:framePosition="50" android:translationX="20dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/hold_orbit" app:motionTarget="@id/orbit" app:setsTag="@+id/held" app:motionInterpolator="easeIn" app:duration="1000" app:upDuration="400" app:onStateTransition="actionDownUp" app:viewTransitionMode="noState">
+        <KeyFrameSet><KeyAttribute app:framePosition="100" app:curveFit="linear" android:translationY="24dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/pattern_resize" app:motionTarget="review_.*" app:onStateTransition="actionDown" app:duration="1000">
+        <ConstraintOverride android:layout_width="96dp" />
+    </ViewTransition>
+    <ViewTransition android:id="@+id/shared_nudge" app:motionTarget="@id/marker" app:duration="1000" app:viewTransitionMode="noState"
+        app:onStateTransition="sharedValueSet" app:SharedValueId="@+id/demo_signal" app:SharedValue="7">
+        <KeyFrameSet><KeyAttribute app:framePosition="50" android:translationY="15dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/shared_unset" app:motionTarget="@id/orbit" app:duration="0" app:viewTransitionMode="noState"
+        app:setsTag="@+id/signal_unset" app:onStateTransition="sharedValueUnset" app:SharedValueId="@id/demo_signal" app:SharedValue="7">
+        <KeyFrameSet><KeyAttribute app:framePosition="50" android:translationY="15dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/arc_move" app:motionTarget="@id/moving" app:duration="1000" app:pathMotionArc="startVertical">
+        <ConstraintOverride android:layout_marginStart="96dp" android:layout_marginTop="92dp" />
+        <KeyFrameSet><KeyAttribute app:framePosition="50" android:translationX="12dp" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/waypoint" app:motionTarget="@id/moving" app:duration="1000" app:motionInterpolator="linear">
+        <KeyFrameSet><KeyPosition app:framePosition="50" app:keyPositionType="parentRelative" app:percentX="0.5" app:percentY="0.5" /></KeyFrameSet>
+    </ViewTransition>
+    <ViewTransition android:id="@+id/independent_waypoint" app:motionTarget="@id/marker" app:duration="1000" app:viewTransitionMode="noState" app:motionInterpolator="linear">
+        <KeyFrameSet><KeyPosition app:framePosition="50" app:keyPositionType="parentRelative" app:percentX="0.5" app:percentY="0.5" /><KeyCycle app:framePosition="50" android:translationX="8dp" app:wavePeriod="1" app:wavePhase="90"><CustomAttribute app:attributeName="waypointFloat" app:customFloatValue="3" /></KeyCycle><KeyTimeCycle app:framePosition="50" android:translationY="6dp" app:wavePeriod="0.5"><CustomAttribute app:attributeName="waypointTint" app:customColorValue="#80ff0000" /></KeyTimeCycle><KeyAttribute app:framePosition="0" app:curveFit="linear"><CustomAttribute app:attributeName="waypointAmount" app:customFloatValue="2" /></KeyAttribute>
+        <KeyAttribute app:framePosition="50"><CustomAttribute app:attributeName="waypointAmount" app:customFloatValue="8" /></KeyAttribute>
+        <KeyAttribute app:framePosition="100"><CustomAttribute app:attributeName="waypointAmount" app:customFloatValue="2" /></KeyAttribute></KeyFrameSet>
+    </ViewTransition>
+    <StateSet app:defaultState="@id/responsive">
+        <State android:id="@+id/responsive" app:constraints="@id/compact">
+            <Variant app:constraints="@id/wide" app:region_widthMoreThan="400dp" />
+        </State>
+    </StateSet>
+    <ConstraintSet android:id="@+id/wide" app:deriveConstraintsFrom="@id/compact">
+        <ConstraintOverride app:motionTarget="@id/moving" android:layout_marginStart="64dp" app:pathMotionArc="startVertical" />
+        <ConstraintOverride app:motionTarget="@id/orbit" app:visibilityMode="ignore" android:visibility="gone" />
+    </ConstraintSet>
+    <Transition app:duration="500" app:motionInterpolator="linear" />
+    <Transition app:constraintSetEnd="@id/settled" app:duration="900" app:motionInterpolator="linear">
+        <OnClick app:targetId="@id/nested" app:clickAction="transitionToEnd" />
+    </Transition>
+    <ConstraintSet android:id="@+id/swiped" app:deriveConstraintsFrom="@id/settled" />
+    <ConstraintSet android:id="@+id/settled" app:deriveConstraintsFrom="@id/expanded">
+        <Constraint android:id="@id/orbit">
+            <Layout android:layout_width="12dp" android:layout_height="12dp"
+                app:layout_constraintCircle="@id/marker" app:layout_constraintCircleRadius="50.5dp"
+                app:layout_constraintCircleAngle="180" />
+        </Constraint>
+    </ConstraintSet>
+    <ConstraintSet android:id="@+id/caption_base">
+        <Constraint android:id="@id/caption">
+            <Layout android:layout_width="144dp" android:layout_height="36dp"
+                app:layout_constraintStart_toStartOf="@id/moving"
+                app:layout_constraintTop_toBottomOf="@id/moving" />
+        </Constraint>
+    </ConstraintSet>
+    <ConstraintSet android:id="@+id/shared" app:deriveConstraintsFrom="@id/caption_base" />
+    <ConstraintSet android:id="@+id/compact" app:deriveConstraintsFrom="@id/shared">
+        <Constraint android:id="@id/orbit" android:layout_width="12dp" android:layout_height="12dp"
+            app:layout_constraintCircle="@id/marker" app:layout_constraintCircleRadius="50.5dp"
+            app:layout_constraintCircleAngle="0">
+            <Motion app:animateRelativeTo="@id/marker" />
+            <CustomAttribute app:attributeName="intensity" app:customFloatValue="2" />
+            <CustomAttribute app:attributeName="tint" app:customColorValue="#000000" />
+            <CustomMethod app:methodName="setLabel" app:customStringValue="compact" />
+        </Constraint>
+        <Constraint android:id="@id/marker"><Motion app:motionStagger="0.5" app:quantizeMotionSteps="4" /></Constraint>
+        <Constraint android:id="@id/moving" android:layout_width="116dp" android:layout_height="52dp"
+            android:layout_marginStart="16dp" android:layout_marginTop="12dp"
+            app:layout_constraintStart_toStartOf="parent" app:layout_constraintTop_toTopOf="parent" >
+            <Transform app:transformPivotTarget="@id/marker" />
+            <Motion app:motionStagger="0" app:transitionPathRotate="-90" app:transitionEasing="spline(0,0.2,0.2,1)" />
+        </Constraint>
+        <Constraint android:id="@id/caption">
+            <PropertySet android:visibility="invisible" />
+            <Motion app:motionStagger="1" />
+        </Constraint>
+    </ConstraintSet>
+    <ConstraintSet android:id="@+id/expanded" app:deriveConstraintsFrom="@id/shared">
+        <Constraint android:id="@id/orbit" android:layout_width="12dp" android:layout_height="12dp"
+            app:layout_constraintCircle="@id/marker" app:layout_constraintCircleRadius="50.5dp"
+            app:layout_constraintCircleAngle="270">
+            <CustomAttribute app:attributeName="intensity" app:customFloatValue="6" />
+            <CustomAttribute app:attributeName="tint" app:customColorValue="#ffffff" />
+            <CustomMethod app:methodName="setLabel" app:customStringValue="expanded" />
+        </Constraint>
+        <Constraint android:id="@id/moving" android:layout_width="184dp" android:layout_height="72dp"
+            android:layout_marginEnd="16dp" android:layout_marginTop="98dp"
+            app:layout_constraintEnd_toEndOf="parent" app:layout_constraintTop_toTopOf="parent">
+            <Motion app:transitionPathRotate="-90" />
+        </Constraint>
+        <Constraint android:id="@id/caption">
+            <PropertySet android:visibility="visible" />
+            <Transform android:translationX="20dp" android:translationY="-2dp"
+                android:scaleX="0.8" android:scaleY="0.8" android:rotation="-18" android:transformPivotX="72dp" android:transformPivotY="18dp" />
+        </Constraint>
+    </ConstraintSet>
+</MotionScene>
