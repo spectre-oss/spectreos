@@ -83,3 +83,19 @@ persistent CLI supports an owned SSH tunnel, fresh stream frames, video recordin
 remote keyboard entry and serialized command batches. Ordinary compositor
 builds do not include this feature. See [setup and client commands](docs/remote_control/README.md)
 and the [remote_control v1 protocol](docs/remote_control/protocol.md).
+
+### MotionLayout frame benchmark
+
+Run `cargo run --release --example motion_layout_bench` from the Wisp directory.
+The benchmark renders Wisp's launcher drawer with and without a Bhoo MotionLayout
+overlay at 411 × 846 logical pixels. It samples 1,200 frames after a 120-frame
+warmup in each mode. The overlay seeks through the Android XML scene in both
+directions, exercising constraint solving and draw command generation in Wisp's
+frame. The benchmark measures CPU time and excludes GPU rendering, presentation,
+and touch input.
+
+On an Intel Core i5-11500B, three consecutive release runs measured a median of
+0.017–0.018 ms for the drawer alone and 0.124–0.126 ms with MotionLayout. The
+95th percentile was 0.017–0.018 ms and 0.129–0.141 ms, respectively. These
+measurements are for the desktop test host. Phone performance and GPU frame
+timing require a separate device run.
