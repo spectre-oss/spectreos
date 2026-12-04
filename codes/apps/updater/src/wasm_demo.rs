@@ -77,6 +77,7 @@ impl WasmDemoBackend {
                     current: false,
                 },
             ],
+            apps: crate::model::demo_app_versions(),
             is_nixos: true,
         }
     }

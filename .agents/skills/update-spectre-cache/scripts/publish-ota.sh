@@ -150,7 +150,7 @@ if [[ -z "$toplevel" ]]; then
     rsync -a --exclude=target --exclude=.git --exclude='.state.json*' "$@" || rc=$?
     [[ $rc -eq 0 || $rc -eq 24 ]] || return "$rc"
   }
-  for app in wisp wallpaper updater keyboard settings files calendar; do
+  for app in wisp wallpaper updater polkit keyboard settings files calendar; do
     if [[ -d "$repo/codes/apps/$app" ]]; then
       rsync_safe "$repo/codes/apps/$app" "$work/src/codes/apps/"
     fi

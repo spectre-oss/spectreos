@@ -63,7 +63,15 @@ import (mobile + "/lib/eval-with-configuration.nix") (evalArgs // {
           roboto = pkgs.buildPackages.roboto;
           shabnam-fonts = pkgs.buildPackages.shabnam-fonts;
         };
+        bundledApps = lib.genAttrs [
+          "wisp" "wallpaper" "updater" "polkit" "keyboard" "settings" "files"
+        ] (app: if src != null then callApp app else null);
+        appVersions = lib.mapAttrs (_: package: package.version) bundledApps // {
+          calendar = lib.removeSuffix "\n" (builtins.readFile (src + "/codes/apps/calendar/.version"));
+        };
       in {
+        environment.etc."spectreos/app-versions".text = lib.mkIf (src != null)
+          (lib.concatStringsSep "\n" (lib.mapAttrsToList (app: version: "${app} ${version}") appVersions) + "\n");
         _module.args = {
           spectreDevice = device;
           spectreBuildMode = buildMode;
@@ -74,13 +82,13 @@ import (mobile + "/lib/eval-with-configuration.nix") (evalArgs // {
               pkgs.callPackage ./common/boot-rescue-pkg.nix { src = rescueSrc; }
             else
               null;
-          wispPackage = if src != null then callApp "wisp" else null;
-          wallpaperPackage = if src != null then callApp "wallpaper" else null;
-          updaterPackage = if src != null then callApp "updater" else null;
-          polkitPreviewPackage = if src != null then callApp "polkit" else null;
-          keyboardPackage = if src != null then callApp "keyboard" else null;
-          settingsPackage = if src != null then callApp "settings" else null;
-          filesPackage = if src != null then callApp "files" else null;
+          wispPackage = bundledApps.wisp;
+          wallpaperPackage = bundledApps.wallpaper;
+          updaterPackage = bundledApps.updater;
+          polkitPreviewPackage = bundledApps.polkit;
+          keyboardPackage = bundledApps.keyboard;
+          settingsPackage = bundledApps.settings;
+          filesPackage = bundledApps.files;
           shirazPackage = pkgs.callPackage ./common/shiraz-pkg.nix {
             shirazSrc =
               if shirazSrc != "" then

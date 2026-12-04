@@ -46,6 +46,7 @@ impl Drop for PendingPrompt {
 pub fn run(executable: &Path, mut open_prompt: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = UpdaterApp::default().with_channel(ChannelId::P4aStable);
     app.system.loaded = true;
+    app.system.apps = spectre_updater::model::demo_app_versions();
     app.system.device_name = "SpectreOS preview".into();
     app.system.os_version = "0.2.2-demo".into();
     app.phase = available(fixture());

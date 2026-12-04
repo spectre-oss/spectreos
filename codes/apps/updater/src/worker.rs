@@ -237,6 +237,10 @@ fn probe_linux_system() -> SystemProbe {
     let generations = list_nixos_generations(&current_toplevel);
     let current_generation = generations.iter().find(|g| g.current).map(|g| g.number);
 
+    let apps = std::fs::read_to_string("/etc/spectreos/app-versions")
+        .map(|manifest| crate::model::parse_app_versions(&manifest))
+        .unwrap_or_default();
+
     SystemProbe {
         loaded: true,
         device_name,
@@ -250,6 +254,7 @@ fn probe_linux_system() -> SystemProbe {
         current_toplevel,
         current_generation,
         generations,
+        apps,
         is_nixos,
     }
 }

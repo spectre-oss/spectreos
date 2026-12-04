@@ -22,10 +22,12 @@ const ID_TOP_PREFS: u64 = BASE_ID + 3;
 const ID_SCROLL_HOME: u64 = BASE_ID + 10;
 const ID_SCROLL_GENS: u64 = BASE_ID + 11;
 const ID_SCROLL_PREFS: u64 = BASE_ID + 12;
+const ID_SCROLL_APPS: u64 = BASE_ID + 13;
 const ID_PRIMARY_CTA: u64 = BASE_ID + 20;
 const ID_SECONDARY_CTA: u64 = BASE_ID + 21;
 const ID_ROW_GENS: u64 = BASE_ID + 30;
 const ID_ROW_PREFS: u64 = BASE_ID + 31;
+const ID_ROW_APPS: u64 = BASE_ID + 32;
 const ID_GC_BUTTON: u64 = BASE_ID + 40;
 const ID_GEN_BASE: u64 = BASE_ID + 100;
 const ID_CHAN_BASE: u64 = BASE_ID + 400;
@@ -51,6 +53,7 @@ pub struct UpdaterApp {
     active_gen_op_id: Option<u64>,
     pending_rollback_confirm: Option<u32>,
     home_scroll: f32,
+    apps_scroll: f32,
     gens_scroll: f32,
     prefs_scroll: f32,
     transition: Option<PageTransition>,
@@ -79,6 +82,7 @@ impl Default for UpdaterApp {
             active_gen_op_id: None,
             pending_rollback_confirm: None,
             home_scroll: 0.0,
+            apps_scroll: 0.0,
             gens_scroll: 0.0,
             prefs_scroll: 0.0,
             transition: None,
@@ -375,13 +379,14 @@ impl UpdaterApp {
             _ => "",
         };
         format!(
-            "{{\"app\":\"updater\",\"page\":\"{}\",\"phase\":\"{}\",\"channel\":\"{}\",\"wifiOnly\":{},\"autoCheck\":{},\"generationCount\":{},\"currentGeneration\":{},\"targetVersion\":\"{}\",\"busy\":{}}}",
+            "{{\"app\":\"updater\",\"page\":\"{}\",\"phase\":\"{}\",\"channel\":\"{}\",\"wifiOnly\":{},\"autoCheck\":{},\"generationCount\":{},\"appCount\":{},\"currentGeneration\":{},\"targetVersion\":\"{}\",\"busy\":{}}}",
             self.page.slug(),
             self.phase.slug(),
             self.prefs.channel.slug(),
             self.prefs.wifi_only,
             self.prefs.auto_check,
             self.system.generations.len(),
+            self.system.apps.len(),
             self.system.current_generation.unwrap_or(0),
             json_escape(target_ver),
             self.is_busy(),
@@ -454,6 +459,7 @@ impl UpdaterApp {
 
         let page_act = match self.page {
             UpdaterPage::Home => self.paint_home_page(f, shifted_body, &p, now),
+            UpdaterPage::Apps => self.paint_apps_page(f, shifted_body, &p, now),
             UpdaterPage::Generations => self.paint_generations_page(f, shifted_body, &p, now),
             UpdaterPage::Preferences => self.paint_preferences_page(f, shifted_body, &p, now),
         };
@@ -529,6 +535,7 @@ impl UpdaterApp {
 
         let title = match self.page {
             UpdaterPage::Home => "System update",
+            UpdaterPage::Apps => "Apps",
             UpdaterPage::Generations => "System generations",
             UpdaterPage::Preferences => "Update preferences",
         };
@@ -597,7 +604,8 @@ impl UpdaterApp {
             UpdatePhase::RebootRequired { .. } | UpdatePhase::Failed { .. } => 270.0,
             _ => 244.0,
         };
-        let total_content_h = 14.0 + hero_h + 14.0 + 146.0 + 14.0 + 132.0 + 14.0 + 134.0 + 28.0;
+        let apps_row_h = 68.0;
+        let total_content_h = 14.0 + hero_h + 14.0 + 146.0 + 14.0 + apps_row_h + 14.0 + 132.0 + 14.0 + 134.0 + 28.0;
         let max_scroll = (total_content_h - area.height).max(0.0);
         self.home_scroll = self.home_scroll.clamp(0.0, max_scroll);
         f.scroll_viewport(ID_SCROLL_HOME, area, &mut self.home_scroll, max_scroll);
@@ -647,6 +655,23 @@ impl UpdaterApp {
                 true,
             );
             y += 146.0 + 14.0;
+
+            let apps_row = Rect {
+                x: area.x + pad,
+                y,
+                width: card_w,
+                height: apps_row_h,
+            };
+            f.paint_rect(apps_row, 20.0, p.surface);
+            let app_summary = if self.system.apps.is_empty() {
+                "Installed versions and updates".into()
+            } else {
+                format!("{} bundled apps · Versions and updates", self.system.apps.len())
+            };
+            if paint_nav_row(f, ID_ROW_APPS, apps_row, "Apps", &app_summary, SystemIcon::AppsGrid, p) {
+                self.navigate(UpdaterPage::Apps, now);
+            }
+            y += apps_row_h + 14.0;
 
             // 3. Binary cache & trust card
             let cache_card = Rect {
@@ -1017,6 +1042,16 @@ impl UpdaterApp {
             height: btn_h,
         };
 
+        self.paint_update_actions(f, btn_rect, p, now)
+    }
+
+    fn paint_update_actions(
+        &mut self,
+        f: &mut Frame<'_>,
+        btn_rect: Rect,
+        p: &Palette,
+        now: f64,
+    ) -> UpdaterAction {
         let phase_snapshot = self.phase.clone();
         match phase_snapshot {
             UpdatePhase::Idle | UpdatePhase::UpToDate { .. } => {
@@ -1028,6 +1063,13 @@ impl UpdaterApp {
                 let _ = paint_pill_button(f, ID_PRIMARY_CTA, btn_rect, "Checking…", false, false, p);
             }
             UpdatePhase::UpdateAvailable { manifest, .. } => {
+                if self.page == UpdaterPage::Apps {
+                    return if paint_pill_button(f, ID_PRIMARY_CTA, btn_rect, "Update system", true, true, p) {
+                        self.begin_install(manifest)
+                    } else {
+                        UpdaterAction::None
+                    };
+                }
                 let half_w = (btn_rect.width - 10.0) * 0.5;
                 let left_btn = Rect {
                     width: half_w * 0.72,
@@ -1088,6 +1130,137 @@ impl UpdaterApp {
         }
 
         UpdaterAction::None
+    }
+
+    fn paint_apps_page(
+        &mut self,
+        f: &mut Frame<'_>,
+        area: Rect,
+        p: &Palette,
+        now: f64,
+    ) -> UpdaterAction {
+        let row_height = 54.0;
+        let list_height = row_height * self.system.apps.len().max(1) as f32;
+        let max_scroll = (14.0 + 146.0 + 14.0 + list_height + 14.0 - area.height).max(0.0);
+        self.apps_scroll = self.apps_scroll.clamp(0.0, max_scroll);
+        f.scroll_viewport(ID_SCROLL_APPS, area, &mut self.apps_scroll, max_scroll);
+        let mut action = UpdaterAction::None;
+
+        f.within(area, |f| {
+            let card = Rect {
+                x: area.x + 16.0,
+                y: area.y + 14.0 - self.apps_scroll,
+                width: (area.width - 32.0).max(1.0),
+                height: 146.0,
+            };
+            f.paint_rect(card, 20.0, p.surface);
+            let (title, subtitle) = match &self.phase {
+                UpdatePhase::UpdateAvailable { manifest, .. } => (
+                    format!("SpectreOS {} available", manifest.version),
+                    "Bundled apps update with SpectreOS",
+                ),
+                UpdatePhase::Downloading { stage_label, .. } => {
+                    ("Downloading system update".into(), stage_label.as_str())
+                }
+                UpdatePhase::Applying { detail, .. } => {
+                    ("Preparing the next boot".into(), detail.as_str())
+                }
+                UpdatePhase::RebootRequired { .. } => (
+                    "Restart to finish updating".into(),
+                    "Installed versions change after restart",
+                ),
+                UpdatePhase::Failed { message, .. } => {
+                    (message.clone(), "Check for the update again")
+                }
+                UpdatePhase::Checking => (
+                    "Checking for updates".into(),
+                    "Bundled apps update with SpectreOS",
+                ),
+                UpdatePhase::UpToDate { .. } => (
+                    "System is up to date".into(),
+                    "Bundled apps update with SpectreOS",
+                ),
+                UpdatePhase::Idle => ("App updates".into(), "Bundled apps update with SpectreOS"),
+            };
+            paint_section_title(f, card, &title, SystemIcon::AppsGrid, p);
+            f.styled_text(
+                Rect {
+                    x: card.x + 16.0,
+                    y: card.y + 48.0,
+                    width: card.width - 32.0,
+                    height: 22.0,
+                },
+                subtitle,
+                p.on_surface_variant,
+                text_style(13.0, 400, 0),
+            );
+            action = self.paint_update_actions(
+                f,
+                Rect {
+                    x: card.x + 16.0,
+                    y: card.y + 84.0,
+                    width: card.width - 32.0,
+                    height: 44.0,
+                },
+                p,
+                now,
+            );
+
+            let list = Rect {
+                y: card.y + card.height + 14.0,
+                height: list_height,
+                ..card
+            };
+            f.paint_rect(list, 20.0, p.surface);
+            if self.system.apps.is_empty() {
+                let message = if self.system.loaded {
+                    "App versions unavailable on this system"
+                } else {
+                    "Loading installed app versions…"
+                };
+                f.styled_text(
+                    list,
+                    message,
+                    p.on_surface_variant,
+                    text_style(13.0, 500, 1),
+                );
+            }
+            for (index, app) in self.system.apps.iter().enumerate() {
+                let y = list.y + index as f32 * row_height;
+                let version_width = (list.width * 0.36).min(130.0);
+                if index > 0 {
+                    f.paint_line(
+                        [list.x + 16.0, y],
+                        [list.x + list.width - 16.0, y],
+                        1.0,
+                        p.divider,
+                    );
+                }
+                f.styled_text(
+                    Rect {
+                        x: list.x + 16.0,
+                        y,
+                        width: list.width - version_width - 42.0,
+                        height: row_height,
+                    },
+                    app.name,
+                    p.on_surface,
+                    text_style(15.0, 550, 0),
+                );
+                f.styled_text(
+                    Rect {
+                        x: list.x + list.width - version_width - 16.0,
+                        y,
+                        width: version_width,
+                        height: row_height,
+                    },
+                    &app.version,
+                    p.on_surface_variant,
+                    mono_style(13.0, 500, 2),
+                );
+            }
+        });
+        action
     }
 
     fn paint_generations_page(

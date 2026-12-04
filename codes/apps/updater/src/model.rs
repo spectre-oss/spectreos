@@ -232,6 +232,43 @@ pub struct GenerationInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstalledApp {
+    pub name: &'static str,
+    pub version: String,
+}
+
+pub(crate) fn parse_app_versions(manifest: &str) -> Vec<InstalledApp> {
+    [
+        ("calendar", "Calendar"),
+        ("files", "Files"),
+        ("keyboard", "Keyboard"),
+        ("polkit", "Authentication Preview"),
+        ("settings", "Settings"),
+        ("updater", "System Updater"),
+        ("wallpaper", "Wallpaper"),
+        ("wisp", "Wisp"),
+    ]
+    .into_iter()
+    .filter_map(|(id, name)| {
+        let version = manifest.lines().find_map(|line| {
+            let (app, version) = line.split_once(' ')?;
+            let version = version.trim();
+            (app == id && !version.is_empty()).then_some(version)
+        })?;
+        Some(InstalledApp { name, version: version.into() })
+    })
+    .collect()
+}
+
+/// Sample inventory shared by the browser and native authentication previews.
+pub fn demo_app_versions() -> Vec<InstalledApp> {
+    parse_app_versions(
+        "calendar 0.3.0\nfiles 0.3.0\nkeyboard 0.3.0\npolkit 0.1.0\n\
+         settings 0.3.0\nupdater 0.2.0\nwallpaper 0.2.0\nwisp 0.3.0",
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemProbe {
     pub loaded: bool,
     pub device_name: String,
@@ -241,6 +278,7 @@ pub struct SystemProbe {
     pub current_toplevel: String,
     pub current_generation: Option<u32>,
     pub generations: Vec<GenerationInfo>,
+    pub apps: Vec<InstalledApp>,
     pub is_nixos: bool,
 }
 
@@ -255,6 +293,7 @@ impl Default for SystemProbe {
             current_toplevel: String::new(),
             current_generation: None,
             generations: Vec::new(),
+            apps: Vec::new(),
             is_nixos: false,
         }
     }
@@ -330,6 +369,7 @@ impl UpdatePhase {
 pub enum UpdaterPage {
     #[default]
     Home,
+    Apps,
     Generations,
     Preferences,
 }
@@ -338,6 +378,7 @@ impl UpdaterPage {
     pub fn slug(self) -> &'static str {
         match self {
             Self::Home => "home",
+            Self::Apps => "apps",
             Self::Generations => "generations",
             Self::Preferences => "preferences",
         }

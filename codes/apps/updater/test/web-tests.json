@@ -96,5 +96,26 @@
       { "type": "wait", "ms": 1700 },
       { "type": "assertState", "path": "phase", "expected": "reboot_required" }
     ]
+  },
+  {
+    "id": "updater-apps",
+    "name": "Apps · Versions and update",
+    "app": "updater",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "tapNode", "label": "Apps" },
+      { "type": "wait", "ms": 300 },
+      { "type": "assertState", "path": "page", "expected": "apps" },
+      { "type": "assertState", "path": "appCount", "expected": "8" },
+      { "type": "tapNode", "label": "Check for update" },
+      { "type": "wait", "ms": 500 },
+      { "type": "assertState", "path": "phase", "expected": "update_available" },
+      { "type": "tapNode", "label": "Update system" },
+      { "type": "key", "key": "Escape" },
+      { "type": "wait", "ms": 80 },
+      { "type": "assertState", "path": "page", "expected": "apps" },
+      { "type": "assertState", "path": "phase", "expected": "update_available" }
+    ]
   }
 ]
