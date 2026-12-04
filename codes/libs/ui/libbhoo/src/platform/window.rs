@@ -1,7 +1,11 @@
 //! Native Linux window runner: Wayland only, EGL and OpenGL ES 3.0.
+pub use crate::platform::gles::BackgroundOptions;
 use crate::{
     DrawCommand, Frame, Input, Key as UiKey, KeyInput, MotionPreference, PointerKind, Rect, Ui,
-    platform::gles::Renderer,
+    platform::{
+        gles::{BackgroundMode, Renderer},
+        profile::{EnvOverrides, FrameSample, InputScript, Profiler, ScriptAction},
+    },
 };
 use glutin::{
     config::{Api, ConfigTemplateBuilder},
@@ -47,6 +51,8 @@ pub struct WindowOptions {
     pub capture: Option<PathBuf>,
     pub motion: MotionPreference,
     pub ripple_style: crate::RippleStyle,
+    /// Opt-in scaling and update-interval caching for the background fragment shader.
+    pub background: BackgroundOptions,
 }
 
 impl Default for WindowOptions {
@@ -60,6 +66,7 @@ impl Default for WindowOptions {
             capture: None,
             motion: MotionPreference::Full,
             ripple_style: crate::RippleStyle::default(),
+            background: BackgroundOptions::default(),
         }
     }
 }
@@ -88,19 +95,34 @@ pub fn run(options: WindowOptions, build: impl FnMut(&mut Frame<'_>) -> FrameAct
 /// Runs a native window with an optional GLES 3 fragment shader below the UI.
 /// The shader receives `u_time` (seconds) and `u_res` (physical pixel size).
 pub fn run_with_background(
-    options: WindowOptions,
+    mut options: WindowOptions,
     fragment: Option<&'static str>,
     build: impl FnMut(&mut Frame<'_>) -> FrameAction,
 ) -> Result<()> {
+    let overrides = EnvOverrides::from_env();
+    if let Some(size) = overrides.size {
+        options.size = size;
+    }
+    if let Some(scale) = overrides.bg_scale {
+        options.background.scale = scale;
+    }
+    if let Some(interval) = overrides.bg_interval {
+        options.background.update_interval = interval;
+    }
     if options.size.contains(&0) {
         return Err("Window dimensions must be nonzero".into());
     }
     let event_loop = EventLoop::builder().with_wayland().build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let motion = options.motion;
+    let motion = overrides.apply_motion(options.motion);
     let ripple_style = options.ripple_style;
+    let profiler = Profiler::from_env(&overrides);
+    let script = InputScript::from_env();
     let mut app = App {
         options,
+        overrides,
+        profiler,
+        script,
         fragment,
         build,
         ui: Ui {
@@ -119,8 +141,29 @@ pub fn run_with_background(
         shift: false,
         shortcut_modifier: false,
         occluded: false,
+        pending_resize_ns: None,
+        pending_wake_deadline_ns: None,
+        pending_wake_fired_ns: None,
     };
     event_loop.run_app(&mut app)?;
+    if let Some(profiler) = app.profiler.as_mut() {
+        if let Some(graphics) = app.graphics.as_mut() {
+            let drain_start = Instant::now();
+            loop {
+                let timings = graphics.renderer.drain_gpu_timings();
+                if !timings.is_empty() {
+                    profiler.merge_gpu_timings(&timings);
+                }
+                if !graphics.renderer.has_pending_gpu_timings()
+                    || drain_start.elapsed() >= Duration::from_millis(50)
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        profiler.dump(app.started.elapsed().as_nanos() as u64);
+    }
     // Ensure GL resources are released while their context is still current.
     app.graphics.take();
     match app.error {
@@ -143,6 +186,8 @@ impl Graphics {
         event_loop: &ActiveEventLoop,
         options: &WindowOptions,
         fragment: Option<&str>,
+        bg_mode: BackgroundMode,
+        enable_gpu_timers: bool,
     ) -> Result<Self> {
         let font = resolve_font(options.font.as_ref())?;
         let app_id = options.app_id.as_deref().unwrap_or("org.spectreos.bhoo");
@@ -190,8 +235,12 @@ impl Graphics {
             })
         };
         let mut renderer = Renderer::new(gl, &font)?;
+        renderer.set_background_mode(bg_mode);
+        if enable_gpu_timers {
+            renderer.set_gpu_timers(true);
+        }
         if let Some(fragment) = fragment {
-            renderer.set_background(fragment)?;
+            renderer.set_background(fragment, options.background)?;
         }
         Ok(Self {
             renderer,
@@ -223,10 +272,14 @@ struct PendingInput {
     touch: Option<u64>,
     pointer: Option<[f32; 2]>,
     events: VecDeque<Input>,
+    event_times_ns: VecDeque<Option<u64>>,
 }
 
 impl PendingInput {
     fn push(&mut self, pressed: bool, released: bool, cancelled: bool) {
+        self.push_at(pressed, released, cancelled, None);
+    }
+    fn push_at(&mut self, pressed: bool, released: bool, cancelled: bool, time_ns: Option<u64>) {
         let event = Input {
             pointer: self.pointer,
             pointer_kind: self.kind,
@@ -249,20 +302,37 @@ impl PendingInput {
             })
         {
             *self.events.back_mut().unwrap() = event;
+            if let Some(slot) = self.event_times_ns.back_mut()
+                && slot.is_none()
+            {
+                *slot = time_ns;
+            }
         } else {
             self.events.push_back(event);
+            self.event_times_ns.push_back(time_ns);
         }
     }
-    fn next(&mut self) -> Input {
-        self.events.pop_front().unwrap_or(Input {
+    fn push_event_at(&mut self, event: Input, time_ns: Option<u64>) {
+        self.events.push_back(event);
+        self.event_times_ns.push_back(time_ns);
+    }
+    fn next_with_time(&mut self) -> (Input, Option<u64>) {
+        let ns = self.event_times_ns.pop_front().flatten();
+        let input = self.events.pop_front().unwrap_or(Input {
             pointer: self.pointer,
             pointer_kind: self.kind,
             ..Input::default()
-        })
+        });
+        (input, ns)
+    }
+    #[cfg(test)]
+    fn next(&mut self) -> Input {
+        self.next_with_time().0
     }
     fn cancel(&mut self) {
         self.touch = None;
         self.events.clear();
+        self.event_times_ns.clear();
         self.pointer = None;
         self.push(false, false, true);
     }
@@ -270,6 +340,9 @@ impl PendingInput {
 
 struct App<F> {
     options: WindowOptions,
+    overrides: EnvOverrides,
+    profiler: Option<Profiler>,
+    script: Option<InputScript>,
     fragment: Option<&'static str>,
     build: F,
     ui: Ui,
@@ -284,12 +357,21 @@ struct App<F> {
     shift: bool,
     shortcut_modifier: bool,
     occluded: bool,
+    pending_resize_ns: Option<u64>,
+    pending_wake_deadline_ns: Option<u64>,
+    pending_wake_fired_ns: Option<u64>,
 }
 
 impl<F: FnMut(&mut Frame<'_>) -> FrameAction> App<F> {
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: impl std::fmt::Display) {
         self.error = Some(error.to_string());
         event_loop.exit();
+    }
+
+    fn now_ns(&self) -> Option<u64> {
+        self.profiler
+            .is_some()
+            .then(|| self.started.elapsed().as_nanos() as u64)
     }
 
     fn draw(&mut self) -> Result<()> {
@@ -303,10 +385,19 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> App<F> {
         if size.width == 0 || size.height == 0 {
             return Ok(());
         }
+        let profiling = self.profiler.is_some();
+        let draw_start_ns = if profiling {
+            self.started.elapsed().as_nanos() as u64
+        } else {
+            0
+        };
+        let pending_resize_ns = self.pending_resize_ns.take();
+        let wake_deadline_ns = self.pending_wake_deadline_ns.take();
+        let wake_fired_ns = self.pending_wake_fired_ns.take();
         let scale = graphics.window.scale_factor() as f32;
         let logical = size.to_logical::<f32>(scale as f64);
         let mut action = FrameAction::Wait;
-        let mut input = self.input.next();
+        let (mut input, input_event_ns) = self.input.next_with_time();
         input.time = self.started.elapsed().as_secs_f64();
         self.ui.viewport = Some(Rect {
             x: 0.0,
@@ -326,16 +417,24 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> App<F> {
             &mut self.commands,
             |frame| action = (self.build)(frame),
         );
+        let ui_build_end_ns = if profiling {
+            self.started.elapsed().as_nanos() as u64
+        } else {
+            0
+        };
+        let static_background = self.ui.motion_preference == MotionPreference::Reduced;
         graphics.renderer.render_at(
             &self.commands,
             [size.width, size.height],
             scale,
-            if self.ui.motion_preference == MotionPreference::Reduced {
-                0.0
-            } else {
-                input.time
-            },
+            if static_background { 0.0 } else { input.time },
+            static_background,
         )?;
+        let render_end_ns = if profiling {
+            self.started.elapsed().as_nanos() as u64
+        } else {
+            0
+        };
         self.block_close = action == FrameAction::BlockClose;
         if action == FrameAction::Exit
             && let Some(path) = self.options.capture.take()
@@ -346,6 +445,54 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> App<F> {
         }
         graphics.window.pre_present_notify();
         graphics.surface.swap_buffers(&graphics.context)?;
+        if let Some(profiler) = self.profiler.as_mut() {
+            let swap_end_ns = self.started.elapsed().as_nanos() as u64;
+            let gpu_timings = graphics.renderer.drain_gpu_timings();
+            if !gpu_timings.is_empty() {
+                profiler.merge_gpu_timings(&gpu_timings);
+            }
+            let input_enqueued_ns = match (input_event_ns, pending_resize_ns) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let action_code = match action {
+                FrameAction::Wait => 0,
+                FrameAction::Redraw => 1,
+                FrameAction::BlockClose => 2,
+                FrameAction::Exit => 3,
+            };
+            let tag = self
+                .script
+                .as_ref()
+                .map_or_else(|| "run".to_string(), |s| s.tag().to_string());
+            profiler.record_frame(FrameSample {
+                frame: graphics.renderer.frame_counter(),
+                tag,
+                logical_w: logical.width,
+                logical_h: logical.height,
+                phys_w: size.width,
+                phys_h: size.height,
+                scale,
+                input_enqueued_ns,
+                wake_deadline_ns,
+                wake_fired_ns,
+                draw_start_ns,
+                ui_build_end_ns,
+                render_end_ns,
+                swap_end_ns,
+                cmd_count: self.commands.len() as u32,
+                stats: graphics.renderer.last_stats(),
+                action: action_code,
+                needs_redraw: self.ui.needs_redraw(),
+                font_check_us: None,
+                gpu_bg_ns: None,
+                gpu_fg_ns: None,
+                gpu_disjoint: false,
+            });
+            if profiler.should_exit(swap_end_ns) {
+                self.exit_requested = true;
+            }
+        }
         if action == FrameAction::Exit {
             self.exit_requested = true;
         }
@@ -362,8 +509,22 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
         if self.graphics.is_some() {
             return;
         }
-        match Graphics::new(event_loop, &self.options, self.fragment) {
+        match Graphics::new(
+            event_loop,
+            &self.options,
+            self.fragment,
+            self.overrides.bg_mode,
+            self.profiler.is_some(),
+        ) {
             Ok(graphics) => {
+                if let Some(profiler) = self.profiler.as_mut() {
+                    profiler.set_gl_info(
+                        graphics.renderer.gl_version().to_string(),
+                        graphics.renderer.gl_renderer().to_string(),
+                        graphics.renderer.supports_gpu_timers(),
+                        self.started.elapsed().as_nanos() as u64,
+                    );
+                }
                 self.ui.text_metrics = graphics.renderer.text_metrics();
                 graphics.window.request_redraw();
                 self.graphics = Some(graphics);
@@ -379,13 +540,101 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        let now_ns = now.saturating_duration_since(self.started).as_nanos() as u64;
+        if self
+            .profiler
+            .as_ref()
+            .is_some_and(|p| p.should_exit(now_ns))
+        {
+            event_loop.exit();
+            return;
+        }
+        if let Some(script) = self.script.as_mut() {
+            let mut needs_script_redraw = false;
+            let time_ns = self.profiler.is_some().then_some(now_ns);
+            while let Some(action) = script.pop_due(now_ns) {
+                match action {
+                    ScriptAction::Tag(_) => {}
+                    ScriptAction::Resize(w, h) => {
+                        if let Some(graphics) = &self.graphics {
+                            if let Some(ns) = time_ns {
+                                self.pending_resize_ns.get_or_insert(ns);
+                            }
+                            let _ = graphics.window.request_inner_size(LogicalSize::new(w, h));
+                            needs_script_redraw = true;
+                        }
+                    }
+                    ScriptAction::Move(x, y) => {
+                        self.input.kind = PointerKind::Mouse;
+                        self.input.pointer = Some([x, y]);
+                        self.input.push_at(false, false, false, time_ns);
+                        needs_script_redraw = true;
+                    }
+                    ScriptAction::Press(x, y) => {
+                        self.input.kind = PointerKind::Mouse;
+                        self.input.pointer = Some([x, y]);
+                        self.input.push_at(true, false, false, time_ns);
+                        needs_script_redraw = true;
+                    }
+                    ScriptAction::Release(x, y) => {
+                        self.input.kind = PointerKind::Mouse;
+                        self.input.pointer = Some([x, y]);
+                        self.input.push_at(false, true, false, time_ns);
+                        needs_script_redraw = true;
+                    }
+                    ScriptAction::Scroll(dx, dy) => {
+                        self.input.push_event_at(
+                            Input {
+                                pointer: self.input.pointer,
+                                scroll: [dx, dy],
+                                ..Input::default()
+                            },
+                            time_ns,
+                        );
+                        needs_script_redraw = true;
+                    }
+                    ScriptAction::Key(key, pressed) => {
+                        self.input.push_event_at(
+                            Input {
+                                pointer: self.input.pointer,
+                                key: Some(KeyInput {
+                                    key,
+                                    pressed,
+                                    repeat: false,
+                                    shift: false,
+                                }),
+                                ..Input::default()
+                            },
+                            time_ns,
+                        );
+                        needs_script_redraw = true;
+                    }
+                    ScriptAction::Exit => {
+                        event_loop.exit();
+                        return;
+                    }
+                }
+            }
+            if needs_script_redraw
+                && let Some(graphics) = &self.graphics
+            {
+                graphics.window.request_redraw();
+            }
+        }
         if now >= self.next_font_check {
             self.next_font_check = now + Duration::from_secs(60);
         }
         let mut next = self.next_font_check;
         if let Some(deadline) = self.ui.next_wakeup() {
-            let when = self.started + Duration::from_secs_f64(deadline.max(0.0));
+            let dur = Duration::from_secs_f64(deadline.max(0.0));
+            let when = self.started + dur;
+            if self.profiler.is_some() {
+                self.pending_wake_deadline_ns = Some(dur.as_nanos() as u64);
+            }
             if now >= when {
+                if self.profiler.is_some() && self.pending_wake_fired_ns.is_none() {
+                    self.pending_wake_fired_ns = Some(now_ns);
+                }
                 if let Some(graphics) = &self.graphics {
                     graphics.window.request_redraw();
                 }
@@ -393,10 +642,17 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                 next = next.min(when);
             }
         }
+        if let Some(script_ns) = self.script.as_ref().and_then(InputScript::next_deadline_ns) {
+            next = next.min(self.started + Duration::from_nanos(script_ns));
+        }
+        if let Some(dur) = self.profiler.as_ref().and_then(Profiler::duration_deadline) {
+            next = next.min(self.started + dur);
+        }
         event_loop.set_control_flow(ControlFlow::WaitUntil(next));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let event_now_ns = self.now_ns();
         let Some(graphics) = self.graphics.as_ref() else {
             return;
         };
@@ -440,16 +696,19 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                     {
                         event_loop.exit();
                     } else {
-                        self.input.events.push_back(Input {
-                            pointer: self.input.pointer,
-                            key: Some(KeyInput {
-                                key,
-                                pressed: event.state == ElementState::Pressed,
-                                repeat: event.repeat,
-                                shift: self.shift,
-                            }),
-                            ..Input::default()
-                        });
+                        self.input.push_event_at(
+                            Input {
+                                pointer: self.input.pointer,
+                                key: Some(KeyInput {
+                                    key,
+                                    pressed: event.state == ElementState::Pressed,
+                                    repeat: event.repeat,
+                                    shift: self.shift,
+                                }),
+                                ..Input::default()
+                            },
+                            event_now_ns,
+                        );
                         graphics.window.request_redraw();
                     }
                 }
@@ -468,15 +727,21 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                         [-p.x, -p.y]
                     }
                 };
-                self.input.events.push_back(Input {
-                    pointer: self.input.pointer,
-                    scroll,
-                    ..Input::default()
-                });
+                self.input.push_event_at(
+                    Input {
+                        pointer: self.input.pointer,
+                        scroll,
+                        ..Input::default()
+                    },
+                    event_now_ns,
+                );
                 graphics.window.request_redraw();
             }
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
+                    if let Some(ns) = event_now_ns {
+                        self.pending_resize_ns.get_or_insert(ns);
+                    }
                     graphics.surface.resize(
                         &graphics.context,
                         nonzero(size.width),
@@ -486,6 +751,9 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                 }
             }
             WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(ns) = event_now_ns {
+                    self.pending_resize_ns.get_or_insert(ns);
+                }
                 self.input.cancel();
                 graphics.window.request_redraw();
             }
@@ -511,10 +779,10 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                     self.input.pointer = Some([p.x, p.y]);
                     self.input.kind = PointerKind::Touch;
                     match touch.phase {
-                        TouchPhase::Started => self.input.push(true, false, false),
-                        TouchPhase::Moved => self.input.push(false, false, false),
+                        TouchPhase::Started => self.input.push_at(true, false, false, event_now_ns),
+                        TouchPhase::Moved => self.input.push_at(false, false, false, event_now_ns),
                         TouchPhase::Ended => {
-                            self.input.push(false, true, false);
+                            self.input.push_at(false, true, false, event_now_ns);
                             self.input.touch = None;
                             self.input.pointer = None;
                         }
@@ -530,7 +798,7 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                 self.input.kind = PointerKind::Mouse;
                 let p = position.to_logical::<f32>(graphics.window.scale_factor());
                 self.input.pointer = Some([p.x, p.y]);
-                self.input.push(false, false, false);
+                self.input.push_at(false, false, false, event_now_ns);
                 graphics.window.request_redraw();
             }
             WindowEvent::Focused(false) => {
@@ -550,16 +818,19 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                 button: MouseButton::Right,
                 ..
             } if self.input.touch.is_none() => {
-                self.input.events.push_back(Input {
-                    pointer: self.input.pointer,
-                    key: Some(KeyInput {
-                        key: UiKey::Menu,
-                        pressed: true,
-                        repeat: false,
-                        shift: self.shift,
-                    }),
-                    ..Input::default()
-                });
+                self.input.push_event_at(
+                    Input {
+                        pointer: self.input.pointer,
+                        key: Some(KeyInput {
+                            key: UiKey::Menu,
+                            pressed: true,
+                            repeat: false,
+                            shift: self.shift,
+                        }),
+                        ..Input::default()
+                    },
+                    event_now_ns,
+                );
                 graphics.window.request_redraw();
             }
             WindowEvent::MouseInput {
@@ -568,10 +839,11 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                 ..
             } if self.input.touch.is_none() => {
                 self.input.kind = PointerKind::Mouse;
-                self.input.push(
+                self.input.push_at(
                     state == ElementState::Pressed,
                     state == ElementState::Released,
                     false,
+                    event_now_ns,
                 );
                 graphics.window.request_redraw();
             }

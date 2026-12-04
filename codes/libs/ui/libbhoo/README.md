@@ -16,6 +16,17 @@ make webxdc-gallery
 
 The example opens a window with a working click counter and a close button. Escape also closes it. Run it inside an active Wayland desktop session. This backend requires Linux, a Wayland compositor, EGL with OpenGL ES 3.0 or newer, libxkbcommon, and a TTF/OTF font. It does not fall back to X11 or desktop OpenGL.
 
+Native apps can pass a GLSL ES 3.00 fragment shader to
+`window::run_with_background`. It draws before the UI into the same GLES
+surface. The optional uniforms `u_time` and `u_res` receive elapsed seconds and
+the background render target size in pixels. Apps can opt into
+`WindowOptions::background` (`BackgroundOptions { scale, update_interval }`) to
+render the background into an aspect-preserving scaled offscreen texture,
+bilinearly composite it under the full-resolution UI, reuse it between
+background updates, and cache the static reduced-motion frame until physical
+resize or scale changes. Set `BHOO_PROFILE=/path/to/trace.json` to record
+buffered per-frame CPU/GPU timings once on exit.
+
 If a default font cannot be found, supply one explicitly (useful on NixOS):
 
 ```sh

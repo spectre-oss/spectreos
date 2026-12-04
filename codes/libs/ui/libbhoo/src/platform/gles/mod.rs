@@ -4,6 +4,37 @@ mod commands;
 pub(crate) mod fonts;
 mod geometry;
 mod shaders;
+mod timers;
+
+pub use timers::GpuFrameTiming;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BackgroundMode {
+    #[default]
+    Normal,
+    Bypass,
+    Frozen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundOptions {
+    /// Physical resolution scale for rendering the background shader (`0.1..=1.0`).
+    /// Values below `1.0` render into an aspect-preserving offscreen texture and upscale
+    /// with bilinear filtering before drawing the full-resolution UI.
+    pub scale: f32,
+    /// Minimum interval in seconds between animated background shader updates (`0.0` = every frame).
+    /// Between updates (and across all redraws in reduced motion), the cached texture is reused.
+    pub update_interval: f64,
+}
+
+impl Default for BackgroundOptions {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            update_interval: 0.0,
+        }
+    }
+}
 
 use crate::{Color, DrawCommand, Rect};
 use atlas::{Glyph, GlyphKey, ShapeKey};
@@ -46,54 +77,119 @@ struct ActiveLayer {
     passthrough: bool,
 }
 
+struct BackgroundTarget {
+    fbo: glow::Framebuffer,
+    texture: glow::Texture,
+    width: u32,
+    height: u32,
+    last_time: Option<f64>,
+    valid: bool,
+}
+
 struct Background {
     program: glow::Program,
     time: Option<glow::UniformLocation>,
     resolution: Option<glow::UniformLocation>,
+    composite_program: glow::Program,
+    options: BackgroundOptions,
+    target: Option<BackgroundTarget>,
 }
 
 impl Background {
-    fn new(gl: &glow::Context, fragment: &str) -> Result<Self> {
+    fn new(gl: &glow::Context, fragment: &str, options: BackgroundOptions) -> Result<Self> {
         const VERTEX: &str = "#version 300 es\nvoid main() {
             vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
             gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
         }";
+        const COMPOSITE_VERTEX: &str = "#version 300 es\nout vec2 v_uv;
+        void main() {
+            vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+            v_uv = p;
+            gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+        }";
+        const COMPOSITE_FRAGMENT: &str = "#version 300 es\nprecision highp float;
+        uniform sampler2D bg_tex;
+        in vec2 v_uv;
+        out vec4 fragment_color;
+        void main() {
+            fragment_color = texture(bg_tex, v_uv);
+        }";
         // SAFETY: The caller holds the current GLES context.
         unsafe {
-            let program = gl.create_program()?;
-            let linked = (|| -> Result<()> {
-                for (kind, source) in [
-                    (glow::VERTEX_SHADER, VERTEX),
-                    (glow::FRAGMENT_SHADER, fragment),
-                ] {
-                    let shader = gl.create_shader(kind)?;
-                    gl.shader_source(shader, source);
-                    gl.compile_shader(shader);
-                    if !gl.get_shader_compile_status(shader) {
-                        let log = gl.get_shader_info_log(shader);
+            let link = |vert: &str, frag: &str, label: &str| -> Result<glow::Program> {
+                let program = gl.create_program()?;
+                let linked = (|| -> Result<()> {
+                    for (kind, source) in [
+                        (glow::VERTEX_SHADER, vert),
+                        (glow::FRAGMENT_SHADER, frag),
+                    ] {
+                        let shader = gl.create_shader(kind)?;
+                        gl.shader_source(shader, source);
+                        gl.compile_shader(shader);
+                        if !gl.get_shader_compile_status(shader) {
+                            let log = gl.get_shader_info_log(shader);
+                            gl.delete_shader(shader);
+                            return Err(format!("{label}: {log}").into());
+                        }
+                        gl.attach_shader(program, shader);
                         gl.delete_shader(shader);
-                        return Err(format!("Background shader: {log}").into());
                     }
-                    gl.attach_shader(program, shader);
-                    gl.delete_shader(shader);
+                    gl.link_program(program);
+                    if !gl.get_program_link_status(program) {
+                        return Err(
+                            format!("{label}: {}", gl.get_program_info_log(program)).into()
+                        );
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = linked {
+                    gl.delete_program(program);
+                    return Err(error);
                 }
-                gl.link_program(program);
-                if !gl.get_program_link_status(program) {
-                    return Err(
-                        format!("Background shader: {}", gl.get_program_info_log(program)).into(),
-                    );
-                }
-                Ok(())
-            })();
-            if let Err(error) = linked {
-                gl.delete_program(program);
-                return Err(error);
-            }
+                Ok(program)
+            };
+            let program = link(VERTEX, fragment, "Background shader")?;
+            let composite_program =
+                match link(COMPOSITE_VERTEX, COMPOSITE_FRAGMENT, "Background composite") {
+                    Ok(p) => p,
+                    Err(err) => {
+                        gl.delete_program(program);
+                        return Err(err);
+                    }
+                };
+            gl.use_program(Some(composite_program));
+            gl.uniform_1_i32(gl.get_uniform_location(composite_program, "bg_tex").as_ref(), 0);
+            gl.use_program(None);
             Ok(Self {
                 program,
                 time: gl.get_uniform_location(program, "u_time"),
                 resolution: gl.get_uniform_location(program, "u_res"),
+                composite_program,
+                options: BackgroundOptions {
+                    scale: if options.scale.is_finite() {
+                        options.scale.clamp(0.1, 1.0)
+                    } else {
+                        1.0
+                    },
+                    update_interval: if options.update_interval.is_finite() {
+                        options.update_interval.max(0.0)
+                    } else {
+                        0.0
+                    },
+                },
+                target: None,
             })
+        }
+    }
+
+    unsafe fn destroy(&mut self, gl: &glow::Context) {
+        unsafe {
+            if let Some(target) = self.target.take() {
+                gl.delete_framebuffer(target.fbo);
+                gl.delete_texture(target.texture);
+            }
+            gl.delete_program(self.composite_program);
+            gl.delete_program(self.program);
         }
     }
 }
@@ -102,6 +198,11 @@ pub struct Renderer {
     gl: glow::Context,
     program: glow::Program,
     background: Option<Background>,
+    background_mode: BackgroundMode,
+    gpu_timers: timers::GpuTimers,
+    gl_version: String,
+    gl_renderer: String,
+    frame_counter: u64,
     vao: glow::VertexArray,
     vbo: glow::Buffer,
     ebo: glow::Buffer,
@@ -286,15 +387,19 @@ impl Renderer {
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
             gl.use_program(None);
-            eprintln!(
-                "Bhoo: Wayland / {} / {}",
-                gl.get_parameter_string(glow::VERSION),
-                gl.get_parameter_string(glow::RENDERER)
-            );
+            let gl_version = gl.get_parameter_string(glow::VERSION);
+            let gl_renderer = gl.get_parameter_string(glow::RENDERER);
+            let gpu_timers = timers::GpuTimers::new(&gl);
+            eprintln!("Bhoo: Wayland / {gl_version} / {gl_renderer}");
             Ok(Self {
                 gl,
                 program,
                 background: None,
+                background_mode: BackgroundMode::Normal,
+                gpu_timers,
+                gl_version,
+                gl_renderer,
+                frame_counter: 0,
                 vao,
                 vbo,
                 ebo,
@@ -620,19 +725,156 @@ impl Renderer {
         Ok(())
     }
 
-    pub(super) fn set_background(&mut self, fragment: &str) -> Result<()> {
-        let background = Background::new(&self.gl, fragment)?;
-        if let Some(old) = self.background.replace(background) {
+    pub fn frame_counter(&self) -> u64 {
+        self.frame_counter
+    }
+
+    pub fn gl_version(&self) -> &str {
+        &self.gl_version
+    }
+
+    pub fn gl_renderer(&self) -> &str {
+        &self.gl_renderer
+    }
+
+    pub fn supports_gpu_timers(&self) -> bool {
+        self.gpu_timers.supported()
+    }
+
+    pub fn set_gpu_timers(&mut self, enabled: bool) {
+        self.gpu_timers.set_enabled(&self.gl, enabled);
+    }
+
+    pub fn drain_gpu_timings(&mut self) -> Vec<GpuFrameTiming> {
+        self.gpu_timers.drain(&self.gl)
+    }
+
+    pub fn has_pending_gpu_timings(&self) -> bool {
+        self.gpu_timers.has_pending()
+    }
+
+    pub(crate) fn set_background_mode(&mut self, mode: BackgroundMode) {
+        self.background_mode = mode;
+    }
+
+    pub(super) fn set_background(
+        &mut self,
+        fragment: &str,
+        options: BackgroundOptions,
+    ) -> Result<()> {
+        let background = Background::new(&self.gl, fragment, options)?;
+        if let Some(mut old) = self.background.replace(background) {
             // SAFETY: The renderer's context is current.
             unsafe {
-                self.gl.delete_program(old.program);
+                old.destroy(&self.gl);
             }
         }
         Ok(())
     }
 
+    fn ensure_background_target(
+        gl: &glow::Context,
+        restore_tex0: glow::Texture,
+        restore_fbo: Option<glow::Framebuffer>,
+        slot: &mut Option<BackgroundTarget>,
+        dims: [u32; 2],
+    ) -> Result<()> {
+        let [width, height] = dims;
+        if let Some(target) = slot.as_mut() {
+            if target.width == width && target.height == height {
+                return Ok(());
+            }
+            // SAFETY: caller holds current GLES context.
+            unsafe {
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(target.texture));
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    width as i32,
+                    height as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                gl.bind_texture(glow::TEXTURE_2D, Some(restore_tex0));
+            }
+            target.width = width;
+            target.height = height;
+            target.valid = false;
+            target.last_time = None;
+            return Ok(());
+        }
+        // SAFETY: caller holds current GLES context.
+        unsafe {
+            let texture = gl.create_texture()?;
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::LINEAR as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::LINEAR as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_S,
+                glow::CLAMP_TO_EDGE as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_T,
+                glow::CLAMP_TO_EDGE as i32,
+            );
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 0);
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                width as i32,
+                height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            let fbo = gl.create_framebuffer()?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(texture),
+                0,
+            );
+            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, restore_fbo);
+            gl.bind_texture(glow::TEXTURE_2D, Some(restore_tex0));
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                gl.delete_framebuffer(fbo);
+                gl.delete_texture(texture);
+                return Err(format!("Bhoo background FBO incomplete: {status:#x}").into());
+            }
+            *slot = Some(BackgroundTarget {
+                fbo,
+                texture,
+                width,
+                height,
+                last_time: None,
+                valid: false,
+            });
+        }
+        Ok(())
+    }
+
     pub fn render(&mut self, commands: &[DrawCommand], size: [u32; 2], scale: f32) -> Result<()> {
-        self.render_at(commands, size, scale, 0.0)
+        self.render_at(commands, size, scale, 0.0, false)
     }
 
     pub(super) fn render_at(
@@ -641,7 +883,9 @@ impl Renderer {
         size: [u32; 2],
         scale: f32,
         time: f64,
+        static_background: bool,
     ) -> Result<()> {
+        self.frame_counter = self.frame_counter.wrapping_add(1);
         let image_dirty = self.prepare_images(commands)?;
         let glyph_dirty = self.prepare_glyphs(commands, scale)?;
         let logical_w = size[0] as f32 / scale;
@@ -681,6 +925,7 @@ impl Renderer {
             std::num::NonZeroU32::new(id as u32).map(glow::NativeFramebuffer)
         };
         self.target_fbo = target_fbo;
+        self.gpu_timers.begin_frame(self.frame_counter);
         unsafe {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, target_fbo);
             self.gl.disable(glow::SCISSOR_TEST);
@@ -696,17 +941,78 @@ impl Renderer {
                 );
                 self.gl.clear(glow::COLOR_BUFFER_BIT);
             }
-            if let Some(background) = &self.background {
-                self.gl.use_program(Some(background.program));
-                self.gl.uniform_1_f32(background.time.as_ref(), time as f32);
-                self.gl.uniform_2_f32(
-                    background.resolution.as_ref(),
-                    size[0] as f32,
-                    size[1] as f32,
-                );
-                self.gl.bind_vertex_array(Some(self.vao));
-                self.gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            let bg_mode = self.background_mode;
+            if bg_mode != BackgroundMode::Bypass
+                && let Some(bg) = self.background.as_mut()
+            {
+                let bg_time = if bg_mode == BackgroundMode::Frozen || static_background {
+                    0.0
+                } else {
+                    time as f32
+                };
+                let use_offscreen = bg.options.scale < 0.999
+                    || bg.options.update_interval > 0.0
+                    || static_background;
+                if use_offscreen {
+                    let (tex_w, tex_h) = background_target_size(size, bg.options.scale);
+                    Self::ensure_background_target(
+                        &self.gl,
+                        self.texture,
+                        target_fbo,
+                        &mut bg.target,
+                        [tex_w, tex_h],
+                    )?;
+                    let target = bg.target.as_mut().unwrap();
+                    let should_render = !target.valid
+                        || bg_mode == BackgroundMode::Frozen
+                        || (!static_background
+                            && (bg.options.update_interval <= 0.0
+                                || target.last_time.is_none_or(|lt| {
+                                    (time - lt).abs() >= bg.options.update_interval * 0.85
+                                })));
+                    self.gpu_timers.begin_bg(&self.gl);
+                    self.gl.disable(glow::BLEND);
+                    self.gl.bind_vertex_array(Some(self.vao));
+                    if should_render {
+                        self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.fbo));
+                        self.gl
+                            .viewport(0, 0, target.width as i32, target.height as i32);
+                        self.gl.use_program(Some(bg.program));
+                        self.gl.uniform_1_f32(bg.time.as_ref(), bg_time);
+                        self.gl.uniform_2_f32(
+                            bg.resolution.as_ref(),
+                            target.width as f32,
+                            target.height as f32,
+                        );
+                        self.gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                        target.last_time = Some(time);
+                        target.valid = true;
+                        self.gl.bind_framebuffer(glow::FRAMEBUFFER, target_fbo);
+                        self.gl.viewport(0, 0, size[0] as i32, size[1] as i32);
+                    }
+                    self.gl.active_texture(glow::TEXTURE0);
+                    self.gl.bind_texture(glow::TEXTURE_2D, Some(target.texture));
+                    self.gl.use_program(Some(bg.composite_program));
+                    self.gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                    self.gl.enable(glow::BLEND);
+                    self.gpu_timers.end_bg(&self.gl);
+                } else {
+                    self.gpu_timers.begin_bg(&self.gl);
+                    self.gl.disable(glow::BLEND);
+                    self.gl.use_program(Some(bg.program));
+                    self.gl.uniform_1_f32(bg.time.as_ref(), bg_time);
+                    self.gl.uniform_2_f32(
+                        bg.resolution.as_ref(),
+                        size[0] as f32,
+                        size[1] as f32,
+                    );
+                    self.gl.bind_vertex_array(Some(self.vao));
+                    self.gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                    self.gl.enable(glow::BLEND);
+                    self.gpu_timers.end_bg(&self.gl);
+                }
             }
+            self.gpu_timers.begin_fg(&self.gl);
             self.gl.use_program(Some(self.program));
             self.sync_viewport(logical_w, logical_h);
             self.gl.active_texture(glow::TEXTURE0);
@@ -767,6 +1073,8 @@ impl Renderer {
                 .bind_texture(glow::TEXTURE_2D, Some(self.image_texture));
             self.gl.active_texture(glow::TEXTURE0);
         }
+        self.gpu_timers.end_fg(&self.gl);
+        self.gpu_timers.finish_frame();
 
         result?;
 
@@ -812,6 +1120,7 @@ impl Drop for Renderer {
     fn drop(&mut self) {
         // SAFETY: the runner drops the renderer before releasing its current EGL context.
         unsafe {
+            self.gpu_timers.destroy(&self.gl);
             for target in &self.layer_pool {
                 self.gl.delete_framebuffer(target.fbo);
                 self.gl.delete_texture(target.texture);
@@ -821,12 +1130,24 @@ impl Drop for Renderer {
             self.gl.delete_buffer(self.vbo);
             self.gl.delete_buffer(self.ebo);
             self.gl.delete_vertex_array(self.vao);
-            if let Some(background) = &self.background {
-                self.gl.delete_program(background.program);
+            if let Some(mut background) = self.background.take() {
+                background.destroy(&self.gl);
             }
             self.gl.delete_program(self.program);
         }
     }
+}
+
+fn background_target_size(size: [u32; 2], scale: f32) -> (u32, u32) {
+    let s = if scale.is_finite() {
+        scale.clamp(0.1, 1.0)
+    } else {
+        1.0
+    };
+    (
+        ((size[0] as f32 * s).round() as u32).clamp(1, size[0].max(1)),
+        ((size[1] as f32 * s).round() as u32).clamp(1, size[1].max(1)),
+    )
 }
 
 #[cfg(test)]
@@ -946,5 +1267,15 @@ mod tests {
             1.0,
         );
         assert_eq!(clamped_lo, 8);
+    }
+
+    #[test]
+    fn background_target_size_preserves_aspect_and_clamps() {
+        assert_eq!(background_target_size([1120, 690], 0.5), (560, 345));
+        assert_eq!(background_target_size([2240, 1380], 0.5), (1120, 690));
+        assert_eq!(background_target_size([2240, 1380], 0.7), (1568, 966));
+        assert_eq!(background_target_size([1120, 690], 1.0), (1120, 690));
+        assert_eq!(background_target_size([1120, 690], f32::NAN), (1120, 690));
+        assert_eq!(background_target_size([4, 4], 0.1), (1, 1));
     }
 }

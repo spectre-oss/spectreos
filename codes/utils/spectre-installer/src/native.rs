@@ -1,8 +1,10 @@
 use crate::{Detection, Installer, Page};
-use bhoo::window::{self, FrameAction, WindowOptions};
+use bhoo::window::{self, BackgroundOptions, FrameAction, WindowOptions};
 use bhoo::{Color, FontFamily, Frame, Image, ImageFit, Key, Rect, Role, TextStyle};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+const AURORA_INTERVAL: f64 = 1.0 / 30.0;
 
 pub fn run(
     smoke: bool,
@@ -59,6 +61,7 @@ pub fn run(
     let mut generation = 0;
     let mut pending = false;
     let mut next_check = Instant::now();
+    let mut next_aurora = 0.0_f64;
     window::run_with_background(
         WindowOptions {
             title: "SpectreOS Installer".into(),
@@ -66,6 +69,10 @@ pub fn run(
             size: [1120, 690],
             font: Some(font),
             capture: std::env::var_os("BHOO_CAPTURE").map(Into::into),
+            background: BackgroundOptions {
+                scale: 0.5,
+                update_interval: AURORA_INTERVAL,
+            },
             ..WindowOptions::default()
         },
         Some(include_str!("aurora.frag")),
@@ -128,14 +135,37 @@ pub fn run(
             if installer.pending_page.is_some() && view.exit_at.is_none() {
                 view.exit_at = Some(frame.time() + if frame.reduced_motion() { 0.0 } else { 0.16 });
             }
-            if view.exit_at.is_some() {
+            let entering = !frame.reduced_motion()
+                && (frame.time() - view.entered)
+                    < if installer.page == Page::Intro {
+                        1.0
+                    } else {
+                        0.3
+                    };
+            let animating_transition = view.exit_at.is_some() || entering;
+            if animating_transition {
                 frame.wake_at(frame.time() + 0.001);
             }
             if installer.page == Page::Install && installer.progress < 100 {
                 frame.wake_at(frame.time() + 0.125);
             }
+            if installer.page == Page::Fastboot
+                && preview
+                && installer.detection != Detection::DemoReady
+            {
+                frame.wake_at((view.entered + 2.62).max(frame.time() + 0.05));
+            }
+            if !preview && production.has_active_job() {
+                frame.wake_at(frame.time() + 0.125);
+            }
             if !frame.reduced_motion() {
-                frame.wake_at(frame.time() + 1.0 / 30.0);
+                let now = frame.time();
+                if next_aurora <= 0.0 || now >= next_aurora + AURORA_INTERVAL {
+                    next_aurora = now + AURORA_INTERVAL;
+                } else if now + 0.002 >= next_aurora {
+                    next_aurora = (next_aurora + AURORA_INTERVAL).max(now + 0.001);
+                }
+                frame.wake_at(next_aurora);
             }
             if smoke && frame.time() >= 1.45 {
                 return FrameAction::Exit;
@@ -143,12 +173,10 @@ pub fn run(
             if production.flash.is_some() {
                 frame.wake_at(frame.time() + 0.125);
                 FrameAction::BlockClose
-            } else if view.exit_at.is_some() {
-                FrameAction::Redraw
-            } else if smoke {
+            } else if animating_transition || smoke {
                 FrameAction::Redraw
             } else {
-                if installer.page == Page::Fastboot {
+                if installer.page == Page::Fastboot && !preview {
                     let wait = if pending {
                         0.1
                     } else {
@@ -983,6 +1011,13 @@ struct Production {
 }
 
 impl Production {
+    fn has_active_job(&self) -> bool {
+        self.lookup.is_some()
+            || self.download.is_some()
+            || self.archive_picker.is_some()
+            || self.flash.is_some()
+    }
+
     fn lookup(&mut self) {
         if !self.looked_up {
             self.looked_up = true;

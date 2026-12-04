@@ -49,6 +49,11 @@ float fbm(vec2 p, float t, int octaves) {
 
 // ── Aurora ribbon function ──
 float auroraRibbon(vec2 uv, float t, float ribbonX, float ribbonWidth, float waveFreq, float waveAmp, float phase) {
+  // Vertical fade: aurora fills the upper half of the sky
+  // Strong presence from y=0.0 up to y=0.7, gentle fade at edges
+  float verticalFade = smoothstep(-0.35, -0.05, uv.y) * smoothstep(0.75, 0.35, uv.y);
+  if (verticalFade <= 0.0) return 0.0;
+
   // Horizontal position of the ribbon center, slowly drifting
   float centerX = ribbonX + sin(t * 0.15 + phase) * 0.25;
 
@@ -63,7 +68,9 @@ float auroraRibbon(vec2 uv, float t, float ribbonX, float ribbonWidth, float wav
   float dx = uv.x - (centerX + waveOffset);
 
   // Ribbon profile — wide gaussian falloff
-  float ribbon = exp(-dx * dx / (ribbonWidth * ribbonWidth));
+  float gaussArg = dx * dx / (ribbonWidth * ribbonWidth);
+  if (gaussArg > 12.0) return 0.0;
+  float ribbon = exp(-gaussArg);
 
   // Brightness varies along the ribbon vertically — shimmer and pulse
   float brightBand = 0.5 + 0.5 * sin(uv.y * 2.5 + t * 0.7 + phase * 2.0);
@@ -72,10 +79,6 @@ float auroraRibbon(vec2 uv, float t, float ribbonX, float ribbonWidth, float wav
   // Pulsing shimmer effect
   float shimmer = 0.7 + 0.3 * sin(t * 2.5 + phase * 3.0 + uv.y * 8.0);
   shimmer *= 0.8 + 0.2 * sin(t * 1.7 + phase * 1.1 + uv.x * 6.0);
-
-  // Vertical fade: aurora fills the upper half of the sky
-  // Strong presence from y=0.0 up to y=0.7, gentle fade at edges
-  float verticalFade = smoothstep(-0.35, -0.05, uv.y) * smoothstep(0.75, 0.35, uv.y);
 
   // Add fine detail using noise
   float detail = noise(vec2(uv.x * 6.0, uv.y * 10.0 + t * 0.5 + phase));
@@ -86,6 +89,7 @@ float auroraRibbon(vec2 uv, float t, float ribbonX, float ribbonWidth, float wav
 
 // ── Background stars ──
 float bgStars(vec2 uv, float t) {
+  if (uv.y < -0.32) return 0.0;
   float stars = 0.0;
   for (int i = 0; i < NUM_BG_STARS; i++) {
     float fi = float(i);
@@ -93,7 +97,10 @@ float bgStars(vec2 uv, float t) {
       hash1(fi * 17.31 + 100.0) * 2.8 - 1.4,
       hash1(fi * 11.97 + 200.0) * 1.4 - 0.3
     );
-    float d = length(uv - pos);
+    vec2 delta = uv - pos;
+    float d2 = dot(delta, delta);
+    if (d2 > 0.000196) continue;
+    float d = sqrt(d2);
     // Twinkling with varied speeds
     float twinkleSpeed = 0.5 + hash1(fi * 3.3 + 300.0) * 2.0;
     float twinkle = 0.3 + 0.7 * sin(t * twinkleSpeed + fi * 2.7);
