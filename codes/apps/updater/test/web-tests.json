@@ -1,0 +1,42 @@
+[
+  {
+    "id": "updater-check-for-update",
+    "name": "Check for Update",
+    "app": "updater",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "tapNode", "label": "Check for update" },
+      { "type": "wait", "ms": 480 },
+      { "type": "assertState", "path": "phase", "expected": "update_available" }
+    ]
+  },
+  {
+    "id": "updater-open-generations",
+    "name": "System Generations",
+    "app": "updater",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "tapNode", "label": "System generations" },
+      { "type": "wait", "ms": 80 },
+      { "type": "assertState", "path": "page", "expected": "generations" },
+      { "type": "assertState", "path": "generationCount", "expected": ">=3" }
+    ]
+  },
+  {
+    "id": "updater-switch-channel",
+    "name": "Switch Channel to F1",
+    "app": "updater",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "tapNode", "label": "Update preferences" },
+      { "type": "wait", "ms": 80 },
+      { "type": "assertState", "path": "page", "expected": "preferences" },
+      { "type": "tapNode", "label": "Poco F1 · Stable" },
+      { "type": "wait", "ms": 60 },
+      { "type": "assertState", "path": "channel", "expected": "f1-stable" }
+    ]
+  }
+]

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=System Update
+GenericName=OS Updater
+Comment=Check, download, and install signed SpectreOS delta updates and manage NixOS system generations
+Exec=spectre-updater
+Icon=org.spectreos.Updater
+Terminal=false
+Categories=Settings;PackageManager;
+Keywords=update;updater;ota;upgrade;system;nix;rollback;generations;channel;
+StartupNotify=true
+StartupWMClass=org.spectreos.Updater

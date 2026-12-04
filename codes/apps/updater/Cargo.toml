@@ -1,0 +1,30 @@
+[package]
+name = "spectre-updater"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "SpectreOS System Updater — signed Nix delta OTA updater and generation manager built on libbhoo."
+
+[features]
+default = []
+wayland = ["bhoo/wayland"]
+
+[dependencies]
+bhoo = { package = "libbhoo", version = "0.2.0", default-features = false }
+
+[[bin]]
+name = "spectre-updater"
+path = "src/main.rs"
+required-features = ["wayland"]
+
+[patch.crates-io]
+libbhoo = { path = "../../libs/libbhoo" }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

@@ -1,0 +1,16 @@
+# SpectreOS Updater app Cargo commands (`cargo test-web`, `cargo dev`, `cargo release`, `cargo app-clean`, …).
+
+[alias]
+dev = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- build --app updater"
+release = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- release --app updater"
+app-build = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- build --app updater"
+app-release = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- release --app updater"
+app-check = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- check --app updater"
+app-test = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- test --app updater"
+app-run = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- run --app updater"
+app-clean = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- clean --app updater"
+clean-all = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- clean --app updater"
+test-web = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- test-web --app updater"
+test-web-watch = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- test-web-watch --app updater"
+test-web-check = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- test-web-check --app updater"
+app-help = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- help"
