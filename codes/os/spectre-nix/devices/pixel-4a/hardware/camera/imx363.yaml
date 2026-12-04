@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: CC0-1.0
+# Pixel 4a rear: provisional front D65 matrix, as used by mamal.
+# Not a calibrated IMX363 profile; see docs/device-info/camera.md.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 6500
+          ccm: [1.4558, -0.3293, -0.1265,
+                -0.1328, 1.2387, -0.1058,
+                0.0986, -0.7657, 1.6670]
+  - Adjust:
+  - Agc:
+...
