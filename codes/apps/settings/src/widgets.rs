@@ -43,41 +43,27 @@ pub fn paint_switch(
         height: h,
     };
     let r = f.target(id, pill.inset(-4.0), "Switch", enabled, Role::Switch);
-    let mut changed = false;
-    if r.clicked && enabled {
+    if r.clicked {
         *on = !*on;
-        changed = true;
     }
-    let track = if *on {
-        p.primary
-    } else if p.dark {
+    paint_switch_indicator(f, id, pill, *on, enabled, p);
+    r.clicked
+}
+
+fn paint_switch_indicator(f: &mut Frame<'_>, id: u64, pill: Rect, on: bool, enabled: bool, p: &Palette) {
+    let off_track = if p.dark {
         Color(0x49, 0x4C, 0x56, 255)
     } else {
         Color(0x63, 0x65, 0x6E, 255)
     };
-    f.paint_rect(pill, 14.0, track.opacity(if enabled { 1.0 } else { 0.4 }));
-    let thumb_sz = if *on { 22.0 } else { 18.0 };
-    let thumb_x = if *on {
-        pill.x + w - thumb_sz - 3.0
-    } else {
-        pill.x + 5.0
-    };
-    let thumb_col = if *on {
-        p.primary_container
-    } else {
-        Color(0xE8, 0xEA, 0xF2, 255)
-    };
-    f.paint_rect(
-        Rect {
-            x: thumb_x,
-            y: pill.y + (h - thumb_sz) * 0.5,
-            width: thumb_sz,
-            height: thumb_sz,
-        },
-        thumb_sz * 0.5,
-        thumb_col,
+    let opacity = if enabled { 1.0 } else { 0.4 };
+    f.switch_indicator(
+        id,
+        pill,
+        on,
+        [off_track.opacity(opacity), p.primary.opacity(opacity)],
+        [Color(0xE8, 0xEA, 0xF2, 255), p.primary_container],
     );
-    changed
 }
 
 pub fn paint_pref_switch(
@@ -95,87 +81,57 @@ pub fn paint_pref_switch(
         width: bounds.width + 32.0,
         height: bounds.height,
     };
-    let r = f.target(id, full, title, true, Role::Switch);
-    f.state_layer(r, 0.0, p.on_surface);
-    let mut changed = false;
-    if r.clicked {
-        *on = !*on;
-        changed = true;
-    }
-    let text_w = (bounds.width - 72.0).max(40.0);
-    if let Some(sub) = subtitle {
-        f.styled_text(
-            Rect {
-                x: bounds.x + 6.0,
-                y: bounds.y + 10.0,
-                width: text_w,
-                height: 22.0,
-            },
-            title,
-            p.on_surface,
-            text_style(16.0, 400, 0),
-        );
-        f.styled_text(
-            Rect {
-                x: bounds.x + 6.0,
-                y: bounds.y + 34.0,
-                width: text_w,
-                height: 18.0,
-            },
-            sub,
-            p.on_surface_variant,
-            text_style(12.5, 400, 0),
-        );
-    } else {
-        f.styled_text(
-            Rect {
-                x: bounds.x + 6.0,
-                y: bounds.y,
-                width: text_w,
-                height: bounds.height,
-            },
-            title,
-            p.on_surface,
-            text_style(16.0, 400, 0),
-        );
-    }
-    let sw_w = 50.0;
-    let sw_h = 28.0;
-    let pill = Rect {
-        x: bounds.x + bounds.width - sw_w - 6.0,
-        y: bounds.y + (bounds.height - sw_h) * 0.5,
-        width: sw_w,
-        height: sw_h,
-    };
-    let track = if *on {
-        p.primary
-    } else if p.dark {
-        Color(0x49, 0x4C, 0x56, 255)
-    } else {
-        Color(0x63, 0x65, 0x6E, 255)
-    };
-    f.paint_rect(pill, 14.0, track);
-    let thumb_sz = if *on { 22.0 } else { 18.0 };
-    let thumb_x = if *on {
-        pill.x + sw_w - thumb_sz - 3.0
-    } else {
-        pill.x + 5.0
-    };
-    f.paint_rect(
-        Rect {
-            x: thumb_x,
-            y: pill.y + (sw_h - thumb_sz) * 0.5,
-            width: thumb_sz,
-            height: thumb_sz,
-        },
-        thumb_sz * 0.5,
-        if *on {
-            p.primary_container
+    f.preference_row_at(id, full, title, Role::Switch, p.on_surface, |f, response| {
+        if response.clicked {
+            *on = !*on;
+        }
+        let text_w = (bounds.width - 72.0).max(40.0);
+        if let Some(sub) = subtitle {
+            f.styled_text(
+                Rect {
+                    x: bounds.x + 6.0,
+                    y: bounds.y + 10.0,
+                    width: text_w,
+                    height: 22.0,
+                },
+                title,
+                p.on_surface,
+                text_style(16.0, 400, 0),
+            );
+            f.styled_text(
+                Rect {
+                    x: bounds.x + 6.0,
+                    y: bounds.y + 34.0,
+                    width: text_w,
+                    height: 18.0,
+                },
+                sub,
+                p.on_surface_variant,
+                text_style(12.5, 400, 0),
+            );
         } else {
-            Color(0xE8, 0xEA, 0xF2, 255)
-        },
-    );
-    changed
+            f.styled_text(
+                Rect {
+                    x: bounds.x + 6.0,
+                    y: bounds.y,
+                    width: text_w,
+                    height: bounds.height,
+                },
+                title,
+                p.on_surface,
+                text_style(16.0, 400, 0),
+            );
+        }
+        let sw_w = 50.0;
+        let sw_h = 28.0;
+        let pill = Rect {
+            x: bounds.x + bounds.width - sw_w - 6.0,
+            y: bounds.y + (bounds.height - sw_h) * 0.5,
+            width: sw_w,
+            height: sw_h,
+        };
+        paint_switch_indicator(f, id, pill, *on, true, p);
+    }).clicked
 }
 
 pub fn paint_h_slider(
@@ -268,31 +224,30 @@ pub fn paint_pref_row(
         width: bounds.width + 32.0,
         height: bounds.height,
     };
-    let r = f.target(id, full, title, true, Role::ListItem);
-    f.state_layer(r, 0.0, p.on_surface);
-    f.styled_text(
-        Rect {
-            x: bounds.x + 6.0,
-            y: bounds.y + 10.0,
-            width: bounds.width - 32.0,
-            height: 22.0,
-        },
-        title,
-        p.on_surface,
-        text_style(16.0, 400, 0),
-    );
-    f.styled_text(
-        Rect {
-            x: bounds.x + 6.0,
-            y: bounds.y + 34.0,
-            width: bounds.width - 32.0,
-            height: 18.0,
-        },
-        summary,
-        p.on_surface_variant,
-        text_style(13.0, 400, 0),
-    );
-    r.clicked
+    f.preference_row_at(id, full, title, Role::ListItem, p.on_surface, |f, _| {
+        f.styled_text(
+            Rect {
+                x: bounds.x + 6.0,
+                y: bounds.y + 10.0,
+                width: bounds.width - 32.0,
+                height: 22.0,
+            },
+            title,
+            p.on_surface,
+            text_style(16.0, 400, 0),
+        );
+        f.styled_text(
+            Rect {
+                x: bounds.x + 6.0,
+                y: bounds.y + 34.0,
+                width: bounds.width - 32.0,
+                height: 18.0,
+            },
+            summary,
+            p.on_surface_variant,
+            text_style(13.0, 400, 0),
+        );
+    }).clicked
 }
 
 /// High-res Android 13 illustrated System Navigation hero figure (uses crisp 96x96 icons + vector bezel).

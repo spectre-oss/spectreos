@@ -1,6 +1,6 @@
 # SpectreOS Settings (`codes/apps/settings/`)
 
-Android 13 / AOSP-style System Settings application for SpectreOS built directly on [`libbhoo`](../../libs/ui/libbhoo/README.md).
+Android 13 / AOSP-style System Settings application for SpectreOS built directly on [`libbhoo`](../../libs/libbhoo/README.md).
 
 ## Features
 - Full 26-page Android 13 Material You Settings hierarchy with collapsing toolbars, Search container-transform transition, and dual-page Shared-Axis X push/pop animations.

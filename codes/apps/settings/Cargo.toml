@@ -12,12 +12,15 @@ wayland = ["bhoo/wayland", "dep:chrono"]
 
 [dependencies]
 chrono = { version = "0.4.42", optional = true }
-bhoo = { package = "libbhoo", path = "../../libs/ui/libbhoo", default-features = false }
+bhoo = { package = "libbhoo", version = "0.2.0", default-features = false }
 
 [[bin]]
 name = "spectre-settings"
 path = "src/main.rs"
 required-features = ["wayland"]
+
+[patch.crates-io]
+libbhoo = { path = "../../libs/libbhoo" }
 
 [profile.dev]
 debug = 0

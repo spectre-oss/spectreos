@@ -17,6 +17,22 @@ use spectre_settings::{
 use std::process::{Command, Stdio};
 
 fn run_shiraz_cli(args: &[&str]) {
+    // Prefer native Rust Shiraz wrappers (`shiraz-launch` / `shiraz-ctl`) over Python.
+    let (bin, forwarded) = match args {
+        ["launch-app", rest @ ..] => ("shiraz-launch", rest),
+        ["ctl", rest @ ..] => ("shiraz-ctl", rest),
+        _ => ("shiraz-ctl", args),
+    };
+    if Command::new(bin)
+        .args(forwarded)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
+    {
+        return;
+    }
     if let Some(root) = detect_shiraz_root() {
         let py_src = root.join("src");
         let existing = std::env::var("PYTHONPATH").unwrap_or_default();
@@ -34,16 +50,8 @@ fn run_shiraz_cli(args: &[&str]) {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        if cmd.spawn().is_ok() {
-            return;
-        }
+        let _ = cmd.spawn();
     }
-    let _ = Command::new("shiraz-ctl")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
 }
 
 fn build_installed_apps(sys: &SystemState) -> Vec<InstalledAppInfo> {
@@ -170,6 +178,11 @@ fn load_history_file() -> Vec<NotificationHistoryEntry> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut start_page = SettingsPage::Home;
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "linux")]
+    if args.get(1).is_some_and(|arg| arg == "--restore-device-hostname") {
+        spectre_settings::restore_hostname()?;
+        return Ok(());
+    }
     for pair in args.windows(2) {
         if pair[0] == "--page" {
             start_page = SettingsPage::from_cli_arg(&pair[1]);
@@ -228,12 +241,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             f.wake_at(now + 60.0 - f64::from(wall.second()) - f64::from(wall.nanosecond()) / 1e9);
             let ctx = SettingsHostContext {
                 clock: &wall.format("%H:%M").to_string(),
-                    date: &wall.format("%a, %b %-d").to_string(),
+                date: &wall.format("%a, %b %-d").to_string(),
                 apps: &installed_apps,
                 active_notif_count: history.iter().filter(|h| !h.dismissed).count(),
                 history: &history,
                 device: &device,
                 paint_app_icon: None,
+                foreground: true,
             };
 
             let act = app.show(
@@ -265,6 +279,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     history.clear();
                     toast = Some(("Notification history cleared".into(), now + 2.0));
                 }
+                SettingsAction::OpenWallpaperStyle => {
+                    if let Err(err) = Command::new("spectre-wallpaper")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        toast = Some((format!("Could not launch Wallpaper & style: {err}"), now + 2.6));
+                    }
+                }
                 SettingsAction::OpenApp(idx) => {
                     if let Some(app_info) = installed_apps.get(idx)
                         && app_info.is_android
@@ -290,6 +314,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     sys.shiraz = load_shiraz_runtime_info();
                     installed_apps = build_installed_apps(&sys);
                     toast = Some(("Optimizing Shiraz memory & AOT cache…".into(), now + 2.4));
+                }
+                SettingsAction::DefaultAppsChanged => {
+                    toast = Some(("Default app updated".into(), now + 2.0));
                 }
                 _ => {}
             }

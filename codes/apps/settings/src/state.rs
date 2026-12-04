@@ -5,12 +5,32 @@ use bhoo::Color;
 use std::time::SystemTime;
 
 pub const ID_SETTINGS_SEARCH: u64 = 0x4C04_0000_0000_F003;
+pub const ID_WIFI_PASSWORD: u64 = 0x4C04_0000_0000_F006;
+pub const ID_DEVICE_NAME: u64 = 0x4C04_0000_0000_F005;
 pub const ID_DNS_HOSTNAME: u64 = 0x4C04_0000_0000_F004;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavMode {
     Gestural,
     ThreeButton,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecentsAnimation {
+    #[default]
+    Slide,
+    Cube,
+    Tilt,
+}
+
+impl RecentsAnimation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Slide => "Slide",
+            Self::Cube => "Cube",
+            Self::Tilt => "Tilt",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,7 +276,7 @@ impl DeviceRuntimeInfo {
         let mut info = Self {
             device_name: "SpectreOS Poco F1".into(),
             model: "Xiaomi Pocophone F1 (beryllium)".into(),
-            os_version: "SpectreOS 26.05 · Wisp".into(),
+            os_version: crate::OS_VERSION_LABEL.into(),
             kernel: "7.1.0-rc1-spectreos".into(),
             ip_address: "172.16.42.1".into(),
             wifi_mac: "—".into(),
@@ -266,7 +286,9 @@ impl DeviceRuntimeInfo {
         };
         #[cfg(target_os = "linux")]
         {
-            if let Ok(host) = std::fs::read_to_string("/etc/hostname") {
+            if let Some(name) = crate::device_name::pretty_hostname() {
+                info.device_name = name;
+            } else if let Ok(host) = std::fs::read_to_string("/etc/hostname") {
                 let h = host.trim();
                 if !h.is_empty() {
                     info.device_name = h.to_string();
@@ -361,6 +383,15 @@ pub struct Palette {
     pub dark: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct WifiPassword(pub String);
+
+impl std::fmt::Debug for WifiPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WifiNetwork {
     pub ssid: String,
@@ -382,7 +413,12 @@ pub struct SystemState {
     pub wifi_available: bool,
     pub wifi_enabled: bool,
     pub wifi_networks: Vec<WifiNetwork>,
+    pub wifi_saved_networks: Vec<String>,
+    pub wifi_auto_reconnect: bool,
+    pub wifi_simulated: bool,
     pub wifi_error: Option<String>,
+    pub wifi_scanning: bool,
+    pub wifi_connecting: Option<String>,
     pub bluetooth_devices: Vec<BluetoothDevice>,
     pub bluetooth_error: Option<String>,
     radios_before_airplane: Option<(bool, bool)>,
@@ -427,6 +463,7 @@ pub struct SystemState {
     pub dns_host: String,
     pub screen_timeout_idx: usize,
     pub nav_mode: NavMode,
+    pub recents_animation: RecentsAnimation,
     pub grid_idx: usize,
     pub themed_icons: bool,
     pub themed_drawer_icons: bool,
@@ -485,7 +522,12 @@ impl Default for SystemState {
             wifi_available: false,
             wifi_enabled: false,
             wifi_networks: Vec::new(),
+            wifi_saved_networks: Vec::new(),
+            wifi_auto_reconnect: false,
+            wifi_simulated: false,
             wifi_error: None,
+            wifi_scanning: false,
+            wifi_connecting: None,
             bluetooth_devices: Vec::new(),
             bluetooth_error: None,
             radios_before_airplane: None,
@@ -530,6 +572,7 @@ impl Default for SystemState {
             dns_host: "dns.quad9.net".into(),
             screen_timeout_idx: lock_cfg.timeout_idx,
             nav_mode: NavMode::Gestural,
+            recents_animation: RecentsAnimation::Slide,
             grid_idx: 0,
             themed_icons: true,
             themed_drawer_icons: false,
@@ -788,6 +831,7 @@ impl SystemState {
                     "battery_saver={}\n",
                     "show_battery_pct={}\n",
                     "nav_mode={}\n",
+                    "recents_animation={}\n",
                     "clock_pos={}\n",
                     "double_tap_sleep={}\n",
                     "torch_power_longpress={}\n",
@@ -834,6 +878,7 @@ impl SystemState {
                 self.battery_saver,
                 self.show_battery_pct,
                 nav_str,
+                self.recents_animation.label(),
                 clock_str,
                 self.double_tap_sleep,
                 self.torch_power_longpress,
@@ -920,6 +965,14 @@ impl SystemState {
                         "notification_history_enabled" => self.notification_history_enabled = b,
                         "battery_saver" => self.battery_saver = b,
                         "show_battery_pct" => self.show_battery_pct = b,
+                        "recents_cube" if b => self.recents_animation = RecentsAnimation::Cube,
+                        "recents_animation" => {
+                            self.recents_animation = match v {
+                                "Cube" => RecentsAnimation::Cube,
+                                "Tilt" => RecentsAnimation::Tilt,
+                                _ => RecentsAnimation::Slide,
+                            };
+                        }
                         "nav_mode" => {
                             self.nav_mode = if v == "three_button" {
                                 NavMode::ThreeButton
@@ -1125,11 +1178,20 @@ pub fn load_shiraz_runtime_info() -> ShirazRuntimeInfo {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn is_shiraz_root(p: &std::path::Path) -> bool {
+    p.join("bin-rust/shiraz-daemon").is_file()
+        || p.join("bin/shiraz-daemon").is_file()
+        || p.join("bin-rust/shiraz-cli").is_file()
+        || p.join("bin/shiraz-cli").is_file()
+        || p.join("src/shiraz/spectre_daemon.py").is_file()
+        || p.join("src/shiraz/cli.py").is_file()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn detect_shiraz_root() -> Option<std::path::PathBuf> {
     if let Ok(env_root) = std::env::var("SHIRAZ_HOME") {
         let p = std::path::PathBuf::from(env_root);
-        if p.join("src/shiraz/spectre_daemon.py").is_file() || p.join("src/shiraz/cli.py").is_file()
-        {
+        if is_shiraz_root(&p) {
             return Some(p);
         }
     }
@@ -1139,6 +1201,7 @@ pub fn detect_shiraz_root() -> Option<std::path::PathBuf> {
     ];
     if let Some(home) = std::env::var_os("HOME") {
         let h = std::path::PathBuf::from(home);
+        candidates.push(h.join("shiraz"));
         candidates.push(h.join("spectreos/codes/shiraz-core"));
         candidates.push(h.join("shiraz/codes/shiraz"));
         candidates.push(h.join(".local/share/shiraz/runtime"));
@@ -1146,9 +1209,7 @@ pub fn detect_shiraz_root() -> Option<std::path::PathBuf> {
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("codes/shiraz-core"));
     }
-    candidates.into_iter().find(|p| {
-        p.join("src/shiraz/spectre_daemon.py").is_file() || p.join("src/shiraz/cli.py").is_file()
-    })
+    candidates.into_iter().find(|p| is_shiraz_root(p))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
