@@ -17,8 +17,8 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSETS_DIR = ROOT / "codes/libs/ui/libbhoo/assets/material-system"
-OUT_RS = ROOT / "codes/libs/ui/libbhoo/src/icons/material_system.rs"
+ASSETS_DIR = ROOT / "codes/libs/libbhoo/assets/material-system"
+OUT_RS = ROOT / "codes/libs/libbhoo/src/icons/material_system.rs"
 REV = "10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7"
 BASE_URL = (
     f"https://raw.githubusercontent.com/google/material-design-icons/{REV}"
@@ -221,7 +221,7 @@ def ensure_svg(name: str) -> Path:
     if dest.is_file():
         return dest
     # Reuse existing pinned SVG if already in material-symbols
-    existing = ROOT / "codes/libs/ui/libbhoo/assets/material-symbols" / f"{name}_24px.svg"
+    existing = ROOT / "codes/libs/libbhoo/assets/material-symbols" / f"{name}_24px.svg"
     if existing.is_file():
         shutil.copy2(existing, dest)
         return dest
@@ -253,7 +253,7 @@ def format_byte_array(data: bytes) -> str:
 
 def main() -> None:
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    lic_src = ROOT / "codes/libs/ui/libbhoo/assets/material-symbols/LICENSE.txt"
+    lic_src = ROOT / "codes/libs/libbhoo/assets/material-symbols/LICENSE.txt"
     if lic_src.is_file() and not (ASSETS_DIR / "LICENSE.txt").is_file():
         shutil.copy2(lic_src, ASSETS_DIR / "LICENSE.txt")
 

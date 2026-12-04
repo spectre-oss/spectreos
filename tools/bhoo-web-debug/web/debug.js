@@ -1,5 +1,9 @@
 import { paintPacket } from '/bhoo-web/canvas-painter.js';
 import { heroicon, hydrateHeroicons } from './heroicons.js';
+import { deviceNotchBounds, updateDeviceFrame } from './devices/device-frames.js';
+import { createLayoutEditor } from './layout-editor.js';
+
+const layoutEditor = createLayoutEditor(request);
 
 hydrateHeroicons();
 
@@ -37,6 +41,7 @@ const elBtnReset = document.getElementById('btnReset');
 const elChkDark = document.getElementById('chkDark');
 const elChkTouch = document.getElementById('chkTouch');
 const elChkReduced = document.getElementById('chkReduced');
+const elChkUsbConnected = document.getElementById('chkUsbConnected');
 const elChkBounds = document.getElementById('chkBounds');
 const elStageWrap = document.getElementById('stageWrap');
 const elStageScroll = document.getElementById('stageScroll');
@@ -156,6 +161,8 @@ const elLoadBarFill = document.getElementById('loadBarFill');
 const elBtnLoaderRetry = document.getElementById('btnLoaderRetry');
 
 let engine = null;
+const SYSTEM_FONT_KEY = 'bhoo-debug-system-font';
+let systemFont = 0;
 let frameTrapped = false;
 let apps = [];
 let appCatalog = new Map();
@@ -576,15 +583,16 @@ if (document.fonts && document.fonts.ready) {
 
 function calibrateFonts() {
   ctx.save();
-  for (let code = 32; code < 127; code++) {
-    const ch = String.fromCharCode(code);
-    ctx.font = '400 100px Arial, sans-serif';
-    const w400 = ctx.measureText(ch).width / 100;
-    ctx.font = '500 100px Arial, sans-serif';
-    const w500 = ctx.measureText(ch).width / 100;
-    ctx.font = '700 100px Arial, sans-serif';
-    const w700 = ctx.measureText(ch).width / 100;
-    engine.debug_font_advance(code, w400, Math.max(w500, w700));
+  const families = ['Arial, sans-serif', 'Georgia, serif', 'monospace'];
+  for (const [family, css] of families.entries()) {
+    for (let code = 32; code < 127; code++) {
+      const ch = String.fromCharCode(code);
+      const weights = [400, 500, 700].map(weight => {
+        ctx.font = `${weight} 100px ${css}`;
+        return ctx.measureText(ch).width / 100;
+      });
+      engine.debug_font_family_advance(family, code, weights[0], Math.max(weights[1], weights[2]));
+    }
   }
   const baselines = [400, 700].map(weight => {
     ctx.font = `${weight} 100px Arial, sans-serif`;
@@ -615,6 +623,9 @@ function updateViewport(w, h) {
   elCustomW.value = String(logicalW);
   elCustomH.value = String(logicalH);
   elMetaDims.textContent = `${logicalW} × ${logicalH} lp`;
+  updateDeviceFrame(
+    elViewportPreset.selectedOptions[0]?.dataset.deviceProfile, logicalW, logicalH, elChkUsbConnected.checked,
+  );
   renderFeedbackCanvas();
   request();
 }
@@ -957,6 +968,7 @@ function defaultStepForType(type) {
   switch (type) {
     case 'tapNode': return { type: 'tapNode', label: 'Images' };
     case 'tap': return { type: 'tap', x: 200, y: 200 };
+    case 'drag': return { type: 'drag', x: 200, y: 820, toX: 200, toY: 700, holdMs: 200 };
     case 'type': return { type: 'type', text: 'hello' };
     case 'key': return { type: 'key', key: 'Enter' };
     case 'viewport': return { type: 'viewport', w: 832, h: 400 };
@@ -983,6 +995,10 @@ function renderEditorSteps() {
       fieldsHtml = `<input data-k="label" value="${escapeHtml(step.label || '')}" placeholder="Node label substring">`;
     } else if (step.type === 'tap') {
       fieldsHtml = `<input data-k="x" type="number" value="${step.x ?? 0}" style="max-width:64px" placeholder="x"><input data-k="y" type="number" value="${step.y ?? 0}" style="max-width:64px" placeholder="y">`;
+    } else if (step.type === 'drag') {
+      fieldsHtml = [['x', 'Start x'], ['y', 'Start y'], ['toX', 'End x'], ['toY', 'End y'], ['holdMs', 'Hold ms']]
+        .map(([key, label]) => `<input data-k="${key}" type="number" style="max-width:68px" value="${Number(step[key]) || 0}" aria-label="${label}" title="${label}">`)
+        .join('');
     } else if (step.type === 'type') {
       fieldsHtml = `<input data-k="text" value="${escapeHtml(step.text || '')}" placeholder="Text to type">`;
     } else if (step.type === 'key') {
@@ -1211,6 +1227,25 @@ async function runTestCase(tc) {
         case 'tap':
           await simulateTap(Number(step.x) || 0, Number(step.y) || 0);
           break;
+        case 'drag': {
+          const x = Number(step.x) || 0;
+          const y = Number(step.y) || 0;
+          const dx = (Number(step.toX) || 0) - x;
+          const dy = (Number(step.toY) || 0) - y;
+          const touch = 128;
+          pointer = [x, y];
+          push(touch | 1);
+          await waitFrame();
+          for (let i = 1; i <= 8; i++) {
+            pointer = [x + dx * i / 8, y + dy * i / 8];
+            push(touch);
+            await waitFrame();
+          }
+          await sleep(Math.min(5000, Math.max(0, Number(step.holdMs) || 0)));
+          push(touch | 2);
+          await waitFrame();
+          break;
+        }
         case 'tapNode': {
           const q = String(step.label || '').toLowerCase();
           const hit = nodes.find(n => (n.label || '').toLowerCase().includes(q));
@@ -1377,8 +1412,11 @@ function openEditor(fieldIdStr, label) {
   const fieldId = BigInt(fieldIdStr);
   activeFieldId = fieldIdStr;
   editor = document.createElement('input');
-  editor.type = label === 'Demo password' ? 'password' : 'text';
+  editor.type = ['Wi-Fi password', 'Demo password'].includes(label) ? 'password' : 'text';
   editor.className = 'bhoo-edit';
+  const families = ['Arial, sans-serif', 'Georgia, serif', 'monospace', 'Arial, sans-serif'];
+  editor.style.fontFamily = families[systemFont] ?? families[0];
+  editor.style.letterSpacing = systemFont === 3 ? '-0.38px' : '';
   editor.setAttribute('aria-label', label || 'Text field');
   const len = engine.debug_text_len(fieldId);
   const ptr = engine.debug_text_ptr(fieldId);
@@ -1388,7 +1426,7 @@ function openEditor(fieldIdStr, label) {
     const buf = engine.debug_edit_buffer();
     new Uint8Array(engine.memory.buffer, buf, bytes.length).set(bytes);
     engine.debug_edit_commit(fieldId, bytes.length);
-    if (isRecording) {
+    if (isRecording && editor.type !== "password") {
       const last = recordedSteps.at(-1);
       if (last && last.type === 'type') last.text = editor.value;
       else recordedSteps.push({ type: 'type', text: editor.value });
@@ -1560,6 +1598,15 @@ function render(time) {
     const opts = (elChkDark.checked ? 1 : 0) | (elChkReduced.checked ? 2 : 0);
 
     const t0 = performance.now();
+    const profile = elViewportPreset.selectedOptions[0]?.dataset.deviceProfile || 'generic';
+    const notch = deviceNotchBounds(profile, logicalW, logicalH);
+    const compactShadeMinimalStatus = Number(profile === 'poco-f1' && notch !== null);
+    if (notch && notch[1] === 0) {
+      engine.debug_status_notch?.(notch[0], notch[2], notch[3], compactShadeMinimalStatus);
+    } else {
+      engine.debug_status_notch?.(0, 0, 0, compactShadeMinimalStatus);
+    }
+    layoutEditor.beforeFrame(engine, apps[activeAppIdx], logicalW, logicalH, profile);
     const ptr = engine.debug_frame(
       logicalW,
       logicalH,
@@ -1571,6 +1618,12 @@ function render(time) {
       ev.scroll,
       opts
     );
+    layoutEditor.afterFrame(engine);
+    const appliedFont = engine.debug_font_style?.() ?? 0;
+    if (appliedFont !== systemFont) {
+      systemFont = appliedFont;
+      try { localStorage.setItem(SYSTEM_FONT_KEY, String(systemFont)); } catch {}
+    }
     const packetLen = engine.debug_packet_len();
     const t1 = performance.now();
 
@@ -1582,7 +1635,12 @@ function render(time) {
       hideLoaderSoon();
     }
 
+    const focusedSearch = frame.semantics.find(node =>
+      node.enabled && node.focused && node.role === 'text field' && node.label === 'Search settings');
+    const searchJustFocused = focusedSearch && !nodes.some(node =>
+      node.id === focusedSearch.id && node.enabled && node.focused && node.role === 'text field');
     nodes = frame.semantics;
+    if (searchJustFocused) openEditor(focusedSearch.id, focusedSearch.label);
     drawOverlay(dpr);
 
     const focusReq = engine.debug_take_focus_request();
@@ -1846,6 +1904,8 @@ async function loadWasm(isReload = false) {
     });
     const instance = await WebAssembly.instantiate(mod, imports);
     engine = instance.exports;
+    try { systemFont = Number(localStorage.getItem(SYSTEM_FONT_KEY)) || 0; } catch {}
+    engine.debug_set_font_style?.(systemFont);
     frameTrapped = false;
     queue.length = 0;
     lastFrameStamp = 0;
@@ -1857,7 +1917,8 @@ async function loadWasm(isReload = false) {
     updateAppPickerButton();
     if (!elAppPickerModal.hidden) renderAppCards();
 
-    const wanted = new URLSearchParams(location.search).get('app');
+    const params = new URLSearchParams(location.search);
+    const wanted = params.get('app');
     const idx = wanted ? Math.max(0, apps.indexOf(wanted.toLowerCase())) : Math.min(activeAppIdx, apps.length - 1);
     showLoader({
       title: 'Ready',
@@ -1869,6 +1930,13 @@ async function loadWasm(isReload = false) {
       state: 'done',
     });
     selectApp(idx);
+    if (apps[idx] === 'notifications') {
+      const preview = { recents: 4, wifi: 5, pin: 6 }[params.get('wisp')];
+      if (typeof preview === 'number') {
+        elNotifMode.value = String(preview);
+        engine.debug_notif_mode(preview);
+      }
+    }
     loadedVersion = version ?? requestedVersion;
     // The download may have already picked up a build that polling has yet to see.
     if (availableVersion === requestedVersion && version !== null) availableVersion = version;
@@ -1971,7 +2039,9 @@ elBtnNotifClear.addEventListener('click', () => {
 elViewportPreset.addEventListener('change', () => {
   const val = elViewportPreset.value;
   elCustomSizeWrap.hidden = val !== 'custom';
-  if (val !== 'custom') {
+  if (val === 'custom') {
+    updateDeviceFrame(undefined, logicalW, logicalH);
+  } else {
     const [w, h] = val.split('x').map(Number);
     updateViewport(w, h);
     if (isRecording) recordedSteps.push({ type: 'viewport', w, h });
@@ -2019,6 +2089,11 @@ elChkDark.addEventListener('change', () => {
   request();
 });
 elChkReduced.addEventListener('change', request);
+elChkUsbConnected.addEventListener('change', () => {
+  updateDeviceFrame(
+    elViewportPreset.selectedOptions[0]?.dataset.deviceProfile, logicalW, logicalH, elChkUsbConnected.checked,
+  );
+});
 elChkBounds.addEventListener('change', () => {
   elChkModalBounds.checked = elChkBounds.checked;
   if (!elChkBounds.checked) highlightNodeId = null;

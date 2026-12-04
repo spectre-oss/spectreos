@@ -35,7 +35,7 @@ cargo test-web-watch all --port 8770
   - Outbound actions from every app (`org.freedesktop.Notifications`, `org.spectreos.OSK0`, `org.freedesktop.portal.FileChooser` / `OpenURI`, `org.freedesktop.NetworkManager`, `org.bluez`, `org.freedesktop.login1`, `org.spectreos.Shiraz1`) appear in real time with `CALL` / `SIGNAL` / `NOTIFY` badges.
   - System notifications emitted by or injected into any app slide in as interactive banners over the top of the phone frame; clicking action pills or dismissing emits `ActionInvoked` / `NotificationClosed` back onto the D-Bus monitor.
   - Use the built-in simulator to inject custom notifications or D-Bus method calls directly into the running app.
-- **Persian / Farsi typography (`Shabnam`)**: Mirrors [codes/apps/wisp/src/services/fonts.rs](../../codes/apps/wisp/src/services/fonts.rs) and [codes/os/specrte-nix-f1/modules/fonts.nix](../../codes/os/specrte-nix-f1/modules/fonts.nix) by serving SIL-OFL-1.1 **Shabnam** Without-Latin (WOL) weights so Persian text renders in Shabnam without altering Latin metrics.
+- **Persian / Farsi typography (`Shabnam`)**: Mirrors [codes/apps/wisp/src/services/fonts.rs](../../codes/apps/wisp/src/services/fonts.rs) and [codes/os/spectre-nix/common/modules/fonts.nix](../../codes/os/spectre-nix/common/modules/fonts.nix) by serving SIL-OFL-1.1 **Shabnam** Without-Latin (WOL) weights so Persian text renders in Shabnam without altering Latin metrics.
 
 ## Creating reusable Input & State Test Case buttons
 

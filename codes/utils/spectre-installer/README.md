@@ -24,16 +24,17 @@ libraries, a supported system font, and permissions to access the phone's USB
 device.
 
 The native window reads the device count, selected product, bootloader lock and
-Fastboot mode. Image verification, downloads, and writing phone partitions
-are still pending. The native window renders the Aurora Veil background in GLES and draws the
+Fastboot mode. It renders the Aurora Veil background in GLES and draws the
 wizard, artwork, phone frames and installation preview with libbhoo. Use
 `spectre-installer-wayland --preview` to exercise the simulated install without
 USB. The normal launch reads USB Fastboot.
 
-To build the native binary:
+To build the production native binary, set `SPECTRE_BUNDLED_NIX` to the
+pinned static Nix executable and configure the Sunfish release and cache public
+keys as described in the [Sunfish release instructions](../../os/spectre-nix/README.md).
 
 ```sh
-cargo build --locked --release --bin spectre-installer-wayland --features native-wayland
+cargo build --locked --release --bin spectre-installer-wayland --features bundled-nix
 ```
 
 Google's Apache-2.0 [fastboot-mobile reference](https://github.com/google/fastboot-mobile/tree/06e250dc09a50c8a4557221cb4ef80d10c24a491)
@@ -82,3 +83,28 @@ The native assets under `assets/fonts` are static 450 and 650 weight instances
 of the pinned Manrope variable font, generated with FontTools. The native
 renderer selects the 650 instance for heading weights. The browser uses the
 original variable font.
+
+## Production releases
+
+The native version chooser reads published Sunfish releases from
+`spectre-oss/spectreos`. Selecting a cached release verifies its signed manifest,
+restores the Nix packages with bundled static Nix, and builds the root filesystem
+offline on this computer. The installer generates the EFI and GPT structures in
+Rust, assembles the Fastboot sparse image, and checks its SHA-256 and partition
+geometry. Older releases can provide compressed images directly. The install button requires
+an unlocked Pixel 4a in bootloader Fastboot and confirmation that compatible
+Sunfish U-Boot is already installed. It writes only `userdata`, erases its
+previous contents, and leaves reboot under the user's control.
+Poco F1 is available in the preview. Production image installation is Sunfish-only.
+Launch with `--include-prereleases` for hardware testing before a release is
+promoted to stable. Prereleases follow the same manifest and image verification.
+
+The installer CI builds on changes to the installer and publishes a Linux
+Wayland binary on a default-branch dispatch or an authorized `#release`
+comment. For the cached release workflow and local test, see the
+[Sunfish release instructions](../../os/spectre-nix/README.md).
+
+The bundled runtime is Nix 2.35.6 from the
+[pinned Nixpkgs source](https://github.com/NixOS/nixpkgs/tree/d5cc6833999746cffdfe0598f7bc801a57b887a9).
+The runtime source and license are available from the
+[Nix upstream release](https://github.com/NixOS/nix/tree/2.35.6).

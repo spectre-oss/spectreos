@@ -10,6 +10,7 @@ codes/apps/<app>/
 │   └── config.toml                    # Uniform per-app Cargo aliases (dev, release, test-web, ...)
 ├── assets/
 │   ├── org.spectreos.<App>.desktop    # Required Freedesktop Desktop Entry v1.5 file
+│   ├── services/                      # Optional systemd user units & D-Bus .service files
 │   └── ...                            # Icons, PNG/SVG art, keyboard layouts, static JSON data
 ├── test/
 │   ├── web-tests.json                 # Reusable input/state test buttons for `cargo test-web`
@@ -20,6 +21,7 @@ codes/apps/<app>/
 │   └── ...
 ├── Cargo.toml
 ├── Cargo.lock
+├── flake.nix                          # Per-app Nix flake (devShell, release package, binary cache)
 └── README.md
 ```
 
@@ -75,13 +77,14 @@ Every SpectreOS app keeps its non-unit test suites, fixtures, and browser debugg
 
 ## Current SpectreOS apps
 
-| App | Desktop entry (`assets/`) | Web test suite (`test/`) |
-| --- | --- | --- |
-| **Files** | [`codes/apps/files/assets/org.spectreos.Files.desktop`](../../codes/apps/files/assets/org.spectreos.Files.desktop) | [`codes/apps/files/test/web-tests.json`](../../codes/apps/files/test/web-tests.json) |
-| **Settings** | [`codes/apps/settings/assets/org.spectreos.Settings.desktop`](../../codes/apps/settings/assets/org.spectreos.Settings.desktop) | [`codes/apps/settings/test/web-tests.json`](../../codes/apps/settings/test/web-tests.json) |
-| **Calendar** | [`codes/apps/calendar/assets/org.spectreos.Calendar.desktop`](../../codes/apps/calendar/assets/org.spectreos.Calendar.desktop) | [`codes/apps/calendar/test/web-tests.json`](../../codes/apps/calendar/test/web-tests.json) |
-| **Keyboard** | [`codes/apps/keyboard/assets/org.spectreos.Keyboard.desktop`](../../codes/apps/keyboard/assets/org.spectreos.Keyboard.desktop) | [`codes/apps/keyboard/test/web-tests.json`](../../codes/apps/keyboard/test/web-tests.json) |
-| **Wisp** | [`codes/apps/wisp/assets/org.spectreos.Wisp.desktop`](../../codes/apps/wisp/assets/org.spectreos.Wisp.desktop) | [`codes/apps/wisp/test/web-tests.json`](../../codes/apps/wisp/test/web-tests.json) |
+| App | Desktop entry (`assets/`) | Web test suite (`test/`) | Nix flake |
+| --- | --- | --- | --- |
+| **Files** | [`codes/apps/files/assets/org.spectreos.Files.desktop`](../../codes/apps/files/assets/org.spectreos.Files.desktop) | [`codes/apps/files/test/web-tests.json`](../../codes/apps/files/test/web-tests.json) | [`codes/apps/files/flake.nix`](../../codes/apps/files/flake.nix) |
+| **Settings** | [`codes/apps/settings/assets/org.spectreos.Settings.desktop`](../../codes/apps/settings/assets/org.spectreos.Settings.desktop) | [`codes/apps/settings/test/web-tests.json`](../../codes/apps/settings/test/web-tests.json) | [`codes/apps/settings/flake.nix`](../../codes/apps/settings/flake.nix) |
+| **Calendar** | [`codes/apps/calendar/assets/org.spectreos.Calendar.desktop`](../../codes/apps/calendar/assets/org.spectreos.Calendar.desktop) | [`codes/apps/calendar/test/web-tests.json`](../../codes/apps/calendar/test/web-tests.json) | [`codes/apps/calendar/flake.nix`](../../codes/apps/calendar/flake.nix) |
+| **Keyboard** | [`codes/apps/keyboard/assets/org.spectreos.Keyboard.desktop`](../../codes/apps/keyboard/assets/org.spectreos.Keyboard.desktop) | [`codes/apps/keyboard/test/web-tests.json`](../../codes/apps/keyboard/test/web-tests.json) | [`codes/apps/keyboard/flake.nix`](../../codes/apps/keyboard/flake.nix) |
+| **Wisp** | [`codes/apps/wisp/assets/org.spectreos.Wisp.desktop`](../../codes/apps/wisp/assets/org.spectreos.Wisp.desktop) | [`codes/apps/wisp/test/web-tests.json`](../../codes/apps/wisp/test/web-tests.json) | [`codes/apps/wisp/flake.nix`](../../codes/apps/wisp/flake.nix) |
+| **Updater** | [`codes/apps/updater/assets/org.spectreos.Updater.desktop`](../../codes/apps/updater/assets/org.spectreos.Updater.desktop) | [`codes/apps/updater/test/web-tests.json`](../../codes/apps/updater/test/web-tests.json) | [`codes/apps/updater/flake.nix`](../../codes/apps/updater/flake.nix) |
 
 ## Checklist for adding a new SpectreOS app
 
@@ -89,5 +92,6 @@ Every SpectreOS app keeps its non-unit test suites, fixtures, and browser debugg
 2. Create `codes/apps/<app>/assets/org.spectreos.<App>.desktop` (Desktop Entry v1.5) and place icons or static media under `assets/`.
 3. Create `codes/apps/<app>/test/web-tests.json` with smoke-test cases for key views, inputs, and state assertions.
 4. Add `codes/apps/<app>/.cargo/config.toml` and register the app in [tools/spectre-xtask/src/main.rs](../../tools/spectre-xtask/src/main.rs) (see [Cargo commands](cargo-commands.md)).
-5. Wire the debug-only WASM feature in [tools/bhoo-web-debug/](../../tools/bhoo-web-debug/Cargo.toml) (see [Web debugging](web-debugging.md)) and run `cd codes/apps/<app> && cargo test-web-check`.
-6. Follow the first-frame and worker-thread rules in [Responsiveness](responsiveness.md).
+5. Add `codes/apps/<app>/flake.nix` for reproducible dev shells, release builds, and binary caching (see [Nix flakes and binary caching](nix-flake.md)).
+6. Wire the debug-only WASM feature in [tools/bhoo-web-debug/](../../tools/bhoo-web-debug/Cargo.toml) (see [Web debugging](web-debugging.md)) and run `cd codes/apps/<app> && cargo test-web-check`.
+7. Follow the first-frame and worker-thread rules in [Responsiveness](responsiveness.md).

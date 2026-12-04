@@ -12,6 +12,6 @@ These points are taken from the port's README; read it in full below before you 
 5. Recovery, modem firmware, persist and the partition table are preserved. Never use the upstream-generated `flash-critical.sh`: it also flashes recovery.
 6. First login is user `spectre` with PIN `123456`. Change it with `passwd`. SSH is disabled.
 
-For current validation evidence see [`STATUS.md`](repo:codes/os/specrte-nix-f1/STATUS.md).
+For current validation evidence see [`STATUS.md`](repo:codes/os/spectre-nix/STATUS.md).
 
 ## README

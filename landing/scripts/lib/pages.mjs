@@ -14,8 +14,8 @@ const content = (name) => fs.readFileSync(path.join(LANDING_DIR, 'src/content', 
 export const LINK_MAP = new Map([
   ['README.md', 'docs/'],
   ['SECURITY.md', 'docs/security/'],
-  ['codes/libs/ui/libbhoo/README.md', 'docs/libbhoo/'],
-  ['codes/libs/ui/libbhoo/DEVELOPMENT.md', 'docs/libbhoo/#development-guide'],
+  ['codes/libs/libbhoo/README.md', 'docs/libbhoo/'],
+  ['codes/libs/libbhoo/DEVELOPMENT.md', 'docs/libbhoo/#development-guide'],
   ['codes/apps/README.md', 'docs/apps/'],
   ['codes/apps/wisp/README.md', 'docs/wisp/'],
   ['codes/apps/keyboard/README.md', 'docs/apps/#keyboard'],
@@ -23,7 +23,7 @@ export const LINK_MAP = new Map([
   ['codes/apps/files/README.md', 'docs/apps/#files'],
   ['codes/apps/calendar/README.md', 'docs/apps/#calendar'],
   ['codes/apps/bhoo-web/README.md', 'docs/apps/#bhoo-web-demos'],
-  ['codes/os/specrte-nix-f1/README.md', 'docs/spectref1/'],
+  ['codes/os/spectre-nix/README.md', 'docs/spectref1/'],
   ['docs/writing-spectreos-apps/README.md', 'docs/writing-apps/'],
   ['docs/writing-spectreos-apps/app-structure.md', 'docs/writing-apps/app-structure/'],
   ['docs/writing-spectreos-apps/cargo-commands.md', 'docs/writing-apps/cargo-commands/'],
@@ -168,7 +168,7 @@ function homeBody(env) {
   const publishable = libbhooPublishable();
   const libVersion = readVersion(COMPONENTS[0]) || '0.1.0';
   const minor = libVersion.split('.').slice(0, 2).join('.');
-  const launcher = readRepoFile('codes/libs/ui/libbhoo/examples/launcher.rs').trim();
+  const launcher = readRepoFile('codes/libs/libbhoo/examples/launcher.rs').trim();
   const badges = ['GLES 3.0', 'Wayland', 'WASM', 'Material 3', 'Android XML', 'GPL-3.0-only']
     .map((b) => `<li class="badge">${b}</li>`)
     .join('');
@@ -213,7 +213,7 @@ function homeBody(env) {
 <span class="tok-p">$</span> cd spectreos
 <span class="tok-p">$</span> cargo app-check all
 <span class="tok-p">$</span> cargo app-run settings   <span class="tok-c"># Wayland preview window</span>
-<span class="tok-p">$</span> make -C codes/libs/ui/libbhoo run-launcher</code></pre>
+<span class="tok-p">$</span> make -C codes/libs/libbhoo run-launcher</code></pre>
     </div>
   </div>
 </section>
@@ -257,7 +257,7 @@ ${dataScript(env)}
       ${codeBlockHtml(cargoSnippet, 'toml')}
       <p class="small muted">${publishable ? 'Or run <code>cargo add libbhoo --features wayland</code>.' : 'Once published, <code>cargo add libbhoo --features wayland</code> will work too.'} The <code>wayland</code> feature adds the native window and the OpenGL ES 3.0 renderer.</p>
       <h3 class="plain">Run the example</h3>
-      ${codeBlockHtml('cd codes/libs/ui/libbhoo\nmake run-launcher\n# or, directly:\ncargo run --release --features wayland --example launcher', 'sh')}
+      ${codeBlockHtml('cd codes/libs/libbhoo\nmake run-launcher\n# or, directly:\ncargo run --release --features wayland --example launcher', 'sh')}
       <ul class="badge-row">${badges}</ul>
     </div>
     <div>
@@ -340,7 +340,7 @@ export function buildPages(env) {
   );
 
   add(
-    { id: 'libbhoo', url: 'docs/libbhoo/', title: 'libbhoo', section: 'libbhoo', edit: 'codes/libs/ui/libbhoo/README.md',
+    { id: 'libbhoo', url: 'docs/libbhoo/', title: 'libbhoo', section: 'libbhoo', edit: 'codes/libs/libbhoo/README.md',
       description: 'libbhoo: the Rust UI toolkit behind Wisp and the SpectreOS apps. Install, features, backends, frame model and validation.' },
     (pb) => {
       const publishable = libbhooPublishable();
@@ -371,15 +371,15 @@ export function buildPages(env) {
           '- `FrameAction::Exit` submits the final frame and closes.\n\n' +
           'CPU and GPU buffers retain capacity, labels use a bounded shared-text cache, and the glyph atlas is uploaded only when it changes.\n\n' +
           'This is the repository\'s launcher example (`examples/launcher.rs`):\n\n' +
-          '```rust\n' + readRepoFile('codes/libs/ui/libbhoo/examples/launcher.rs').trim() + '\n```\n\n' +
-          '## Run the examples\n\nFrom `codes/libs/ui/libbhoo/` (run `make help` for every build, test, web and WebXDC target):\n\n```sh\nmake help\nmake test\nmake run-launcher\nmake run-components\nmake webxdc-gallery\n```\n\nThe launcher opens a window with a working click counter and a close button (Escape also closes it) and must be run inside an active Wayland session. If no default font can be found, supply one explicitly, which is useful on NixOS:\n\n```sh\nBHOO_FONT=/absolute/path/to/font.ttf cargo run --release --features wayland --example launcher\n```\n',
+          '```rust\n' + readRepoFile('codes/libs/libbhoo/examples/launcher.rs').trim() + '\n```\n\n' +
+          '## Run the examples\n\nFrom `codes/libs/libbhoo/` (run `make help` for every build, test, web and WebXDC target):\n\n```sh\nmake help\nmake test\nmake run-launcher\nmake run-components\nmake webxdc-gallery\n```\n\nThe launcher opens a window with a working click counter and a close button (Escape also closes it) and must be run inside an active Wayland session. If no default font can be found, supply one explicitly, which is useful on NixOS:\n\n```sh\nBHOO_FONT=/absolute/path/to/font.ttf cargo run --release --features wayland --example launcher\n```\n',
       );
-      pb.file('codes/libs/ui/libbhoo/README.md', { section: 'Project Layout & Development Guide', includeHeading: true });
-      pb.file('codes/libs/ui/libbhoo/README.md', { section: 'Validation', includeHeading: true });
+      pb.file('codes/libs/libbhoo/README.md', { section: 'Project Layout & Development Guide', includeHeading: true });
+      pb.file('codes/libs/libbhoo/README.md', { section: 'Validation', includeHeading: true });
       pb.md(
-        '## More documentation\n\nTechnical design documents, the component catalog, motion records and the Android UI and Material Design 3 parity goal live in the repository under [`codes/libs/ui/libbhoo/docs/`](repo:codes/libs/ui/libbhoo/docs/README.md). Components are documented one family per file, with their variants, tokens and motion.\n',
+        '## More documentation\n\nTechnical design documents, the component catalog, motion records and the Android UI and Material Design 3 parity goal live in the repository under [`codes/libs/libbhoo/docs/`](repo:codes/libs/libbhoo/docs/README.md). Components are documented one family per file, with their variants, tokens and motion.\n',
       );
-      pb.file('codes/libs/ui/libbhoo/DEVELOPMENT.md', {
+      pb.file('codes/libs/libbhoo/DEVELOPMENT.md', {
         includeHeading: true, offset: 1,
         idForHeading: (_t, level) => (level === 1 ? 'development-guide' : undefined),
       });
@@ -428,12 +428,12 @@ export function buildPages(env) {
   }
 
   add(
-    { id: 'spectref1', url: 'docs/spectref1/', title: 'Spectre NixOS · Poco F1', section: 'docs', edit: 'codes/os/specrte-nix-f1/README.md',
+    { id: 'spectref1', url: 'docs/spectref1/', title: 'Spectre NixOS · Poco F1', section: 'docs', edit: 'codes/os/spectre-nix/README.md',
       description: 'Experimental Mobile NixOS port for the Xiaomi Pocophone F1 (beryllium): kernel, firmware, build and flashing safety.' },
     (pb) => {
       pb.html(head({ eyebrow: 'Component · OS', title: 'Spectre NixOS · Poco F1', lede: 'Experimental Mobile NixOS port for the Xiaomi Pocophone F1 (beryllium, SDM845).' }));
-      pb.md(content('spectref1-lede.md'), { from: 'codes/os/specrte-nix-f1/README.md' });
-      pb.file('codes/os/specrte-nix-f1/README.md', { stripTitle: true, offset: 1 });
+      pb.md(content('spectref1-lede.md'), { from: 'codes/os/spectre-nix/README.md' });
+      pb.file('codes/os/spectre-nix/README.md', { stripTitle: true, offset: 1 });
     },
   );
 

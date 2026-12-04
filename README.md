@@ -24,7 +24,7 @@ spectreos/
 │   ├── libs/
 │   │   └── ui/libbhoo/         # Minimal Rust GUI toolkit (GLES 3.0, Wayland, WASM, Android XML)
 │   ├── os/
-│   │   └── specrte-nix-f1/     # Mobile NixOS port for Xiaomi Pocophone F1 (beryllium, SDM845)
+│   │   └── spectre-nix/        # Unified Mobile NixOS tree for Poco F1 (beryllium) & Pixel 4a (sunfish)
 │   ├── shiraz-core/            # Git submodule: Shiraz Android compatibility layer (spectre-oss/shiraz)
 │   └── utils/
 │       └── wisp_remote_viewer/ # Native Rust H.264/PNG viewer & input controller for Wisp remote_control
@@ -49,15 +49,15 @@ spectreos/
 
 | Component | Path | Description |
 | --- | --- | --- |
-| **`libbhoo`** | [`codes/libs/ui/libbhoo/`](codes/libs/ui/libbhoo/README.md) | Immediate-mode-inspired Rust UI toolkit (`bhoo` crate) with analytical critically damped motion, ink ripples, HarfRust/Skrifa shaping, GLES 3.0 / Wayland / WASM backends, Material Design 3 components, and Android XML layout/menu runtime. |
+| **`libbhoo`** | [`codes/libs/libbhoo/`](codes/libs/libbhoo/README.md) | Immediate-mode-inspired Rust UI toolkit (`bhoo` crate) with analytical critically damped motion, ink ripples, HarfRust/Skrifa shaping, GLES 3.0 / Wayland / WASM backends, Material Design 3 components, and Android XML layout/menu runtime. |
 | **Wisp** | [`codes/apps/wisp/`](codes/apps/wisp/README.md) | Unified Wayland compositor (embedded Smithay + DRM/KMS + GBM + EGL/GLES3 + libinput), System UI, Lock Screen, `org.freedesktop.Notifications` service, Home/Drawer/Overview/Split-Screen/Freeform shell, Linux hardware bridge, and optional `remote_control` H.264 stream. |
 | **SpectreOS Keyboard** | [`codes/apps/keyboard/`](codes/apps/keyboard/README.md) | Standalone Wayland OSK (`spectre-keyboard`, `org.spectreos.OSK0`) with `libbhoo` GLES 3.0 rendering, English (`en-US`), Persian (`fa-IR` with ZWNJ), Terminal, and Emoji layouts, adaptive touch scoring, and `zwlr_layer_shell_v1` / `zwp_input_method_v2` / `zwp_virtual_keyboard_v1` support. |
 | **SpectreOS Settings** | [`codes/apps/settings/`](codes/apps/settings/README.md) | System Settings app synced with `~/.config/wisp/settings.conf` and `lock.conf`, including hardware telemetry, lock-screen/notification controls, and Shiraz management. |
 | **SpectreOS Files** | [`codes/apps/files/`](codes/apps/files/README.md) | File manager and XDG file chooser with Trash, recursive search, image previews, and ZIP archive support. |
 | **SpectreOS Calendar** | [`codes/apps/calendar/`](codes/apps/calendar/README.md) | Local calendar library embedded in Wisp with Day/Week/Month/Agenda views, recurrence (`rrule`), reminders, and iCalendar import/export. |
 | **Bhoo Web Demos** | [`codes/apps/bhoo-web/`](codes/apps/bhoo-web/README.md) | WebAssembly (`wasm32-unknown-unknown`) playground, component gallery, Angular Material side-by-side comparison, and Android XML demos. |
-| **Shiraz** *(submodule)* | [`codes/shiraz-core/`](https://github.com/spectre-oss/shiraz) | Android compatibility layer (ART + SDL2 + EGL/GLES + Skia Ganesh + OS bridges) running Android APKs natively on Linux, integrated into Wisp and `specrte-nix-f1`. |
-| **Spectre NixOS (Poco F1)** | [`codes/os/specrte-nix-f1/`](codes/os/specrte-nix-f1/README.md) | Mobile NixOS system configuration, mainline SDM845 kernel config & patches, firmware verification, camera/sensor/fingerprint modules, and flashing scripts for Xiaomi Pocophone F1 (`beryllium`). |
+| **Shiraz** *(submodule)* | [`codes/shiraz-core/`](https://github.com/spectre-oss/shiraz) | Android compatibility layer (ART + SDL2 + EGL/GLES + Skia Ganesh + OS bridges) running Android APKs natively on Linux, integrated into Wisp and `spectre-nix`. |
+| **Spectre NixOS** | [`codes/os/spectre-nix/`](codes/os/spectre-nix/README.md) | Unified Mobile NixOS system configuration, shared mainline kernel configs, firmware verification, camera/sensor/fingerprint modules, and flashing scripts for Xiaomi Pocophone F1 (`beryllium`) and Google Pixel 4a (`sunfish`). |
 | **Wisp Remote Viewer** | [`codes/utils/wisp_remote_viewer/`](codes/utils/wisp_remote_viewer/README.md) | Native Rust H.264/PNG display viewer and touch/keyboard forwarder for Wisp development builds. |
 
 ---
@@ -70,7 +70,7 @@ spectreos/
   - Targets: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (device cross-builds), and `wasm32-unknown-unknown` (web workbench / `bhoo-web`).
 - **System Libraries (Linux desktop/device builds)**: Wayland client/EGL/GLES3 headers, `libinput`, `libudev`, `libxkbcommon`, `libseat`, `libgbm`, `pkg-config`.
 - **Python 3**: Build helpers, Android XML importers, Wayland pixel tests, and NixOS helper scripts.
-- **Nix** *(for `codes/os/specrte-nix-f1`)*: Cross-compiling system closures, kernel, and boot images for `aarch64-linux`.
+- **Nix** *(for `codes/os/spectre-nix`)*: Cross-compiling system closures, kernel, and boot images for `aarch64-linux`.
 - **Node.js & Chromium/Playwright** *(optional)*: Angular Material comparison build and web verification tests.
 
 ### Clone with Submodules
@@ -98,7 +98,7 @@ make init
 
 ### Unified App Commands (`.cargo/config.toml` + `spectre-xtask`)
 
-All SpectreOS Rust apps share a unified task runner (`cargo app-help` for full usage) that shares a common build directory (`/tmp/spectre-apps-target`, overridable via `SPECTRE_TARGET_DIR` or `CARGO_TARGET_DIR`):
+All SpectreOS Rust apps share a unified task runner (`cargo app-help` for full usage) that stores build artifacts under the git-ignored root `dist/` directory (`dist/cargo/apps`, overridable via `SPECTRE_TARGET_DIR` or `CARGO_TARGET_DIR`; delete everything cleanly with `make clean` or `rm -rf dist`):
 
 ```sh
 # Check, test, or build a single app (`files`, `settings`, `calendar`, `keyboard`, `wisp`) or `all`
@@ -124,17 +124,17 @@ cargo clean-all
 
 ```sh
 # Core unit & integration tests
-make -C codes/libs/ui/libbhoo check
-make -C codes/libs/ui/libbhoo test
+make -C codes/libs/libbhoo check
+make -C codes/libs/libbhoo test
 
 # Headless Weston + Mesa GLES pixel tests
-make -C codes/libs/ui/libbhoo test-wayland
+make -C codes/libs/libbhoo test-wayland
 
 # Build & serve the Rust-only WASM playground on http://127.0.0.1:8766
-make -C codes/libs/ui/libbhoo serve
+make -C codes/libs/libbhoo serve
 
 # Package WebXDC demo bundles
-make -C codes/libs/ui/libbhoo webxdc-gallery
+make -C codes/libs/libbhoo webxdc-gallery
 ```
 
 ### Wisp Compositor & Remote Viewer
@@ -151,17 +151,17 @@ cargo test --locked --manifest-path codes/utils/wisp_remote_viewer/Cargo.toml
 cargo run --release --locked --manifest-path codes/utils/wisp_remote_viewer/Cargo.toml -- --session poco
 ```
 
-### Mobile NixOS (`codes/os/specrte-nix-f1`)
+### Mobile NixOS (`codes/os/spectre-nix`)
 
 ```sh
 # Fetch pinned upstream sources, evaluate, test, and build Poco F1 images
-make -C codes/os/specrte-nix-f1 test
-make -C codes/os/specrte-nix-f1 eval
-make -C codes/os/specrte-nix-f1 boot-image PANEL=tianma
-make -C codes/os/specrte-nix-f1 build PANEL=tianma
+make -C codes/os/spectre-nix test
+make -C codes/os/spectre-nix eval DEVICE=poco-f1
+make -C codes/os/spectre-nix boot-image DEVICE=poco-f1 PANEL=tianma
+make -C codes/os/spectre-nix build DEVICE=poco-f1 PANEL=tianma
 ```
 
-See [`codes/os/specrte-nix-f1/README.md`](codes/os/specrte-nix-f1/README.md) for diverted Nix store usage, panel selection (`tianma` / `ebbg`), and installation instructions.
+See [`codes/os/spectre-nix/README.md`](codes/os/spectre-nix/README.md) for diverted Nix store usage, panel selection (`tianma` / `ebbg`), Pixel 4a targets, and installation instructions.
 
 ### Shiraz Android Compatibility Layer (`codes/shiraz-core`)
 
@@ -179,9 +179,9 @@ See [`codes/shiraz-core/README.md`](codes/shiraz-core/README.md) for AppImage/Fl
 
 - **App Authoring Guide**: [`docs/writing-spectreos-apps/README.md`](docs/writing-spectreos-apps/README.md)
 - **Apps Overview**: [`codes/apps/README.md`](codes/apps/README.md)
-- **`libbhoo` Documentation**: [`codes/libs/ui/libbhoo/docs/README.md`](codes/libs/ui/libbhoo/docs/README.md)
+- **`libbhoo` Documentation**: [`codes/libs/libbhoo/docs/README.md`](codes/libs/libbhoo/docs/README.md)
 - **Wisp Compositor & Shell Docs**: [`codes/apps/wisp/docs/README.md`](codes/apps/wisp/docs/README.md)
-- **Poco F1 NixOS Docs**: [`codes/os/specrte-nix-f1/docs/README.md`](codes/os/specrte-nix-f1/docs/README.md)
+- **Spectre NixOS Docs**: [`codes/os/spectre-nix/docs/README.md`](codes/os/spectre-nix/docs/README.md)
 - **Utilities**: [`codes/utils/README.md`](codes/utils/README.md)
 - **Tooling Reference**: [`tools/README.md`](tools/README.md)
 - **Freedesktop.org Local Specs**: [`docs/freedesktop/INDEX.md`](docs/freedesktop/INDEX.md)
@@ -191,5 +191,5 @@ See [`codes/shiraz-core/README.md`](codes/shiraz-core/README.md) for AppImage/Fl
 ## Security & Licensing
 
 - **License**: SpectreOS original source code is licensed under the **[GNU GPL v3 (`GPL-3.0-only`)](LICENSE)**.
-- **Embedded & Third-Party Components**: Embedded `codes/apps/wisp/smithay` is MIT-licensed ([`LICENSE.txt`](codes/apps/wisp/smithay/LICENSE.txt)); `codes/os/specrte-nix-f1` integrates MIT-licensed `mobile-nixos` and requires user-supplied proprietary device firmware kept out of Git. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for full upstream attributions and license notices.
+- **Embedded & Third-Party Components**: Embedded `codes/apps/wisp/smithay` is MIT-licensed ([`LICENSE.txt`](codes/apps/wisp/smithay/LICENSE.txt)); `codes/os/spectre-nix` integrates MIT-licensed `mobile-nixos` and requires user-supplied proprietary device firmware kept out of Git. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for full upstream attributions and license notices.
 - **Security Policy**: Report vulnerabilities privately via GitHub Security Advisories as described in [`SECURITY.md`](SECURITY.md).

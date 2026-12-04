@@ -21,8 +21,8 @@ CONFIG = ROOT / 'context/bhoo-review/config.json'
 HOOK = ROOT / 'tools/bhoo-review-hook.py'
 
 
-def config():
-    return json.loads(CONFIG.read_text())
+def config(path=CONFIG):
+    return json.loads(path.read_text())
 
 
 def delta(conf, *args, timeout=60):
@@ -106,7 +106,7 @@ def successful_hook(conf, test, ledger=DEFAULT_LEDGER):
 
 
 def supervise(args):
-    conf = config()
+    conf = config(args.config)
     os.environ['BHOO_REVIEW_LEDGER'] = str(args.ledger.resolve())
     private = Path(conf['data_path']).parent
     private.mkdir(parents=True, exist_ok=True)
@@ -114,6 +114,7 @@ def supervise(args):
     idle = None
     current_app = None
     scan_index = 0
+    retry_send_after = {}
     def stop(*_):
         nonlocal stopping
         stopping = True
@@ -160,6 +161,7 @@ def supervise(args):
                 if any(record.get('running') for record in info):
                     delta(conf, 'app-stop', app)
             while not stopping:
+                sending_attempt = None
                 try:
                     with transaction(args.ledger) as state:
                         tests = list(state['tests'].values())
@@ -173,7 +175,13 @@ def supervise(args):
                             # An acknowledgment may need its worker to be running.
                             # Rotation will retry it; other deliveries can proceed.
                             print('Review acknowledgment pending:', candidate['test_id'], error, file=sys.stderr, flush=True)
-                    ready = next((t for t in tests if t['state'] in ('ready', 'sending')), None)
+                    # An uncertain older send keeps its recovery record, but
+                    # should not prevent new, registered packages from sending.
+                    ready = next((t for t in tests if t['state'] == 'ready'
+                                  and retry_send_after.get(t['test_id'], 0) <= time.monotonic()), None)
+                    if ready is None:
+                        ready = next((t for t in tests if t['state'] == 'sending'
+                                      and retry_send_after.get(t['test_id'], 0) <= time.monotonic()), None)
                     # Send all ready tests without waiting for an earlier decision.
                     # Each app is stopped before a direct account command because
                     # delta holds an exclusive account lock for its worker.
@@ -185,6 +193,7 @@ def supervise(args):
                             state['tests'][reviewed['test_id']].update(deletion='requested', deletion_requested_at=now())
                         print('Recorded review and requested deletion:', reviewed['test_id'], flush=True)
                     elif ready:
+                        sending_attempt = ready['test_id']
                         stop_idle()
                         stop_current()
                         app = ready['app']
@@ -194,7 +203,8 @@ def supervise(args):
                                 raise RuntimeError('Package changed after registration')
                             with transaction(args.ledger) as state:
                                 state['tests'][ready['test_id']]['state'] = 'sending'
-                            records = delta(conf, 'send-webxdc', conf['chat_id'], package_file, '--chat', '--app', app,
+                            target = [conf['contact_id']] if 'contact_id' in conf else [conf['chat_id'], '--chat']
+                            records = delta(conf, 'send-webxdc', *target, package_file, '--app', app,
                                             '--caption', ready['purpose'], timeout=180)
                         else:
                             # Never blindly retry an uncertain send: inspect the saved app binding.
@@ -212,6 +222,7 @@ def supervise(args):
                         with transaction(args.ledger) as state:
                             state['tests'][ready['test_id']].update(state='awaiting_review', message_id=identity['message_id'], sent_at=now())
                         start_app(app)
+                        retry_send_after.pop(sending_attempt, None)
                         print('Sent review and started worker:', ready['test_id'], flush=True)
                     else:
                         # One worker owns the account. Rotate through all reviews;
@@ -229,6 +240,8 @@ def supervise(args):
                     if args.once:
                         break
                 except Exception as error:
+                    if sending_attempt is not None:
+                        retry_send_after[sending_attempt] = time.monotonic() + 300
                     print('Review supervisor:', error, file=sys.stderr, flush=True)
                     if args.once:
                         raise
@@ -253,6 +266,7 @@ def main():
     sub.add_parser('status')
     serve=sub.add_parser('serve')
     serve.add_argument('--once', action='store_true')
+    serve.add_argument('--config', type=Path, default=CONFIG)
     args=parser.parse_args()
     {'package': package, 'status': status, 'serve': supervise}[args.command](args)
 

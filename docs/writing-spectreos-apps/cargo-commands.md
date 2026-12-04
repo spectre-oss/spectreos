@@ -30,6 +30,7 @@ Every command works **app by app** when run inside an app folder (`cd codes/apps
 | `calendar` | `codes/apps/calendar` | `--lib` | `--release --lib` | `calendar` |
 | `keyboard` | `codes/apps/keyboard` | `--features osk` | `--release --features osk` | `keyboard` |
 | `wisp` / `notifications` | `codes/apps/wisp` | `--features wayland` | `--release --features compositor` | `notifications` |
+| `updater` | `codes/apps/updater` | `--features wayland` | `--release --features wayland` | `updater` |
 
 ## Common examples
 
@@ -57,9 +58,9 @@ cargo clean-all all
 
 Because compiling `libbhoo`, `image`, `chrono`, and `smithay` separately inside every app's `target/` directory duplicates gigabytes of artifacts:
 
-- `tools/spectre-xtask` shares one target directory across all apps by default (`/tmp/spectre-apps-target`, or override with `SPECTRE_TARGET_DIR` / `CARGO_TARGET_DIR`).
-- `tools/debug-bhoo-app.py` keeps debug-only `wasm32-unknown-unknown` builds in `/tmp/bhoo-web-debug-target` (override with `BHOO_DEBUG_TARGET_DIR`).
-- `cargo clean-all all` removes both app targets and the debug WASM cache.
+- `tools/spectre-xtask` shares one target directory across all apps by default (`dist/cargo/apps`, or override with `SPECTRE_TARGET_DIR` / `CARGO_TARGET_DIR`).
+- `tools/debug-bhoo-app.py` keeps debug-only `wasm32-unknown-unknown` builds in `dist/web-debug/target` (override with `BHOO_DEBUG_TARGET_DIR`).
+- `cargo clean-all all` removes both app targets and the debug WASM cache (or run `make clean` / `rm -rf dist` at the repository root to wipe all build artifacts and progress).
 
 ## Adding Cargo commands to a new SpectreOS app
 

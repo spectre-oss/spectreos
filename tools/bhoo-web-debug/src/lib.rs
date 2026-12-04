@@ -9,9 +9,6 @@
 use bhoo::*;
 use std::cell::RefCell;
 
-#[cfg(all(feature = "updater", target_arch = "wasm32"))]
-mod updater_keyboard;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AppKind {
     #[cfg(feature = "files")]
@@ -26,6 +23,8 @@ enum AppKind {
     Notifications,
     #[cfg(feature = "updater")]
     Updater,
+    #[cfg(feature = "wallpaper")]
+    Wallpaper,
 }
 
 impl AppKind {
@@ -43,6 +42,8 @@ impl AppKind {
             Self::Notifications => "notifications",
             #[cfg(feature = "updater")]
             Self::Updater => "updater",
+            #[cfg(feature = "wallpaper")]
+            Self::Wallpaper => "wallpaper",
         }
     }
 
@@ -60,9 +61,45 @@ impl AppKind {
         out.push(Self::Notifications);
         #[cfg(feature = "updater")]
         out.push(Self::Updater);
+        #[cfg(feature = "wallpaper")]
+        out.push(Self::Wallpaper);
         out
     }
 }
+
+#[cfg(feature = "notifications")]
+mod mock_wifi;
+
+#[cfg(feature = "notifications")]
+#[path = "../../../codes/apps/bhoo-web/src/contacts_demo.rs"]
+mod contacts_demo;
+
+#[cfg(feature = "notifications")]
+#[derive(Default)]
+struct DebugEmbeddedApps {
+    contacts: Box<contacts_demo::ContactsDemo>,
+}
+
+#[cfg(feature = "notifications")]
+impl wisp::EmbeddedApps for DebugEmbeddedApps {
+    fn render_contacts(&mut self, f: &mut Frame<'_>, bounds: Rect) {
+        self.contacts.show_in(f, bounds);
+    }
+
+    fn open_new_contact(&mut self, f: &mut Frame<'_>) {
+        self.contacts.open_new_contact(f);
+    }
+
+    fn edit_text_for(&self, id: u64) -> &str {
+        self.contacts.edit_text_for(id)
+    }
+
+    fn set_edit_text(&mut self, id: u64, value: &str) -> bool {
+        self.contacts.set_edit_text(id, value);
+        false
+    }
+}
+
 
 struct DebugHost {
     ui: Ui,
@@ -70,6 +107,7 @@ struct DebugHost {
     packet: Vec<u8>,
     apps: Vec<AppKind>,
     active_idx: usize,
+    font_style: usize,
     edit_buf: [u8; 512],
     inject_buf: [u8; 2048],
     state_json: String,
@@ -107,24 +145,25 @@ struct DebugHost {
     keyboard_pressed: bool,
 
     #[cfg(feature = "notifications")]
-    notif_shell: Box<wisp::WispShell>,
+    notif_shell: Box<wisp::WispShell<DebugEmbeddedApps>>,
     #[cfg(feature = "notifications")]
     notif_mode: u32,
+    #[cfg(feature = "notifications")]
+    mock_wifi: mock_wifi::MockWifi,
     #[cfg(feature = "notifications")]
     notif_next_id: u32,
     #[cfg(feature = "notifications")]
     notif_push_queue: Vec<u32>,
     #[cfg(feature = "notifications")]
     notif_gmail_buf: String,
+
     #[cfg(feature = "updater")]
     updater: spectre_updater::UpdaterApp,
     #[cfg(all(feature = "updater", target_arch = "wasm32"))]
-    updater_auth: Option<(
-        u64,
-        spectre_updater::ChannelManifest,
-        spectre_polkit::Prompt,
-        updater_keyboard::PasswordKeyboard,
-    )>,
+    updater_auth: Option<(u64, spectre_updater::ChannelManifest, spectre_polkit::Prompt, updater_keyboard::PasswordKeyboard)>,
+
+    #[cfg(feature = "wallpaper")]
+    wallpaper: spectre_wallpaper::WallpaperApp,
 }
 
 impl DebugHost {
@@ -178,6 +217,7 @@ impl DebugHost {
             packet: Vec::with_capacity(16 * 1024),
             apps,
             active_idx: 0,
+            font_style: 0,
             edit_buf: [0; 512],
             inject_buf: [0; 2048],
             state_json: "{}".into(),
@@ -219,22 +259,30 @@ impl DebugHost {
             #[cfg(feature = "notifications")]
             notif_mode: 0,
             #[cfg(feature = "notifications")]
+            mock_wifi: mock_wifi::MockWifi::default(),
+            #[cfg(feature = "notifications")]
             notif_next_id: 100,
             #[cfg(feature = "notifications")]
             notif_push_queue: vec![1],
             #[cfg(feature = "notifications")]
             notif_gmail_buf: String::new(),
+
             #[cfg(feature = "updater")]
             updater: spectre_updater::UpdaterApp::default(),
             #[cfg(all(feature = "updater", target_arch = "wasm32"))]
             updater_auth: None,
+
+            #[cfg(feature = "wallpaper")]
+            wallpaper: spectre_wallpaper::WallpaperApp::default(),
         }
     }
 
     #[cfg(feature = "notifications")]
     fn configure_notif_mode(&mut self, mode: u32) {
         self.notif_shell = Box::default();
+        self.notif_shell.set_font_style(self.font_style);
         self.notif_mode = mode;
+        self.mock_wifi = mock_wifi::MockWifi::default();
         self.notif_push_queue.clear();
         match mode {
             0 => {
@@ -253,6 +301,10 @@ impl DebugHost {
                 // Lock Screen notification cards + swipe-to-dismiss
                 self.notif_shell.set_capture_preset("lock");
             }
+            #[cfg(target_arch = "wasm32")]
+            4 => self.notif_shell.seed_recents_debug(),
+            5 => self.notif_shell.open_wifi_debug_preview(),
+            6 => self.notif_shell.set_capture_preset("lock_pin"),
             _ => {
                 self.notif_mode = 0;
                 self.notif_push_queue.push(1);
@@ -320,6 +372,10 @@ impl DebugHost {
                 #[cfg(target_arch = "wasm32")]
                 { self.updater_auth = None; }
             }
+            #[cfg(feature = "wallpaper")]
+            Some(AppKind::Wallpaper) => {
+                self.wallpaper = spectre_wallpaper::WallpaperApp::default();
+            }
             None => {}
         }
     }
@@ -350,6 +406,43 @@ pub extern "C" fn debug_select_app(index: u32) {
             h.ui.text_metrics = metrics;
             h.focus_request = 1;
         }
+    });
+}
+
+#[cfg(feature = "notifications")]
+#[unsafe(no_mangle)]
+pub extern "C" fn debug_status_notch(x: f32, width: f32, height: f32, compact_shade_minimal_status: u32) {
+    let notch = (width > 0.0).then_some(bhoo::Rect { x, y: 0.0, width, height });
+    HOST.with_borrow_mut(|h| h.notif_shell.set_status_notch(notch, compact_shade_minimal_status != 0));
+}
+
+#[cfg(feature = "notifications")]
+#[unsafe(no_mangle)]
+pub extern "C" fn debug_status_layout_set(index: u32, dx: f32, dy: f32, sx: f32, sy: f32, hidden: f32) {
+    HOST.with_borrow_mut(|h| h.notif_shell.set_status_layout_preview(index as usize, [dx, dy, sx, sy, hidden]));
+}
+
+#[cfg(feature = "notifications")]
+#[unsafe(no_mangle)]
+pub extern "C" fn debug_status_layout_bound(index: u32, coord: u32) -> f32 {
+    HOST.with_borrow(|h| {
+        h.notif_shell.status_layout_bounds(index as usize)
+            .map_or(f32::NAN, |r| [r.x, r.y, r.width, r.height][coord.min(3) as usize])
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn debug_font_style() -> u32 {
+    HOST.with_borrow(|h| h.font_style as u32)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn debug_set_font_style(index: u32) {
+    HOST.with_borrow_mut(|h| {
+        h.font_style = (index as usize).min(3);
+        h.ui.text_metrics.system_font = bhoo::SystemFont::from_index(h.font_style);
+        #[cfg(feature = "notifications")]
+        h.notif_shell.set_font_style(h.font_style);
     });
 }
 
@@ -384,6 +477,8 @@ pub extern "C" fn debug_back() -> u32 {
             }
             #[cfg(feature = "updater")]
             Some(AppKind::Updater) => h.updater.back(h.last_time),
+            #[cfg(feature = "wallpaper")]
+            Some(AppKind::Wallpaper) => h.wallpaper.back(h.last_time),
             None => false,
         };
         u32::from(handled)
@@ -470,18 +565,15 @@ pub extern "C" fn debug_set_clock(unix_secs: f64, tz_offset_secs: i32) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn debug_font_family_advance(family: u32, code: u32, normal: f32, medium: f32) {
+    HOST.with_borrow_mut(|host| {
+        host.ui.text_metrics.set_family_advance(family, code, normal, medium);
+    });
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn debug_font_advance(code: u32, normal: f32, medium: f32) {
-    if (32..127).contains(&code)
-        && normal.is_finite()
-        && medium.is_finite()
-        && (0.0..=2.0).contains(&normal)
-        && (0.0..=2.0).contains(&medium)
-    {
-        HOST.with_borrow_mut(|h| {
-            h.ui.text_metrics.normal[code as usize - 32] = normal;
-            h.ui.text_metrics.medium[code as usize - 32] = medium;
-        });
-    }
+    debug_font_family_advance(0, code, normal, medium);
 }
 
 #[unsafe(no_mangle)]
@@ -1235,6 +1327,7 @@ pub extern "C" fn debug_frame(
         let dark = (options & 1) != 0;
         let reduced = (options & 2) != 0;
         h.last_time = time;
+        h.ui.text_metrics.system_font = bhoo::SystemFont::from_index(h.font_style);
         h.ui.theme = if dark { Theme::default() } else { Theme::light() };
         h.ui.motion_preference = if reduced {
             MotionPreference::Reduced
@@ -1321,18 +1414,20 @@ pub extern "C" fn debug_frame(
                 &mut h.keyboard_pressed,
             );
             #[cfg(feature = "notifications")]
-            let (notif_shell, notif_mode, notif_next_id, notif_push_queue, notif_gmail_buf) = (
+            let (notif_shell, notif_mode, notif_next_id, notif_push_queue, notif_gmail_buf, mock_wifi) = (
                 &mut h.notif_shell,
                 &mut h.notif_mode,
                 &mut h.notif_next_id,
                 &mut h.notif_push_queue,
                 &mut h.notif_gmail_buf,
+                &mut h.mock_wifi,
             );
-
             #[cfg(feature = "updater")]
             let updater = &mut h.updater;
             #[cfg(all(feature = "updater", target_arch = "wasm32"))]
             let updater_auth = &mut h.updater_auth;
+            #[cfg(feature = "wallpaper")]
+            let wallpaper = &mut h.wallpaper;
 
             ui.frame_into(input, bounds, 0.0, commands, |f| match active {
                 #[cfg(feature = "files")]
@@ -1461,6 +1556,7 @@ pub extern "C" fn debug_frame(
                             history: settings_history,
                             device: settings_device,
                             paint_app_icon: None,
+                            foreground: true,
                         };
                         settings_app.show(
                             f,
@@ -1519,7 +1615,7 @@ pub extern "C" fn debug_frame(
                                 None,
                             ));
                         }
-                        spectre_settings::SettingsAction::JoinWifi(net) => {
+                        spectre_settings::SettingsAction::JoinWifi(net, _) => {
                             frame_bus.push(bus_event_json(
                                 "out",
                                 "dbus-call",
@@ -1606,6 +1702,19 @@ pub extern "C" fn debug_frame(
                                 "/org/spectreos/Shiraz",
                                 "org.spectreos.Shiraz1",
                                 "Refresh",
+                                "{}",
+                                None,
+                            ));
+                        }
+                        spectre_settings::SettingsAction::OpenWallpaperStyle => {
+                            frame_bus.push(bus_event_json(
+                                "out",
+                                "dbus-call",
+                                "session",
+                                "org.spectreos.Wallpaper1",
+                                "/org/spectreos/Wallpaper1",
+                                "org.spectreos.Wallpaper1",
+                                "LaunchPicker",
                                 "{}",
                                 None,
                             ));
@@ -1869,18 +1978,26 @@ pub extern "C" fn debug_frame(
                     #[cfg(target_arch = "wasm32")]
                     notif_shell.set_dark_theme(dark);
 
+                    #[cfg(target_arch = "wasm32")]
                     if *notif_mode == 0 {
-                        #[cfg(target_arch = "wasm32")]
-                        notif_shell.show_heads_up_debug(f, true);
-                        #[cfg(not(target_arch = "wasm32"))]
-                        notif_shell.show(f, bounds.width, bounds.height, input, notif_gmail_buf);
-                    } else {
-                        notif_shell.show(f, bounds.width, bounds.height, input, notif_gmail_buf);
+                        notif_shell.pin_heads_up_debug(time);
+                    }
+                    mock_wifi.advance(notif_shell.wifi_preview_state(), time);
+                    notif_shell.show(f, bounds.width, bounds.height, input, notif_gmail_buf);
+                    let sys = notif_shell.wifi_preview_state();
+                    let previous = mock_wifi.phase(sys);
+                    mock_wifi.advance(sys, time);
+                    if mock_wifi.phase(sys) != previous {
+                        f.continuous(bounds);
                     }
 
                     for cmd in notif_shell.take_host_commands() {
                         frame_logs.push(format!("Wisp::{cmd:?}"));
                         match cmd {
+                            wisp::HostCommand::JoinWifi(network, _) => {
+                                mock_wifi.join(notif_shell.wifi_preview_state(), network.ssid, time);
+                                f.continuous(bounds);
+                            }
                             wisp::HostCommand::NotifyClosed { id, reason } => {
                                 frame_bus.push(bus_event_json(
                                     "out",
@@ -1922,16 +2039,27 @@ pub extern "C" fn debug_frame(
                             }
                         }
                     }
+                    if let Some(deadline) = mock_wifi.deadline() {
+                        f.wake_at(deadline);
+                    }
+                    if *notif_mode == 5 {
+                        let sys = notif_shell.wifi_preview_state();
+                        state_json = format!(
+                            "{{\"mode\":\"wifi-demo\",\"wifiPhase\":\"{}\",\"wifiEnabled\":{},\"wifiConnected\":{},\"wifiName\":\"{}\"}}",
+                            mock_wifi.phase(sys), sys.wifi_enabled, sys.wifi_connected, json_esc(&sys.wifi_name),
+                        );
+                    } else {
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            state_json = notif_shell.debug_notifications_state_json(*notif_mode, time);
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            state_json = "{\"app\":\"notifications\"}".into();
+                        }
+                    }
                     for hap in notif_shell.drain_haptics() {
                         frame_logs.push(format!("Haptic::{hap:?}"));
-                    }
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        state_json = notif_shell.debug_notifications_state_json(*notif_mode, time);
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        state_json = "{\"app\":\"notifications\"}".into();
                     }
                 }
 
@@ -2028,6 +2156,133 @@ pub extern "C" fn debug_frame(
                     }
                 }
 
+                #[cfg(feature = "wallpaper")]
+                Some(AppKind::Wallpaper) => {
+                    let act = wallpaper.show(f, bounds);
+                    match &act {
+                        spectre_wallpaper::WallpaperAction::None => {}
+                        spectre_wallpaper::WallpaperAction::ApplyPreset {
+                            request_id,
+                            index,
+                            destination,
+                        } => {
+                            frame_bus.push(bus_event_json(
+                                "out",
+                                "dbus-call",
+                                "session",
+                                "org.spectreos.Wallpaper1",
+                                "/org/spectreos/Wallpaper1",
+                                "org.spectreos.Wallpaper1",
+                                "SetPreset",
+                                &format!("{{\"index\":{index},\"destination\":\"{destination:?}\"}}"),
+                                None,
+                            ));
+                            wallpaper.apply_event(
+                                spectre_wallpaper::WorkerEvent::ApplySucceeded {
+                                    request_id: *request_id,
+                                    destination: *destination,
+                                    summary: format!("Preset #{index} applied"),
+                                },
+                                time,
+                            );
+                        }
+                        spectre_wallpaper::WallpaperAction::ApplyPhoto {
+                            request_id,
+                            path,
+                            destination,
+                            ..
+                        } => {
+                            frame_bus.push(bus_event_json(
+                                "out",
+                                "dbus-call",
+                                "session",
+                                "org.spectreos.Wallpaper1",
+                                "/org/spectreos/Wallpaper1",
+                                "org.spectreos.Wallpaper1",
+                                "SetImage",
+                                &format!(
+                                    "{{\"path\":\"{}\",\"destination\":\"{destination:?}\"}}",
+                                    json_esc(path)
+                                ),
+                                None,
+                            ));
+                            wallpaper.apply_event(
+                                spectre_wallpaper::WorkerEvent::ApplySucceeded {
+                                    request_id: *request_id,
+                                    destination: *destination,
+                                    summary: "Photo applied".into(),
+                                },
+                                time,
+                            );
+                        }
+                        spectre_wallpaper::WallpaperAction::ApplyLive {
+                            request_id,
+                            id,
+                            destination,
+                        } => {
+                            frame_bus.push(bus_event_json(
+                                "out",
+                                "dbus-call",
+                                "session",
+                                "org.spectreos.Wallpaper1",
+                                "/org/spectreos/Wallpaper1",
+                                "org.spectreos.Wallpaper1",
+                                "SetLiveWallpaper",
+                                &format!(
+                                    "{{\"id\":\"{}\",\"destination\":\"{destination:?}\"}}",
+                                    json_esc(id)
+                                ),
+                                None,
+                            ));
+                            wallpaper.apply_event(
+                                spectre_wallpaper::WorkerEvent::ApplySucceeded {
+                                    request_id: *request_id,
+                                    destination: *destination,
+                                    summary: format!("Live wallpaper {id} active"),
+                                },
+                                time,
+                            );
+                        }
+                        spectre_wallpaper::WallpaperAction::SavePrefs(_) => {
+                            frame_bus.push(bus_event_json(
+                                "out",
+                                "dbus-signal",
+                                "session",
+                                "org.spectreos.Wallpaper1",
+                                "/org/spectreos/Wallpaper1",
+                                "org.spectreos.Wallpaper1",
+                                "ColorsChanged",
+                                "{\"source\":\"prefs\"}",
+                                None,
+                            ));
+                        }
+                        spectre_wallpaper::WallpaperAction::LoadPhoto { path, .. } => {
+                            frame_bus.push(bus_event_json(
+                                "out",
+                                "dbus-call",
+                                "session",
+                                "org.freedesktop.portal.Desktop",
+                                "/org/freedesktop/portal/desktop",
+                                "org.freedesktop.portal.FileChooser",
+                                "OpenFile",
+                                &format!("{{\"path\":\"{}\"}}", json_esc(path)),
+                                None,
+                            ));
+                        }
+                    }
+                    if !matches!(act, spectre_wallpaper::WallpaperAction::None) {
+                        frame_logs.push(format!("Wallpaper::{act:?}"));
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        state_json = wallpaper.debug_state_json();
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        state_json = "{\"app\":\"wallpaper\"}".into();
+                    }
+                }
+
                 None => {
                     f.label("No apps enabled in bhoo-web-debug Cargo features.");
                 }
@@ -2050,315 +2305,17 @@ pub extern "C" fn debug_frame(
             h.push_bus_raw(bus_ev);
         }
         h.state_json = state_json;
+        #[cfg(feature = "notifications")]
+        if matches!(h.active_kind(), Some(AppKind::Notifications)) {
+            h.font_style = h.notif_shell.font_style();
+        }
 
         encode_packet(&h.ui, &h.commands, h.active_idx as u32, &mut h.packet);
         h.packet.as_ptr() as usize as u32
     })
 }
 
-fn u32v(out: &mut Vec<u8>, v: u32) {
-    out.extend_from_slice(&v.to_le_bytes());
-}
-fn f32v(out: &mut Vec<u8>, v: f32) {
-    out.extend_from_slice(&v.to_le_bytes());
-}
-fn rect(out: &mut Vec<u8>, b: Rect) {
-    for v in [b.x, b.y, b.width, b.height] {
-        f32v(out, v);
-    }
-}
-fn color(out: &mut Vec<u8>, c: Color) {
-    out.extend_from_slice(&[c.0, c.1, c.2, c.3]);
-}
-fn string(out: &mut Vec<u8>, s: &str) {
-    u32v(out, s.len() as u32);
-    out.extend_from_slice(s.as_bytes());
-    while !out.len().is_multiple_of(4) {
-        out.push(0);
-    }
-}
-
-fn encode_packet(ui: &Ui, commands: &[DrawCommand], scene: u32, packet: &mut Vec<u8>) {
-    packet.clear();
-    u32v(packet, 0x42484f4f);
-    u32v(packet, 1);
-    u32v(packet, commands.len() as u32);
-    u32v(packet, u32::from(ui.needs_redraw()));
-    packet.extend_from_slice(&ui.next_wakeup().unwrap_or(-1.0).to_le_bytes());
-    u32v(packet, ui.semantics().len() as u32);
-    u32v(packet, scene);
-    for command in commands {
-        match command {
-            DrawCommand::Clear(c) => {
-                u32v(packet, 0);
-                color(packet, *c);
-            }
-            DrawCommand::Outline {
-                bounds,
-                radius,
-                width,
-                color: c,
-            } => {
-                u32v(packet, 19);
-                rect(packet, *bounds);
-                f32v(packet, *radius);
-                f32v(packet, *width);
-                color(packet, *c);
-            }
-            DrawCommand::Ellipse { bounds, color: c } => {
-                u32v(packet, 18);
-                rect(packet, *bounds);
-                color(packet, *c);
-            }
-            DrawCommand::RoundedRect {
-                bounds,
-                radius,
-                color: c,
-            } => {
-                u32v(packet, 1);
-                rect(packet, *bounds);
-                f32v(packet, *radius);
-                color(packet, *c);
-            }
-            DrawCommand::Text {
-                bounds,
-                text,
-                color: c,
-                style,
-            } => {
-                u32v(packet, 9);
-                rect(packet, *bounds);
-                color(packet, *c);
-                f32v(packet, style.size);
-                let family_bits = match style.family {
-                    FontFamily::System | FontFamily::Sans => 0_u32,
-                    FontFamily::Serif => 1_u32,
-                    FontFamily::Monospace => 2_u32,
-                };
-                u32v(
-                    packet,
-                    u32::from(style.weight)
-                        | (u32::from(style.align) << 16)
-                        | (u32::from(style.italic) << 24)
-                        | (family_bits << 25),
-                );
-                f32v(packet, style.padding);
-                f32v(packet, style.letter_spacing);
-                string(packet, text);
-            }
-            DrawCommand::Shadow {
-                bounds,
-                radius,
-                offset,
-                blur,
-                spread,
-                color: c,
-            } => {
-                u32v(packet, 10);
-                rect(packet, *bounds);
-                f32v(packet, *radius);
-                f32v(packet, offset[0]);
-                f32v(packet, offset[1]);
-                f32v(packet, *blur);
-                f32v(packet, *spread);
-                color(packet, *c);
-            }
-            DrawCommand::Ripple {
-                bounds,
-                corner_radius,
-                center,
-                radius,
-                color: c,
-                soft,
-            } => {
-                u32v(packet, if *soft { 5 } else { 11 });
-                rect(packet, *bounds);
-                f32v(packet, *corner_radius);
-                f32v(packet, center[0]);
-                f32v(packet, center[1]);
-                f32v(packet, *radius);
-                color(packet, *c);
-            }
-            DrawCommand::Line {
-                from,
-                to,
-                width,
-                color: c,
-            } => {
-                u32v(packet, 8);
-                for v in [from[0], from[1], to[0], to[1], *width] {
-                    f32v(packet, v);
-                }
-                color(packet, *c);
-            }
-            DrawCommand::Polyline {
-                points,
-                count,
-                width,
-                color: c,
-            } => {
-                u32v(packet, 17);
-                for p in points {
-                    f32v(packet, p[0]);
-                    f32v(packet, p[1]);
-                }
-                u32v(packet, u32::from(*count));
-                f32v(packet, *width);
-                color(packet, *c);
-            }
-            DrawCommand::Arc {
-                bounds,
-                start,
-                sweep,
-                stroke,
-                color: c,
-                rounded,
-            } => {
-                u32v(packet, if *rounded { 7 } else { 12 });
-                rect(packet, *bounds);
-                f32v(packet, *start);
-                f32v(packet, *sweep);
-                f32v(packet, *stroke);
-                color(packet, *c);
-            }
-            DrawCommand::Loading {
-                bounds,
-                sample,
-                color: c,
-            } => {
-                u32v(packet, 6);
-                color(packet, *c);
-                u32v(packet, bhoo::loading::loading_curve_count(sample.shape) as u32);
-                bhoo::loading::loading_cubics(*bounds, *sample, |curve| {
-                    for p in curve {
-                        f32v(packet, p);
-                    }
-                });
-            }
-            DrawCommand::Image {
-                bounds,
-                uv,
-                radius,
-                color: c,
-                image,
-            } => {
-                u32v(packet, 16);
-                rect(packet, *bounds);
-                for p in uv {
-                    f32v(packet, *p);
-                }
-                f32v(packet, *radius);
-                color(packet, *c);
-                u32v(packet, image.id());
-                u32v(packet, image.width());
-                u32v(packet, image.height());
-                u32v(packet, image.pixels().as_ptr() as usize as u32);
-            }
-            DrawCommand::Shape {
-                bounds,
-                index,
-                color: c,
-                rotation,
-            } => {
-                let Some(shape) = bhoo::shape_data(*index as usize) else {
-                    continue;
-                };
-                u32v(packet, 15);
-                color(packet, *c);
-                rect(packet, bhoo::shape_clip_bounds(*bounds, *rotation));
-                u32v(packet, shape.contours.len().saturating_sub(1) as u32);
-                let size = bounds.width.min(bounds.height);
-                let x = bounds.x + (bounds.width - size) / 2.0;
-                let y = bounds.y + (bounds.height - size) / 2.0;
-                let (sin, cos) = rotation.sin_cos();
-                for contour in shape.contours.windows(2) {
-                    let points = &shape.points[contour[0] as usize..contour[1] as usize];
-                    u32v(packet, points.len() as u32);
-                    for p in points {
-                        let px = p[0] - 0.5;
-                        let py = p[1] - 0.5;
-                        f32v(packet, x + (0.5 + px * cos - py * sin) * size);
-                        f32v(packet, y + (0.5 + px * sin + py * cos) * size);
-                    }
-                }
-            }
-            DrawCommand::PushClip(b) => {
-                u32v(packet, 3);
-                rect(packet, *b);
-            }
-            DrawCommand::PopClip => u32v(packet, 4),
-            DrawCommand::PushScaleY { origin, scale } => {
-                u32v(packet, 13);
-                f32v(packet, *origin);
-                f32v(packet, *scale);
-            }
-            DrawCommand::PopScaleY => u32v(packet, 14),
-            DrawCommand::PushTransform {
-                origin,
-                translate,
-                scale,
-                rotation_rad,
-            } => {
-                u32v(packet, 20);
-                for v in [
-                    origin[0],
-                    origin[1],
-                    translate[0],
-                    translate[1],
-                    scale[0],
-                    scale[1],
-                    *rotation_rad,
-                ] {
-                    f32v(packet, v);
-                }
-            }
-            DrawCommand::PushProjective { matrix } => {
-                u32v(packet, 25);
-                for value in matrix.iter().flatten() {
-                    f32v(packet, *value);
-                }
-            }
-            DrawCommand::PopTransform => u32v(packet, 21),
-            DrawCommand::PushLayer { bounds, alpha } => {
-                u32v(packet, 22);
-                rect(packet, *bounds);
-                f32v(packet, *alpha);
-            }
-            DrawCommand::PushRoundedLayer { bounds, radius } => {
-                u32v(packet, 24);
-                rect(packet, *bounds);
-                f32v(packet, *radius);
-            }
-            DrawCommand::PopLayer => u32v(packet, 23),
-        }
-    }
-    for node in ui.semantics() {
-        packet.extend_from_slice(&node.id.to_le_bytes());
-        u32v(packet, node.part);
-        u32v(packet, node.role as u32);
-        rect(packet, node.bounds);
-        u32v(
-            packet,
-            u32::from(node.enabled)
-                | (u32::from(node.focused) << 1)
-                | (u32::from(node.selected) << 2)
-                | (u32::from(node.invalid) << 3)
-                | (u32::from(node.filled) << 4)
-                | (u32::from(node.required) << 5),
-        );
-        u32v(
-            packet,
-            match node.checked {
-                None => 0,
-                Some(CheckState::Unchecked) => 1,
-                Some(CheckState::Checked) => 2,
-                Some(CheckState::Mixed) => 3,
-            },
-        );
-        f32v(packet, node.value.unwrap_or(f32::NAN));
-        let range = node.range.unwrap_or([f32::NAN; 2]);
-        f32v(packet, range[0]);
-        f32v(packet, range[1]);
-        string(packet, &node.label);
-    }
-}
+#[cfg(all(feature = "updater", target_arch = "wasm32"))]
+mod updater_keyboard;
+mod packet;
+use packet::encode_packet;

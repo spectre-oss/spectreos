@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>MotionLayout frame comparison</title>
+<style>
+  body { color-scheme: dark; font: 16px system-ui; margin: 24px auto; max-width: 860px; padding: 0 16px; }
+  label, output { display: block; margin: 12px 0; }
+  input { width: min(100%, 400px); }
+  #frames { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  figure { margin: 0; }
+  canvas { image-rendering: pixelated; width: 100%; aspect-ratio: 1; background: #17191d; }
+  p { line-height: 1.5; }
+</style>
+<h1>MotionLayout frame comparison</h1>
+<label>Case <select id="cases"></select></label>
+<label>Progress <input id="frame" type="range" min="0" value="0" step="1"></label>
+<output id="summary" aria-live="polite"></output>
+<div id="frames">
+  <figure><canvas id="android"></canvas><figcaption>AndroidX on Waydroid</figcaption></figure>
+  <figure><canvas id="bhoo"></canvas><figcaption>libbhoo</figcaption></figure>
+  <figure><canvas id="diff"></canvas><figcaption>Pixels outside channel tolerance</figcaption></figure>
+</div>
+<p id="threshold"></p>
+<script type="module">
+const el = id => document.getElementById(id);
+const {metadata, report, artifacts} = /* INSERT_REPORT_DATA */;
+try {
+  const {size, steps, cases} = metadata;
+  const images = await Promise.all(artifacts.map(async ([id, path]) => {
+    const canvas = el(id);
+    canvas.width = canvas.height = size;
+    const image = new Image();
+    image.src = path;
+    await image.decode();
+    return [canvas.getContext("2d"), image];
+  }));
+  for (const [index, name] of cases.entries()) {
+    const result = report.stats[index];
+    el("cases").add(new Option(`${name.replaceAll("_", " ")} (${result.outsideTolerance}/${steps} over threshold)`, index));
+  }
+  el("frame").max = steps - 1;
+  el("threshold").textContent = `A frame is over threshold when more than ${report.maxChangedPixels} pixels differ by over 16 in any RGB channel. The frames are sampled at matched progress values.`;
+  function show() {
+    const col = Number(el("cases").value);
+    const row = Number(el("frame").value);
+    const result = report.stats[col].frames[row];
+    for (const [context, image] of images) {
+      context.drawImage(image, col * size, row * size, size, size, 0, 0, size, size);
+    }
+    el("summary").value = `${(result.progress * 100).toFixed(2)}% progress · ${result.changedPixels} pixels changed`;
+  }
+  el("cases").addEventListener("change", show);
+  el("frame").addEventListener("input", show);
+  show();
+} catch (error) {
+  el("summary").value = "Could not load comparison data. The report data may be incomplete.";
+  console.error(error);
+}
+</script>

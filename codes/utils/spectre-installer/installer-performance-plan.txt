@@ -1,0 +1,130 @@
+SPECTREOS INSTALLER FRAME-RATE HANDOFF
+=====================================
+
+Goal
+----
+Reproduce the low frame rate on the affected laptop, identify the
+limiting stage, and verify a fix in the native installer. The report
+does not identify the build or graphics hardware. Confirm both first,
+including whether the user launched the Wayland binary or web preview.
+This plan is based on source inspection. Laptop timings are pending.
+
+Source map (paths relative to /home/spectre/spectreos)
+----------------------------------------------------
+codes/utils/spectre-installer/
+  README.md, Cargo.toml, .cargo/config.toml
+    Local preview, build features, and browser smoke instructions.
+  src/wayland.rs
+    Native entry point. Parses --preview and --smoke-test.
+  src/native.rs
+    run, View::draw, and Production::poll. Supplies the background
+    shader, builds the wizard, and schedules wakeups. Normal motion
+    requests a wake after 1/30 s. Page transitions, progress, and
+    Fastboot checks have additional scheduling needs.
+  src/aurora.frag
+    Native per-pixel background with noise, star loops, and reflection.
+  src/web.rs, web/app.js, web/aurora.js, test/web-smoke.mjs
+    Separate browser path. Aurora renders at 0.55x CSS dimensions and
+    throttles draws. The smoke test checks behavior.
+  src/usb.rs, src/release.rs, src/cached_image.rs
+    Inspect if stalls correlate with phone detection or release/image
+    preparation. The native Fastboot probe already runs on a worker.
+codes/libs/libbhoo/src/platform/window.rs
+    Active native Winit/EGL window runner. Inspect Graphics setup,
+    App::draw, and about_to_wait for redraw, render, and swap timing.
+codes/libs/libbhoo/src/platform/gles/mod.rs
+    render_at, background pass, atlas uploads, and RenderStats.
+    The background currently draws directly at physical window size.
+.github/workflows/installer-release.yml
+    Packaged Linux build and CI Wayland smoke check.
+
+1. Reproduce on the laptop
+--------------------------
+- Record build version/checksum, source revision and relevant local
+  diffs, CPU/GPU, active EGL GL_RENDERER and GL_VERSION, compositor,
+  display refresh, power mode, window logical and physical dimensions,
+  and scaling. Query the actual installer GL context if needed. The
+  GPU model alone cannot identify software rendering.
+- Launch the affected binary as originally used, then run its
+  --preview mode to isolate UI behavior. For a local release baseline:
+
+    cd /home/spectre/spectreos/codes/utils/spectre-installer
+    cargo build --locked --release --bin spectre-installer-wayland --features native-wayland
+    ./target/release/spectre-installer-wayland --preview
+
+  The workflow and README describe the bundled-nix production build.
+  Compare local baseline and candidate using the same build features.
+- Keep the phone disconnected for frame-rate tests. Leave BHOO_CAPTURE
+  unset. --smoke-test exits after about 1.45 seconds and changes redraw
+  behavior, so reserve it for functional and screenshot verification.
+- Warm each configuration for 5 seconds and repeat each run 3 times.
+  Use 30 seconds for idle Intro, an identical sequence of resize,
+  search, transitions and scrolling, and the complete simulated install
+  including slideshow drag, log toggle and completion. Record startup
+  separately from warm runs. Test the reported display configuration
+  and one smaller physical window, keeping power and compositor fixed.
+
+2. Instrument and isolate
+-------------------------
+- Add opt-in buffered monotonic timestamps and dump them once per run.
+  In App::draw time input-to-draw, ui.frame_into, renderer.render_at,
+  and swap_buffers separately. In about_to_wait record wake deadline
+  versus actual redraw. Count draw commands and collect RenderStats
+  where available. Record CPU use and GPU busy time where available.
+- Measure GPU background and foreground with asynchronous timer
+  queries if the driver supports them. CPU submission and swap timing
+  can include driver queueing or vsync waits. Avoid glFinish, per-frame
+  logging, screenshots and blocking readbacks in the timed runs.
+- Record compositor presentation timestamps if available. Otherwise
+  label intervals as swap completion and use them as a proxy. Report
+  p50/p95/p99 intervals, largest stall, missed cadence, and input to
+  first visible response where measurable. Score idle and interactions
+  separately against their intended cadence. Idle Aurora targets about
+  30 Hz (33.3 ms). Refresh-rate interactions have 16.7 ms at 60 Hz
+  where the relevant animation requests redraws at that rate.
+- A/B the same build with temporary switches for normal Aurora,
+  shader bypass with identical wakeups, and frozen Aurora. Freezing
+  time alone still executes the shader. Also test actual reduced
+  motion and compare smaller/larger physical pixel counts. If the
+  browser is affected, capture a Chromium performance trace for the
+  same flow and repeat with web/aurora.js disabled. Its smoke test is
+  a functional check.
+
+3. Fix the measured bottleneck
+------------------------------
+- If Aurora pass cost dominates, render it into a smaller texture
+  and upscale it in a cheap composite before drawing the full-resolution
+  UI. Try 0.5x and 0.7x physical dimensions and compare against full
+  size. Preserve aspect ratio. Reuse the texture between Aurora updates
+  and recreate it on physical resize/scale change. Cache the static
+  reduced-motion frame. Check image quality and graphics state after
+  compositing. Start with an installer opt-in if the renderer changes.
+- If the active renderer is software unexpectedly, inspect the release
+  environment, EGL selection, driver loading, and render-node access.
+  Compare the packaged and local binaries in the same session before
+  choosing a driver fix or adding a cheap software-rendering fallback.
+- If UI build or upload dominates, profile View::draw and atlas activity.
+  Cache stable text measurement or artwork only where traces show work
+  repeating. If wake/swap pacing dominates, align Aurora deadlines with
+  presentation and decouple background cadence from input and wizard
+  animation. Preserve wakes for preview progress, worker results, and
+  close handling during installation.
+- If stalls occur only during real preparation, use timing around the
+  worker/result boundary and an offline fixture or private store to
+  reproduce contention. Avoid flashing for performance verification.
+
+4. Verify and hand back
+-----------------------
+- Repeat the laptop matrix with baseline and candidate, using the same
+  instrumentation. Proposed target is at least 95% of Aurora intervals
+  within the intended interval plus one display refresh, with no
+  recurring stalls above 100 ms. Evaluate transitions and input latency
+  separately against baseline and report p95/p99 and visible stutter.
+- Run the native smoke flow and verify all preview pages, resizing,
+  scale changes, reduced motion, search, progress, slideshow drag,
+  log expansion, completion and Start over. Check idle CPU/GPU use.
+  Run the browser smoke check if browser code changes. If shared
+  libbhoo code changes, follow the repository's Bhoo requirements
+  and exercise another native caller before handing back.
+- Deliver raw timings, reproduction commands, a before/after table,
+  the measured cause and fix, and any remaining hardware limitations.

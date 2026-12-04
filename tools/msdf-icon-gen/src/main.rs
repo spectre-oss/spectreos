@@ -1,8 +1,8 @@
 //! Generates resolution-independent 48x48 MSDF (Multi-Channel Signed Distance Field)
 //! data for all 68 bundled Google Material Symbols Outlined icons in `libbhoo`.
 //!
-//! Input:  `codes/libs/ui/libbhoo/assets/material-system/<name>_24px.svg`
-//! Output: `codes/libs/ui/libbhoo/assets/material-system/icons.msdf`
+//! Input:  `codes/libs/libbhoo/assets/material-system/<name>_24px.svg`
+//! Output: `codes/libs/libbhoo/assets/material-system/icons.msdf`
 //!
 //! Binary format:
 //! - Bytes 0..4:   magic `b"MSDF"`
@@ -338,7 +338,7 @@ fn main() {
         .parent()
         .unwrap()
         .to_path_buf();
-    let assets_dir = root.join("codes/libs/ui/libbhoo/assets/material-system");
+    let assets_dir = root.join("codes/libs/libbhoo/assets/material-system");
     let out_path = assets_dir.join("icons.msdf");
 
     // Map SVG viewBox="0 -960 960 960" exactly onto MSDF texel centers [0.5 .. SIZE - 0.5]

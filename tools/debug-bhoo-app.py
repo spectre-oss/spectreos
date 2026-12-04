@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEBUG_CRATE = ROOT / "tools" / "bhoo-web-debug"
 WEB_DIR = DEBUG_CRATE / "web"
 PAINTER_JS = ROOT / "codes" / "apps" / "bhoo-web" / "site" / "canvas-painter.js"
-ALL_APPS = ("files", "settings", "calendar", "keyboard", "notifications", "updater")
+ALL_APPS = ("files", "settings", "calendar", "keyboard", "notifications", "updater", "wallpaper")
 
 
 def parse_apps(raw: str) -> list[str]:
@@ -54,7 +54,7 @@ def default_target_dir() -> Path:
     env = os.environ.get("BHOO_DEBUG_TARGET_DIR") or os.environ.get("CARGO_TARGET_DIR")
     if env:
         return Path(env)
-    return Path("/tmp/bhoo-web-debug-target")
+    return ROOT / "dist" / "web-debug" / "target"
 
 
 def wasm_output_path(target_dir: Path, release: bool) -> Path:
@@ -239,7 +239,10 @@ for (const app of expectedApps) {
   if (!listed.includes(app)) throw new Error(`Missing app '${app}' in WASM (${listed})`);
 }
 globalThis.ImageData = class { constructor(d,w,h){ this.data=d; this.width=w; this.height=h; } };
-globalThis.OffscreenCanvas = class { constructor(w,h){ this.width=w; this.height=h; } getContext(){ return { putImageData(){} }; } };
+globalThis.OffscreenCanvas = class {
+  constructor(w,h){ this.width=w; this.height=h; }
+  getContext(){ return { putImageData: image => { this.image = image; } }; }
+};
 const fakeCtx = new Proxy({
   save(){}, restore(){}, beginPath(){}, closePath(){}, moveTo(){}, lineTo(){}, bezierCurveTo(){},
   quadraticCurveTo(){}, arc(){}, ellipse(){}, rect(){}, roundRect(){}, fill(){}, stroke(){}, clip(){},
@@ -247,6 +250,26 @@ const fakeCtx = new Proxy({
   drawImage(){}, createRadialGradient(){ return { addColorStop(){} }; },
   measureText(t){ return { width: t.length * 7 }; }, fillText(){},
 }, { set(o,k,v){ o[k]=v; return true; } });
+// A hot reload may reuse an image ID for different pixels.
+const imagePacket = new Uint8Array(92);
+const imageView = new DataView(imagePacket.buffer);
+for (const [at, value] of [[0, 0x42484f4f], [4, 1], [8, 1], [32, 16],
+    [76, 1], [80, 1], [84, 1]]) imageView.setUint32(at, value, true);
+for (const at of [44, 48, 60, 64]) imageView.setFloat32(at, 1, true);
+imagePacket.set([255, 255, 255, 255], 72);
+const drawImageFrom = red => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  new Uint8Array(memory.buffer).set([red, 0, 0, 255]);
+  let paintedRed;
+  const ctx = Object.create(fakeCtx);
+  Object.defineProperty(ctx, 'drawImage', { value: surface => { paintedRed = surface.image.data[0]; } });
+  paintPacket(ctx, { memory }, imagePacket, [0, 0, 1, 1], [0, 0, 1, 1]);
+  return paintedRed;
+};
+if (drawImageFrom(80) !== 80 || drawImageFrom(160) !== 160) {
+  throw new Error('Canvas painter reused an image across WASM instances');
+}
+
 for (let i = 0; i < listed.length; i++) {
   eng.debug_select_app(i);
   const ptr = eng.debug_frame(400, 832, 1.0, NaN, NaN, 0, 0, 0, 1);
@@ -291,7 +314,7 @@ def main() -> None:
         "--target-dir",
         type=Path,
         default=default_target_dir(),
-        help="Cargo target directory (defaults to /tmp/bhoo-web-debug-target)",
+        help="Cargo target directory (defaults to dist/web-debug/target)",
     )
     args = parser.parse_args()
 
@@ -413,7 +436,7 @@ def main() -> None:
                 self.wfile.write(data)
                 return
             if clean in {"/bhoo-web/canvas-painter.js", "/bhoo-web/projective-mesh.mjs"}:
-                data = PAINTER_JS.with_name(Path(clean).name).read_bytes()
+                data = (PAINTER_JS if clean.endswith("canvas-painter.js") else PAINTER_JS.with_name("projective-mesh.mjs")).read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/javascript; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))

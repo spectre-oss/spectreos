@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SpectreOS docs & landing site generator. Pure Node.js (>=20), zero dependencies.
 //
-//   node scripts/build.mjs                  -> landing/dist, BASE_PATH=/
+//   node scripts/build.mjs                  -> <repo>/dist/landing, BASE_PATH=/
 //   BASE_PATH=/spectreos/ node scripts/build.mjs -> subpath build
 //   OUT_DIR=/tmp/site node scripts/build.mjs
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { stripTags, escapeHtml } from './lib/markdown.mjs';
-import { LANDING_DIR, SITE_ORIGIN, gitShortSha } from './lib/repo.mjs';
+import { LANDING_DIR, REPO_ROOT, SITE_ORIGIN, gitShortSha } from './lib/repo.mjs';
 import { renderDocument, faviconSvg } from './lib/layout.mjs';
 import { buildPages, flatNav, NAV, LINK_MAP, PageBuilder } from './lib/pages.mjs';
 
@@ -43,7 +43,7 @@ function searchEntries(page, body, base) {
 
 export function build({ base: baseIn, outDir: outIn, quiet = false } = {}) {
   const base = normalizeBase(baseIn ?? process.env.BASE_PATH);
-  const outDir = path.resolve(outIn ?? process.env.OUT_DIR ?? path.join(LANDING_DIR, 'dist'));
+  const outDir = path.resolve(outIn ?? process.env.OUT_DIR ?? path.join(REPO_ROOT, 'dist', 'landing'));
   const t0 = performance.now();
   const warnings = [];
   const env = { base, linkMap: LINK_MAP, warnings };

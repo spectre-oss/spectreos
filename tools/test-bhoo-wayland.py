@@ -12,7 +12,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CRATE = ROOT / "codes/libs/ui/libbhoo"
+CRATE = ROOT / "codes/libs/libbhoo"
 
 
 def check_capture(path, scale, example):

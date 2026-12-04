@@ -47,3 +47,17 @@ Then open **http://127.0.0.1:8768/?app=files** or **http://127.0.0.1:8768/?app=n
 1. Add an optional dependency + feature in `tools/bhoo-web-debug/Cargo.toml` with `default-features = false`.
 2. Add an entry in `tools/bhoo-web-debug/src/lib.rs` (render frame, optional `back()`, `edit_text()`, `set_edit_text()`, `debug_state_json()`).
 3. Add its feature name to `ALL_APPS` in `tools/debug-bhoo-app.py`.
+
+## Preview status-bar layout changes
+
+Open the **Notifications** app and choose **Edit layout** beside **Bounds**.
+Click a box or use the picker to select an item. Drag the box to move it,
+drag its corner to resize, or hold Shift while resizing to keep its proportions.
+Hold Shift to see the nearest gaps, including the notch when it is in range.
+Hover a particular item or the notch to measure directly to it. Shift-drag to
+snap matching edges or centers within six logical pixels.
+Delete hides the selection. Ctrl+Z or the Undo button reverses the last edit.
+Use the picker to restore a hidden item. **Copy changes** exports the viewport,
+original and proposed bounds, movement, scale, and visibility as JSON. Drafts
+are held in the browser tab per device and viewport. **Reset layout** clears
+the current draft. The editor previews the regular Wisp status bar.

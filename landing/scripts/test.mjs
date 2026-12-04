@@ -4,7 +4,7 @@
 // 1. Unit checks for the Markdown compiler and link rewriting.
 // 2. Builds the site for BASE_PATH=/ (CLI entry point) and BASE_PATH=/spectreos/ (API).
 // 3. Verifies pages, assets, search index, 404, .nojekyll, internal links + anchors,
-//    unresolved placeholders, file:// links and the .gitignore rule for landing/dist.
+//    unresolved placeholders, file:// links and the .gitignore rule for dist/landing.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -210,7 +210,7 @@ function validate(base, outDir, label) {
   check(home.includes('api.github.com/repos/spectre-oss/spectreos/releases'), 'home embeds the GitHub Releases API endpoint for live fetch');
   const releases = fs.readFileSync(path.join(outDir, 'docs/releases/index.html'), 'utf8');
   check(releases.includes('id="live-releases-widget"') && releases.includes('spectref1-v'), 'releases page has the live explorer and per-component tags');
-  const f1Version = fs.readFileSync(path.join(REPO_ROOT, 'codes/os/specrte-nix-f1/VERSION'), 'utf8').trim();
+  const f1Version = fs.readFileSync(path.join(REPO_ROOT, 'codes/os/spectre-nix/VERSION'), 'utf8').trim();
   check(releases.includes(`<code>${f1Version}</code>`), `Spectre NixOS version is read from VERSION (${f1Version})`);
   const asset = fs.readFileSync(path.join(outDir, 'assets/style.css'), 'utf8');
   check(asset.includes('[data-theme="light"]') && asset.includes('[data-theme="dark"]'), 'stylesheet defines dark and light themes');
@@ -246,18 +246,18 @@ try {
   validate('/docs-site/', path.join(tmp, 'odd'), 'custom base build');
 
   section('Repository hygiene');
-  const gi = fs.readFileSync(path.join(LANDING_DIR, '.gitignore'), 'utf8').split(/\r?\n/).map((l) => l.trim());
-  check(gi.some((l) => l === 'dist' || l === 'dist/' || l === '/dist' || l === '/dist/'), 'landing/.gitignore ignores dist/');
+  const gi = fs.readFileSync(path.join(REPO_ROOT, '.gitignore'), 'utf8').split(/\r?\n/).map((l) => l.trim());
+  check(gi.some((l) => l === 'dist' || l === 'dist/' || l === '/dist' || l === '/dist/'), 'root .gitignore ignores dist/');
   try {
-    execFileSync('git', ['check-ignore', '-q', 'landing/dist/index.html'], { cwd: REPO_ROOT, stdio: 'ignore' });
-    check(true, 'git ignores landing/dist/index.html');
+    execFileSync('git', ['check-ignore', '-q', 'dist/landing/index.html'], { cwd: REPO_ROOT, stdio: 'ignore' });
+    check(true, 'git ignores dist/landing/index.html');
   } catch (e) {
-    if (e.status === 1) check(false, 'git does not ignore landing/dist/index.html');
+    if (e.status === 1) check(false, 'git does not ignore dist/landing/index.html');
     else console.log('  (git unavailable, skipped git check-ignore)');
   }
   try {
-    const tracked = execFileSync('git', ['ls-files', 'landing/dist'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
-    check(tracked === '', 'no built files under landing/dist are tracked');
+    const tracked = execFileSync('git', ['ls-files', 'dist/landing'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
+    check(tracked === '', 'no built files under dist/landing are tracked');
   } catch { /* not a git checkout */ }
   const pkg = JSON.parse(fs.readFileSync(path.join(LANDING_DIR, 'package.json'), 'utf8'));
   check(pkg.scripts?.build && pkg.scripts?.preview && pkg.scripts?.test, 'package.json defines build, preview and test scripts');

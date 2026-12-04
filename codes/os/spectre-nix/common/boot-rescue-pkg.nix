@@ -12,4 +12,3 @@ rustPlatform.buildRustPackage {
   # Host/unit tests run directly via `cargo test`; skip during cross-compilation.
   doCheck = false;
 }
-

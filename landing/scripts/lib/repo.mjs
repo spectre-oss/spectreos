@@ -25,7 +25,7 @@ export const repoExists = (rel) => fs.existsSync(path.join(REPO_ROOT, rel));
  */
 export const COMPONENTS = [
   {
-    id: 'libbhoo', name: 'libbhoo', kind: 'crate', dir: 'codes/libs/ui/libbhoo', versionFile: '.version',
+    id: 'libbhoo', name: 'libbhoo', kind: 'crate', dir: 'codes/libs/libbhoo', versionFile: '.version',
     summary: 'Rust UI toolkit', doc: 'docs/libbhoo/', artifact: 'crates.io package',
   },
   {
@@ -49,7 +49,7 @@ export const COMPONENTS = [
     summary: 'Calendar (embedded in Wisp)', doc: 'docs/apps/#calendar', artifact: 'release notes only',
   },
   {
-    id: 'spectref1', name: 'Spectre NixOS · Poco F1', kind: 'os', dir: 'codes/os/specrte-nix-f1', versionFile: 'VERSION',
+    id: 'spectref1', name: 'Spectre NixOS · Poco F1', kind: 'os', dir: 'codes/os/spectre-nix', versionFile: 'VERSION',
     summary: 'Mobile NixOS port for beryllium', doc: 'docs/spectref1/', artifact: 'release notes (images are built locally)',
   },
 ].map((c) => ({ ...c, tagPrefix: `${c.id}-v` }));
@@ -75,7 +75,7 @@ export function readVersion(c) {
 
 /** Whether libbhoo's Cargo.toml is currently publishable to crates.io. */
 export function libbhooPublishable() {
-  const cargo = path.join(REPO_ROOT, 'codes/libs/ui/libbhoo/Cargo.toml');
+  const cargo = path.join(REPO_ROOT, 'codes/libs/libbhoo/Cargo.toml');
   if (!fs.existsSync(cargo)) return false;
   const pkg = fs.readFileSync(cargo, 'utf8').split(/^\[/m).find((s) => s.startsWith('package]')) || '';
   return !/^publish\s*=\s*false/m.test(pkg);

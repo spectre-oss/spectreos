@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const source=path.join(root,'codes/apps/bhoo-web/angular-reference');
-const cache=path.join(root,'context/build/bhoo-angular');
+const cache=path.join(root,'dist/bhoo/build/bhoo-angular');
 const out=path.join(root,'codes/apps/bhoo-web/site/angular');
 await fs.mkdir(cache,{recursive:true});await fs.mkdir(out,{recursive:true});
 for(const name of ['package.json','package-lock.json'])await fs.copyFile(path.join(source,name),path.join(cache,name));

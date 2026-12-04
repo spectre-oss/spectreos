@@ -3,7 +3,7 @@
 from pathlib import Path
 from android_png import decode_png
 
-root = Path(__file__).resolve().parents[1] / 'codes/libs/ui/libbhoo/assets/android-expandable-list'
+root = Path(__file__).resolve().parents[1] / 'codes/libs/libbhoo/assets/android-expandable-list'
 for name in ('open', 'close'):
     width, height, data = decode_png(root / f'expander_{name}_mtrl_alpha.9.png')
     if (width, height) != (33, 33):

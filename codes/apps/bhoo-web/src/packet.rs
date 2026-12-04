@@ -299,4 +299,3 @@ pub(super) fn encode(ui: &Ui, commands: &[DrawCommand], packet: &mut Vec<u8>, sc
         string(packet, &node.label);
     }
 }
-

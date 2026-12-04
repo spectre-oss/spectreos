@@ -57,6 +57,6 @@ for s in shapes:
         t=f'{n:.6f}'.rstrip('0').rstrip('.');return (t if '.' in t else t+'.0')
     out.append('ShapeData { name: '+json.dumps(s['name'])+', points: &['+','.join('['+num(x)+','+num(y)+']' for x,y in points)+'], contours: &['+','.join(map(str,starts))+'], triangles: &['+','.join(map(str,s['triangles']))+'] },')
 out.append('];')
-dest=ROOT/'codes/libs/ui/libbhoo/src/shapes/beercss_shapes.rs';dest.write_text('\n'.join(out)+'\n')
+dest=ROOT/'codes/libs/libbhoo/src/shapes/beercss_shapes.rs';dest.write_text('\n'.join(out)+'\n')
 reference=ROOT/'codes/apps/bhoo-web/site/beercss-shapes.js';reference.write_text('export const names='+json.dumps([s['name'] for s in shapes],separators=(',',':'))+';\n')
 print(f'Generated {len(shapes)} shape meshes; {dest.stat().st_size:,} source bytes')

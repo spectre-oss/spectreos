@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'context/build/svgpath'))
 from svg.path import parse_path
 from svg.path.path import Move, Line, Close
-source = ROOT / 'codes/libs/ui/libbhoo/assets/material-symbols'
+source = ROOT / 'codes/libs/libbhoo/assets/material-symbols'
 names = json.loads((source/'SOURCE.json').read_text())['icons']
 shapes = []
 for name in names:
@@ -50,5 +50,5 @@ for shape in shapes:
     if not shape['triangles']: raise ValueError(shape['name'])
     out.append('ShapeData { name: '+json.dumps(shape['name'])+', points: &['+','.join('['+num(x)+','+num(y)+']' for x,y in points)+'], contours: &['+','.join(map(str,starts))+'], triangles: &['+','.join(map(str,shape['triangles']))+'] },')
 out.append('];')
-dest=ROOT/'codes/libs/ui/libbhoo/src/icons/material_symbols.rs';dest.write_text('\n'.join(out)+'\n')
+dest=ROOT/'codes/libs/libbhoo/src/icons/material_symbols.rs';dest.write_text('\n'.join(out)+'\n')
 print('Generated',len(shapes),'icons;',dest.stat().st_size,'bytes')

@@ -1,0 +1,36 @@
+# SpectreOS Nix Binary Cache configuration template.
+#
+# Copy this file to `environment.yml` (which is gitignored!), fill in your real
+# Cloudflare R2 S3 credentials and Nix Ed25519 signing key, and run `make build`.
+# `make build` embeds `environment.yml` into `dist/spectre-nix-cache` (chmod 0311).
+# Afterward, you may run `make lock-env` (chmod 0000) or delete `environment.yml`.
+
+r2:
+  account_id: "c2f5560cc169dcb300b6f7d309928930"
+  bucket: "spectreos-nix-cache"
+  endpoint: "https://c2f5560cc169dcb300b6f7d309928930.r2.cloudflarestorage.com"
+  public_url: "https://cache.spectre.foo"
+  # Bucket-scoped R2 S3 API token (Object Read & Write on `spectreos-nix-cache` only):
+  access_key_id: "REPLACE_WITH_R2_ACCESS_KEY_ID"
+  secret_access_key: "REPLACE_WITH_R2_SECRET_ACCESS_KEY"
+
+signing:
+  # Generate a keypair with `make keygen` (pure Go, no Nix daemon required):
+  key_name: "cache.spectre.foo-1"
+  secret_key: "cache.spectre.foo-1:REPLACE_WITH_BASE64_ED25519_PRIVATE_KEY"
+
+cache:
+  store_dir: "/nix/store"
+  priority: 30
+  compression: "zstd"
+  # Store paths already served by these substituters are skipped by default (recorded in SQLite):
+  upstream_substituters:
+    - "https://cache.nixos.org"
+  # Grace window before dead objects are deleted from R2 so in-flight device updates stay safe:
+  gc_grace_days: 7
+  # Default number of recent releases kept per app/arch by `retire --keep-last` / `push --auto-retire`:
+  default_keep_releases: 3
+  # Default parallel upload & upstream-check workers:
+  concurrency: 6
+  # Strict local storage cap in GB before refusing uploads (1100 GB ≈ $16.35/mo, safely under €20/mo; <0 disables):
+  max_storage_gb: 1100

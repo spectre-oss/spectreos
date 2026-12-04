@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_LEDGER = ROOT / 'codes/libs/ui/libbhoo/docs/reviews/state.json'
+DEFAULT_LEDGER = ROOT / 'codes/libs/libbhoo/docs/reviews/state.json'
 
 
 def now():

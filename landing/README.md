@@ -13,8 +13,8 @@ Run from this directory (`landing/`):
 
 | Command | What it does |
 | --- | --- |
-| `npm run build` | Builds the site into `landing/dist/` with `BASE_PATH=/` (`https://spectre.foo/`). Takes well under a second. |
-| `npm run preview` | Builds with `BASE_PATH=/` and serves `dist/` at <http://127.0.0.1:4173/> (`PORT`, `HOST` override). |
+| `npm run build` | Builds the site into `<repo>/dist/landing/` with `BASE_PATH=/` (`https://spectre.foo/`). Takes well under a second. |
+| `npm run preview` | Builds with `BASE_PATH=/` and serves `<repo>/dist/landing/` at <http://127.0.0.1:4173/> (`PORT`, `HOST` override). |
 | `npm test` | Unit-tests the Markdown compiler, builds for `/`, `/spectreos/` and a custom base, and validates the output. |
 
 Environment variables for `scripts/build.mjs`:
@@ -22,7 +22,7 @@ Environment variables for `scripts/build.mjs`:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BASE_PATH` | `/` | URL prefix of the deployed site (e.g. `/` for `spectre.foo`, `/spectreos/` for subpath hosting). Slashes are normalised. |
-| `OUT_DIR` | `landing/dist` | Output directory. |
+| `OUT_DIR` | `<repo>/dist/landing` | Output directory. |
 | `SITE_ORIGIN` | `https://spectre.foo` | Used for the sitemap and canonical URLs. |
 | `REPO_BRANCH` | `main` | Branch used when rewriting repo links to GitHub blob/tree URLs. |
 | `BUILD_SHA` | `git rev-parse` | Commit shown in the footer (`GITHUB_SHA` is honoured in CI). |
@@ -31,8 +31,8 @@ Environment variables for `scripts/build.mjs`:
 
 ```sh
 cd landing
-npm run build          # -> landing/dist (upload this directory as the Pages artifact)
-npm test               # validation; does not touch landing/dist
+npm run build          # -> ../dist/landing (upload this directory as the Pages artifact)
+npm test               # validation; does not touch ../dist/landing
 ```
 
 No dependency installation step is needed, only `actions/setup-node` with Node 20+ (or any runner

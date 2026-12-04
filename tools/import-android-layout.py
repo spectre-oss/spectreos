@@ -2,10 +2,100 @@
 """Compile an explicit Android XML subset to static Bhoo nodes; no Android runtime.
 Unsupported tags/attributes/resources fail rather than silently changing layout.
 """
-import argparse,json,math,re,datetime,tempfile,xml.etree.ElementTree as ET
+import argparse,copy,json,math,re,datetime,tempfile,struct,xml.etree.ElementTree as ET
 from pathlib import Path
 from android_png import decode_png, decode_nine_patch, decode_nine_patch_full, decode_nine_patch_bands, is_nine_patch
-from android_vector import rasterize_vector, vector_tint, vector_tint_mode, vector_auto_mirrored
+from android_vector import _parse_path_polylines, rasterize_vector, vector_tint, vector_tint_mode, vector_auto_mirrored
+
+def motion_java_pattern(pattern):
+    """Translate Java named groups for the importer's Python-side matching.
+
+    Keep the original expression for the Rust runtime. Do not rewrite escaped
+    literals or text inside character classes.
+    """
+    result = []
+    index = 0
+    in_class = False
+    while index < len(pattern):
+        if pattern[index] == '\\':
+            if pattern.startswith(r'\Q', index):
+                end = pattern.find(r'\E', index+2)
+                if end < 0:
+                    end = len(pattern)
+                    result.append(re.escape(pattern[index+2:end]))
+                    index = end
+                else:
+                    result.append(re.escape(pattern[index+2:end]))
+                    index = end+2
+                continue
+            named = re.match(r'\\k<([A-Za-z][A-Za-z0-9]*)>', pattern[index:]) if not in_class else None
+            if named:
+                result.append('(?P='+named.group(1)+')')
+                index += len(named.group(0))
+            else:
+                result.append(pattern[index:index+2])
+                index += 2
+        elif not in_class and pattern.startswith('(?<', index):
+            named = re.match(r'\(\?<([A-Za-z][A-Za-z0-9]*)>', pattern[index:])
+            if named:
+                result.append('(?P<'+named.group(1)+'>')
+                index += len(named.group(0))
+            else:
+                result.append(pattern[index])
+                index += 1
+        else:
+            if pattern[index] == '[' and not in_class:
+                in_class = True
+            elif pattern[index] == ']' and in_class:
+                in_class = False
+            result.append(pattern[index])
+            index += 1
+    translated = ''.join(result)
+    # Java permits a leading flag group to disable flags for the remainder of
+    # the expression. Python requires a scoped group for this syntax. Wrapping
+    # the entire remainder also preserves top-level alternation semantics.
+    leading = re.match(r'^\(\?([imsx]*)-([imsx]+)\)', translated)
+    if leading:
+        enabled, disabled = leading.groups()
+        enabled = ''.join(flag for flag in enabled if flag not in disabled)
+        # A trailing verbose-mode comment must not consume the closing group.
+        translated = '(?' + enabled + '-' + disabled + ':' + translated[leading.end():] + ('\n' if 'x' in enabled else '') + ')'
+    return re.compile(translated, re.ASCII)
+
+def androidx_sort_points(points):
+    """Apply the pinned AndroidX spline sort, including its duplicate ordering."""
+    points = list(points)
+    stack = [(0, len(points)-1)]
+    while stack:
+        low, high = stack.pop()
+        if low >= high:
+            continue
+        pivot = points[high][0]
+        cursor = low
+        for probe in range(low, high):
+            if points[probe][0] <= pivot:
+                points[cursor], points[probe] = points[probe], points[cursor]
+                cursor += 1
+        points[cursor], points[high] = points[high], points[cursor]
+        stack.append((low, cursor-1))
+        stack.append((cursor+1, high))
+    return points
+
+def androidx_native_spline_keys(records):
+    # Each record carries frame, value, KeyFrameSet order, target kind and fit.
+    ordered = sorted(records, key=lambda item: (item[2], item[3]))
+    linear = False
+    for _, _, _, _, curve in ordered:
+        if curve:
+            linear = curve == 'linear'
+    points = [(frame, value, False) for frame, value, _, _, _ in ordered]
+    points.extend([(0, None, True), (100, None, True)])
+    unique = {}
+    for frame, value, endpoint in androidx_sort_points(points):
+        if frame not in unique:
+            unique[frame] = None if endpoint else value
+    return [(frame, value) for frame, value in unique.items() if value is not None], linear
+
 A='{http://schemas.android.com/apk/res/android}'
 APP='{http://schemas.android.com/apk/res-auto}'
 TOOLS='{http://schemas.android.com/tools}'
@@ -87,6 +177,9 @@ BADGE_EXT_ATTRS={'badgeGravity','badgeMaxCharacterCount','badgeHorizontalOffset'
 APP_COMMON_ATTRS={'srcCompat','tint','backgroundTint','fontFamily','lineHeight','elevation','shapeAppearance','shapeAppearanceOverlay','tooltipText'} | SHAPE_APPEARANCE_KEYS | APP_DRAWABLE_COMPAT_ATTRS | APP_LAYOUT_PARAMS_ATTRS | APP_AUTOSIZE_ATTRS | BADGE_EXT_ATTRS
 TOOLBAR_APP_EXTRA_ATTRS={'popupTheme','menu','titleCentered','subtitleCentered','navigationIconTint'}
 CONSTRAINT_ANCHORS={'layout_constraintStart_toStartOf':196,'layout_constraintLeft_toLeftOf':196,'layout_constraintStart_toEndOf':197,'layout_constraintLeft_toRightOf':197,'layout_constraintEnd_toEndOf':198,'layout_constraintRight_toRightOf':198,'layout_constraintEnd_toStartOf':199,'layout_constraintRight_toLeftOf':199,'layout_constraintTop_toTopOf':200,'layout_constraintTop_toBottomOf':201,'layout_constraintBottom_toBottomOf':202,'layout_constraintBottom_toTopOf':203}
+BASELINE_ANCHORS={'layout_constraintBaseline_toBaselineOf':222,'layout_constraintBaseline_toTopOf':312,'layout_constraintBaseline_toBottomOf':313}
+APP_COMMON_ATTRS.add('layout_marginBaseline')
+APP_LAYOUT_PARAMS_ATTRS.add('layout_marginBaseline')
 CONSTRAINT_BIASES={'layout_constraintHorizontal_bias':204,'layout_constraintVertical_bias':205}
 CONSTRAINT_CHAIN_STYLES={'layout_constraintHorizontal_chainStyle':214,'layout_constraintVertical_chainStyle':215}
 CONSTRAINT_WEIGHTS={'layout_constraintHorizontal_weight':216,'layout_constraintVertical_weight':217}
@@ -884,7 +977,7 @@ ATTRS.update(ATTRS_EXTRA_SPINNER | ATTRS_EXTRA_LIST | ATTRS_EXTRA_GRID | ATTRS_E
 ATTRS.update({'backgroundTint','elevation','textAlignment','focusable','scrollbars'})
 ATTRS.update({'fontFamily','textIsSelectable','autoLink','overScrollMode','imeOptions','fitsSystemWindows','longClickable','accessibilityHeading','animateLayoutChanges','theme'})
 ATTRS.update({'importantForAccessibility','textColorHint','textColorLink','nestedScrollingEnabled','focusableInTouchMode','includeFontPadding','maxLength','typeface','linksClickable','scrollHorizontally','textDirection','scrollbarStyle','nextFocusLeft','nextFocusRight','nextFocusUp','nextFocusDown','nextFocusForward','transitionName','onClick','labelFor','descendantFocusability','stateListAnimator','translationZ'})
-ATTRS.update({'clipToOutline','outlineProvider','saveEnabled','fadingEdge','fadeScrollbars','tooltipText','scaleX','scaleY','rotation','translationX','translationY','transformPivotX','transformPivotY','shadowColor','shadowRadius','shadowDx','shadowDy','textCursorDrawable','bufferType','cacheColorHint','drawSelectorOnTop','dropDownAnchor','layoutAnimation','progressTintMode','lineHeight','breakStrategy','hyphenationFrequency','justificationMode','autoSizeTextType','autoSizeMinTextSize','autoSizeMaxTextSize','autoSizeStepGranularity'})
+ATTRS.update({'clipToOutline','outlineProvider','saveEnabled','fadingEdge','fadeScrollbars','tooltipText','scaleX','scaleY','rotation','rotationX','rotationY','translationX','translationY','transformPivotX','transformPivotY','shadowColor','shadowRadius','shadowDx','shadowDy','textCursorDrawable','bufferType','cacheColorHint','drawSelectorOnTop','dropDownAnchor','layoutAnimation','progressTintMode','lineHeight','breakStrategy','hyphenationFrequency','justificationMode','autoSizeTextType','autoSizeMinTextSize','autoSizeMaxTextSize','autoSizeStepGranularity'})
 def parse_locale_arg(raw_locale):
     if raw_locale is None:return (None,None,None)
     if not isinstance(raw_locale,str):raise ValueError('Invalid locale '+str(raw_locale))
@@ -906,7 +999,7 @@ def parse_locale_arg(raw_locale):
     reg=m.group(3) or m.group(4)
     region=reg.upper() if reg else None
     return (lang,script,region)
-def compile_layout(path,resources=None,density=160,night=False,orientation='port',sw=0,merge_parent=None,custom_view_map=None,locale=None,ldrtl=None):
+def compile_layout(path,resources=None,density=160,night=False,orientation='port',sw=0,merge_parent=None,custom_view_map=None,locale=None,ldrtl=None, _root_override=None):
     if not 1 <= density <= 1000:raise ValueError("Invalid target density")
     if orientation not in {'port','land'}:raise ValueError("Invalid orientation "+str(orientation))
     if isinstance(sw,bool) or not isinstance(sw,int) or sw < 0:raise ValueError("Invalid smallest width "+str(sw))
@@ -1609,6 +1702,8 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
         views=[c for c in n if c.tag!='data']
         if len(views)!=1:raise ValueError('DataBinding <layout> must contain exactly one root view')
         return views[0]
+    motion_descriptions = {}
+    motion_originals = {}
     def expand(n,stack=(),in_merge=False):
         if n.tag=='layout':
             return expand(unwrap_databinding(n),stack,in_merge)
@@ -1654,6 +1749,19 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
         if n.tag in resolved_custom_view_map:
             n.tag=resolved_custom_view_map[n.tag]
         orig_tag=n.tag
+        if orig_tag in {'androidx.constraintlayout.motion.widget.MotionLayout',
+                        'android.support.constraint.motion.MotionLayout', 'MotionLayout'}:
+            motion_originals[n] = copy.deepcopy(n)
+            description = n.attrib.pop(APP+'layoutDescription', '')
+            if not re.fullmatch(r'@xml/[a-z][a-z0-9_]*', description):
+                raise ValueError('MotionLayout requires app:layoutDescription="@xml/..."')
+            apply_scene = resolve(n.attrib.pop(APP+'applyMotionScene', 'true'))
+            if apply_scene not in {'true', 'false'}:
+                raise ValueError('Invalid MotionLayout applyMotionScene')
+            current_state = n.attrib.pop(APP+'currentState', None)
+            progress = n.attrib.pop(APP+'motionProgress', None)
+            motion_descriptions[n] = (description, apply_scene == 'true', current_state, progress)
+            n.tag = 'ConstraintLayout'
         leading_children=[]
         style_names=resolve_style_chain(n.attrib['style']) if 'style' in n.attrib else []
         if 'style' in n.attrib:
@@ -5288,7 +5396,9 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
                 if value=='true':relative.append('RelativeRule { kind:190, anchor:"" }')
         if 'elevation' in a:
             elev=number(a['elevation'])
-            if float(elev)>0:relative.append('RelativeRule { kind:193, anchor:'+json.dumps(elev)+' }')
+            if float(elev)>=0:relative.append('RelativeRule { kind:193, anchor:'+json.dumps(elev)+' }')
+        if 'translationZ' in a:
+            relative.append('RelativeRule { kind:310, anchor:'+json.dumps(margin_number(a['translationZ']))+' }')
         if 'backgroundTint' in a:
             relative.append('RelativeRule { kind:194, anchor:'+json.dumps(rgba_to_csv(static_color_rgba(a['backgroundTint'])))+' }')
         if 'textAlignment' in a:
@@ -5300,11 +5410,28 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
             anchor='parent' if raw=='parent' else id_key(raw)
             if anchor is None:raise ValueError('Invalid ConstraintLayout anchor '+raw)
             relative.append('RelativeRule { kind:'+str(kind)+', anchor:'+json.dumps(anchor)+' }')
+        logical_anchor_names = ('layout_constraintStart_toStartOf','layout_constraintStart_toEndOf',
+                                'layout_constraintEnd_toEndOf','layout_constraintEnd_toStartOf')
+        physical_anchor_names = ('layout_constraintLeft_toLeftOf','layout_constraintLeft_toRightOf',
+                                 'layout_constraintRight_toRightOf','layout_constraintRight_toLeftOf')
+        if any(APP+name in n.attrib for name in logical_anchor_names) and any(APP+name in n.attrib for name in physical_anchor_names):
+            anchors=[]
+            for name in logical_anchor_names+physical_anchor_names:
+                if APP+name not in n.attrib: anchors.append('~'); continue
+                raw=resolve(n.attrib[APP+name])
+                anchor='parent' if raw=='parent' else id_key(raw)
+                if anchor is None: raise ValueError('Invalid ConstraintLayout anchor '+raw)
+                anchors.append(anchor)
+            relative.append('RelativeRule { kind:311, anchor:'+json.dumps(','.join(anchors))+' }')
         constraint_phys_mask=0
         if (APP+'layout_constraintLeft_toLeftOf' in n.attrib or APP+'layout_constraintLeft_toRightOf' in n.attrib) and not (APP+'layout_constraintStart_toStartOf' in n.attrib or APP+'layout_constraintStart_toEndOf' in n.attrib):
             constraint_phys_mask|=1
         if (APP+'layout_constraintRight_toRightOf' in n.attrib or APP+'layout_constraintRight_toLeftOf' in n.attrib) and not (APP+'layout_constraintEnd_toEndOf' in n.attrib or APP+'layout_constraintEnd_toStartOf' in n.attrib):
             constraint_phys_mask|=2
+        # With exclusively physical anchors AndroidX retains horizontal bias in
+        # RTL, while relative margins still resolve according to direction.
+        if constraint_phys_mask==3 and not any(APP+name in n.attrib for name in logical_anchor_names):
+            constraint_phys_mask|=8
         if constraint_phys_mask:
             relative.append('RelativeRule { kind:287, anchor:'+json.dumps(str(constraint_phys_mask))+' }')
         for name,kind in CONSTRAINT_BIASES.items():
@@ -5331,8 +5458,8 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
             raw=resolve(n.attrib[APP+name]).strip()
             try: weight=float(raw)
             except ValueError: raise ValueError('Invalid ConstraintLayout weight '+raw)
-            if not (weight>=0.0) or weight!=weight or weight==float('inf'):raise ValueError('Invalid ConstraintLayout weight '+raw)
-            if weight>0.0:relative.append('RelativeRule { kind:'+str(kind)+', anchor:'+json.dumps(str(weight))+' }')
+            if not math.isfinite(weight):raise ValueError('Invalid ConstraintLayout weight '+raw)
+            relative.append('RelativeRule { kind:'+str(kind)+', anchor:'+json.dumps(str(weight))+' }')
         if n in barrier_specs:
             relative.append('RelativeRule { kind:224, anchor:'+json.dumps(barrier_specs[n])+' }')
         if n in group_specs:
@@ -5350,6 +5477,10 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
             circle_target='parent' if raw_circle=='parent' else id_key(raw_circle)
             if circle_target is None:raise ValueError('Invalid layout_constraintCircle '+raw_circle)
             circle_radius=number(n.attrib[APP+'layout_constraintCircleRadius']) if APP+'layout_constraintCircleRadius' in n.attrib else '0'
+            if APP+'layout_constraintCircleRadius' in n.attrib:
+                raw_radius=resolve(n.attrib[APP+'layout_constraintCircleRadius'])
+                dimension=THEME_DIMENS.get(theme_token(raw_radius),raw_radius)
+                if dimension.endswith(('px','sp')):circle_radius+=dimension[-2:]
             if APP+'layout_constraintCircleAngle' in n.attrib:
                 raw_angle=resolve(n.attrib[APP+'layout_constraintCircleAngle']).strip()
                 try: circle_angle_v=float(raw_angle)
@@ -5393,24 +5524,32 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
                 if cname=='layout_constrainedWidth':cw_flag=1 if cv=='true' else 0
                 else:ch_flag=1 if cv=='true' else 0
         size_bound_vals=[]
+        size_bound_units=[]
         for bname in ('layout_constraintWidth_min','layout_constraintWidth_max','layout_constraintHeight_min','layout_constraintHeight_max'):
             if APP+bname in n.attrib:
                 raw_bv=resolve(n.attrib[APP+bname]).strip()
                 if raw_bv=='wrap':
-                    bv=0.0
+                    bv=-2.0
                 else:
                     bv=float(number(raw_bv))
+                    if not math.isfinite(bv) or bv < 0:
+                        raise ValueError('Invalid '+bname+' '+raw_bv)
                 size_bound_vals.append(bv)
+                dimension=THEME_DIMENS.get(theme_token(raw_bv),raw_bv)
+                suffix=re.search(r'(sp|px)$',dimension)
+                size_bound_units.append(suffix.group(1) if suffix else '')
             else:
                 size_bound_vals.append(0.0)
-        if cw_flag or ch_flag or any(bv>0.0 for bv in size_bound_vals):
-            b_strs=[fmt_num(bv) for bv in size_bound_vals]
+                size_bound_units.append('')
+        if cw_flag or ch_flag or any(bv != 0.0 for bv in size_bound_vals):
+            b_strs=['wrap' if bv == -2.0 else fmt_num(bv)+unit for bv,unit in zip(size_bound_vals,size_bound_units)]
             relative.append('RelativeRule { kind:280, anchor:'+json.dumps(f'{cw_flag},{ch_flag}|'+','.join(b_strs))+' }')
         cw_def='spread'
         ch_def='spread'
         for cname in ('layout_constraintWidth_default','layout_constraintHeight_default'):
             if APP+cname in n.attrib:
                 cdef=resolve(n.attrib[APP+cname]).strip()
+                cdef={'0':'spread','1':'wrap','2':'percent'}.get(cdef,cdef)
                 if cdef not in {'spread','wrap','percent'}:
                     raise ValueError('Invalid '+cname+' '+n.attrib[APP+cname])
                 if cname=='layout_constraintWidth_default':cw_def=cdef
@@ -5427,15 +5566,31 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
         gone_keys=('layout_goneMarginLeft','layout_goneMarginTop','layout_goneMarginRight','layout_goneMarginBottom','layout_goneMarginStart','layout_goneMarginEnd')
         has_gone_base=APP+'layout_goneMarginBaseline' in n.attrib
         if any(APP+k in n.attrib for k in gone_keys) or has_gone_base:
-            vals=[margin_number(n.attrib[APP+k]) if APP+k in n.attrib else '-1' for k in gone_keys]
+            def gone_margin_value(key):
+                if APP+key not in n.attrib: return '-1'
+                raw=resolve(n.attrib[APP+key])
+                value=margin_number(raw)
+                dimension=THEME_DIMENS.get(theme_token(raw),raw)
+                suffix=re.search(r'(sp|px)$',dimension)
+                # Bare negative slots encode missing margins in older scenes.
+                # Keep an explicit unit on authored negative values.
+                return value+(suffix.group(1) if suffix else ('dp' if float(value) < 0 else ''))
+            vals=[gone_margin_value(k) for k in gone_keys]
             if has_gone_base:
-                vals.append(margin_number(n.attrib[APP+'layout_goneMarginBaseline']))
+                vals.append(gone_margin_value('layout_goneMarginBaseline'))
             relative.append('RelativeRule { kind:223, anchor:'+json.dumps(','.join(vals))+' }')
-        if APP+'layout_constraintBaseline_toBaselineOf' in n.attrib:
-            raw=resolve(n.attrib[APP+'layout_constraintBaseline_toBaselineOf'])
+        for name,kind in BASELINE_ANCHORS.items():
+            if APP+name not in n.attrib:continue
+            raw=resolve(n.attrib[APP+name])
             anchor='parent' if raw=='parent' else id_key(raw)
             if anchor is None:raise ValueError('Invalid ConstraintLayout anchor '+raw)
-            relative.append('RelativeRule { kind:222, anchor:'+json.dumps(anchor)+' }')
+            relative.append('RelativeRule { kind:'+str(kind)+', anchor:'+json.dumps(anchor)+' }')
+        if APP+'layout_marginBaseline' in n.attrib:
+            raw=resolve(n.attrib[APP+'layout_marginBaseline'])
+            value=margin_number(raw)
+            dimension=THEME_DIMENS.get(theme_token(raw),raw)
+            suffix=re.search(r'(sp|px)$',dimension)
+            relative.append('RelativeRule { kind:314, anchor:'+json.dumps(value+(suffix.group(1) if suffix else ''))+' }')
         if parent_node in coordinator_nodes:
             if APP+'layout_behavior' in n.attrib:
                 raw_beh=n.attrib[APP+'layout_behavior'].strip()
@@ -5636,7 +5791,7 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
             relative.append('RelativeRule { kind:236, anchor:'+json.dumps(a['includeFontPadding'])+' }')
         if 'outlineProvider' in a and a['outlineProvider'] not in {'none','background','bounds','paddedBounds'}:raise ValueError('Unsupported outlineProvider '+a['outlineProvider'])
         if 'fadingEdge' in a and any(p not in {'none','horizontal','vertical'} for p in a['fadingEdge'].split('|')):raise ValueError('Unsupported fadingEdge '+a['fadingEdge'])
-        transform_attrs={'translationX','translationY','scaleX','scaleY','rotation','transformPivotX','transformPivotY'}
+        transform_attrs={'translationX','translationY','scaleX','scaleY','rotation','rotationX','rotationY','transformPivotX','transformPivotY'}
         if transform_attrs & a.keys():
             def parse_t_dp(key):
                 if key not in a:return '0'
@@ -5666,7 +5821,10 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
             t_rot=parse_t_float('rotation','0')
             t_px=parse_t_pivot('transformPivotX')
             t_py=parse_t_pivot('transformPivotY')
-            relative.append('RelativeRule { kind:256, anchor:'+json.dumps(f'{t_tx},{t_ty},{t_sx},{t_sy},{t_rot},{t_px},{t_py}')+' }')
+            encoded=f'{t_tx},{t_ty},{t_sx},{t_sy},{t_rot},{t_px},{t_py}'
+            if 'rotationX' in a or 'rotationY' in a:
+                encoded+=','+parse_t_float('rotationX','0')+','+parse_t_float('rotationY','0')
+            relative.append('RelativeRule { kind:256, anchor:'+json.dumps(encoded)+' }')
         if 'tooltipText' in a and a['tooltipText'] and a['tooltipText']!='@null':
             relative.append('RelativeRule { kind:258, anchor:'+json.dumps(a['tooltipText'],ensure_ascii=False)+' }')
         if 'overScrollMode' in a and a['overScrollMode'] not in {'always','ifContentScrolls','never'}:raise ValueError('Unsupported overScrollMode '+a['overScrollMode'])
@@ -5817,7 +5975,11 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
         image_alpha=a.get('imageAlpha','255')
         if not image_alpha.isdigit() or not 0<=int(image_alpha)<=255:raise ValueError('Invalid imageAlpha '+image_alpha)
         view_alpha=resolve(a.get('alpha','1'))
-        if not re.fullmatch(r'(?:0(?:\.\d+)?|1(?:\.0+)?)',view_alpha):raise ValueError('Invalid alpha '+view_alpha)
+        try:
+            alpha_value=float(view_alpha)
+        except ValueError:
+            raise ValueError('Invalid alpha '+view_alpha)
+        if not -1e6 <= alpha_value <= 1e6:raise ValueError('Invalid alpha '+view_alpha)
         letter_spacing=resolve(a.get('letterSpacing','0'))
         if not re.fullmatch(r'-?(?:\d+(?:\.\d+)?|\.\d+)',letter_spacing) or abs(float(letter_spacing))>100:raise ValueError('Invalid letterSpacing '+letter_spacing)
         spacing_multiplier=resolve(a.get('lineSpacingMultiplier','1'))
@@ -6398,6 +6560,8 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
         clip_outline=a.get('clipToOutline')
         if clip_outline=='true' or (clip_outline!='false' and (material_card or n in shapeable_image_nodes or n in carousel_item_nodes) and (float(radius)!=0.0 or emitted_corner_radii)):
             relative.append('RelativeRule { kind:234, anchor:"true" }')
+        if n in motion_descriptions and motion_descriptions[n][1]:
+            relative.append('RelativeRule { kind:315, anchor:"" }')
         relative_rules='&['+','.join(relative)+']'
         if n.tag=='GridLayout':
             for child in n:
@@ -6427,7 +6591,7 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
     if path_obj.parent.name=='layout' and any(path_obj.parent.parent.resolve()==r.resolve() for r in resource_roots):
         q_layout=find_resource_file('layout',path_obj.name)
         if q_layout is not None:load_path=q_layout
-    root=ET.parse(load_path).getroot()
+    root=copy.deepcopy(_root_override) if _root_override is not None else ET.parse(load_path).getroot()
     if resolved_merge_parent is not None:
         unwrapped=unwrap_databinding(root)
         if unwrapped.tag=='merge':
@@ -6487,8 +6651,2270 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
     if len(expanded)!=1:raise ValueError('A layout must have exactly one root')
     root=expanded[0]
     validate_relative_cycles(root)
-    result='// Generated by tools/import-android-layout.py. Edit the XML source.\n#[allow(unused_imports)]\nuse bhoo::{android_xml::*,Color,MaterialIcon};\npub static LAYOUT:Node='+node(root)+';\n'
-    if images:
+    motion_install = ''
+    nested_motion_roots = []
+    def collect_nested_motion(element):
+        for child in element:
+            if child in motion_descriptions:
+                nested_motion_roots.append(child)
+            else:
+                collect_nested_motion(child)
+    collect_nested_motion(root)
+    nested_modules = [compile_layout(path, resources, density, night, orientation, sw, None,
+                      custom_view_map, locale, ldrtl, _root_override=motion_originals[child])
+                      for child in nested_motion_roots]
+    root_has_motion = root in motion_descriptions
+    if root_has_motion and not motion_descriptions[root][1]:
+        start_node = node(root)
+        motion_install = 'pub fn install_motion_scenes(_state: &mut LayoutState) {}\n'
+    elif root_has_motion:
+        root_id = id_key(root.attrib.get(A+'id', ''))
+        if not root_id or any(resolve(root.get(A+'layout_'+axis, 'wrap_content')) == 'wrap_content'
+                              for axis in ('width', 'height')):
+            raise ValueError('MotionLayout needs an ID and non-wrap-content dimensions')
+        ref, _, initial_state_ref, initial_progress_ref = motion_descriptions[root]
+        initial_progress = None
+        if initial_progress_ref is not None:
+            initial_progress = float(resolve(initial_progress_ref))
+            if not math.isfinite(initial_progress) or abs(initial_progress) > 3.4028234663852886e38:
+                raise ValueError('Invalid MotionLayout motionProgress')
+        scene_path = find_resource_file('xml', ref[5:]+'.xml')
+        if scene_path is None:
+            raise ValueError('MotionLayout scene not found: '+ref)
+        scene = ET.parse(scene_path).getroot()
+        transitions = scene.findall('Transition')
+        sets = scene.findall('ConstraintSet')
+        state_sets = scene.findall('StateSet')
+        view_transitions = scene.findall('ViewTransition')
+        includes = [child for child in scene if child.tag in {'include', 'Include'}]
+        if (scene.tag != 'MotionScene'
+                or len(state_sets) > 1 or len(scene) != len(sets) + len(transitions) + len(state_sets) + len(includes) + len(view_transitions) or set(scene.attrib)-{APP+'defaultDuration', APP+'layoutDuringTransition'}):
+            raise ValueError('Invalid MotionScene structure')
+        def validate_motion_layout_during_transition(element):
+            raw = element.get(APP+'layoutDuringTransition')
+            if raw is None:
+                return None
+            value = resolve(raw)
+            modes = {'honorRequest':'HonorRequest', '1':'HonorRequest',
+                     'ignoreRequest':'IgnoreRequest', '0':'IgnoreRequest',
+                     'callMeasure':'CallMeasure', '2':'CallMeasure'}
+            if value not in modes:
+                raise ValueError('Unsupported MotionLayout layoutDuringTransition mode: '+value)
+            return modes[value]
+        validate_motion_layout_during_transition(scene)
+        for include in includes:
+            ref = resolve(include.get(APP+'constraintSet', ''))
+            if (len(include) or set(include.attrib) != {APP+'constraintSet'}
+                    or re.fullmatch(r'@xml/[a-zA-Z_][a-zA-Z0-9_]*', ref) is None):
+                raise ValueError('MotionLayout include needs an XML constraintSet resource')
+        external_layouts = {}
+        external_xml = {}
+        reference_attributes = (APP+'constraintSetStart', APP+'constraintSetEnd',
+                                APP+'deriveConstraintsFrom', APP+'constraints', APP+'constraintSet')
+        pending = [scene]
+        while pending:
+            document = pending.pop()
+            for element in document.iter():
+                for attr in reference_attributes:
+                    ref = resolve(element.get(attr, ''))
+                    resource = re.fullmatch(r'@(layout|xml)/([a-zA-Z_][a-zA-Z0-9_]*)', ref)
+                    if resource is None or ref in external_layouts or ref in external_xml:
+                        continue
+                    kind, name = resource.groups()
+                    path = find_resource_file(kind, name+'.xml')
+                    if path is None:
+                        raise ValueError('MotionLayout endpoint resource not found: '+ref)
+                    source = ET.parse(path).getroot()
+                    if kind == 'layout':
+                        if source.tag not in {'ConstraintLayout', 'androidx.constraintlayout.widget.ConstraintLayout',
+                                              'android.support.constraint.ConstraintLayout'}:
+                            raise ValueError('MotionLayout endpoint layout must have a ConstraintLayout root')
+                        external_layouts[ref] = source
+                        sets.append(ET.Element('ConstraintSet', {A+'id':ref}))
+                    else:
+                        constraint_set = next(source.iter('ConstraintSet'), None)
+                        if constraint_set is None or not id_key(constraint_set.get(A+'id', '')):
+                            raise ValueError('MotionLayout XML endpoint needs a ConstraintSet ID')
+                        external_xml[ref] = id_key(constraint_set.attrib[A+'id'])
+                        sets.append(constraint_set)
+                        pending.append(constraint_set)
+
+        def endpoint_id(raw):
+            ref = resolve(raw)
+            if ref in external_layouts:
+                return ref
+            return external_xml.get(ref) or id_key(ref)
+
+        def endpoint_ref(name):
+            return name if name in external_layouts else '@id/'+name
+
+        def path_interpolator(data):
+            paths = _parse_path_polylines(data)
+            if (len(paths) != 1 or len(paths[0]) < 2 or paths[0][0] != (0.0, 0.0)
+                    or paths[0][-1] != (1.0, 1.0)
+                    or any(not math.isfinite(x) or not math.isfinite(y) or abs(y) > 1e6 for x,y in paths[0])
+                    or any(a[0] > b[0] for a,b in zip(paths[0], paths[0][1:]))):
+                raise ValueError('MotionLayout pathInterpolator requires one X-monotone path from (0,0) to (1,1)')
+            return 'Path(&['+','.join(f'({x},{y})' for x,y in paths[0])+'])'
+
+        def motion_curve(value, named, attribute):
+            framework = re.fullmatch(r'@android:(interpolator|anim)/([a-z_]+)', value)
+            if framework:
+                kind, name = framework.groups()
+                aliases = {
+                    'linear':'Linear', 'accelerate_decelerate':'EaseInOut', 'anticipate':'Anticipate',
+                    'overshoot':'Overshoot', 'anticipate_overshoot':'AnticipateOvershoot(3.0)',
+                    'bounce':'Bounce', 'cycle':'Cycle(1.0)',
+                }
+                if kind == 'anim':
+                    aliases = {key+'_interpolator':variant for key,variant in aliases.items()}
+                    aliases.update(accelerate_interpolator='EaseIn', decelerate_interpolator='EaseOut')
+                else:
+                    aliases.update(accelerate_quad='EaseIn', decelerate_quad='EaseOut',
+                        accelerate_cubic='AccelerateFactor(1.5)', decelerate_cubic='DecelerateFactor(1.5)',
+                        accelerate_quint='AccelerateFactor(2.5)', decelerate_quint='DecelerateFactor(2.5)',
+                        fast_out_slow_in='Cubic([0.4,0.0,0.2,1.0])',
+                        linear_out_slow_in='Cubic([0.0,0.0,0.2,1.0])',
+                        fast_out_linear_in='Cubic([0.4,0.0,1.0,1.0])')
+                    if name == 'fast_out_extra_slow_in':
+                        return path_interpolator('M 0,0 C 0.05,0 0.133333,0.06 0.166666,0.4 C 0.208333,0.82 0.25,1 1,1')
+                if name not in aliases:
+                    raise ValueError('Unknown MotionLayout framework interpolator: '+value)
+                return aliases[name]
+            resource = re.fullmatch(r'@(interpolator|anim)/([a-z][a-z0-9_]*)', value)
+            if resource:
+                kind, name = resource.groups()
+                path = find_resource_file(kind, name+'.xml')
+                if path is None:
+                    raise ValueError('MotionLayout interpolator resource not found: '+value)
+                definition = ET.parse(path).getroot()
+                attrs = strip_tools(definition.attrib)
+                def number(name, default):
+                    result = float(resolve(attrs.pop(A+name, str(default))))
+                    if not math.isfinite(result) or abs(result) > 1e6:
+                        raise ValueError('Invalid MotionLayout interpolator parameter '+name)
+                    return result
+                simple = {'linearInterpolator':'Linear', 'accelerateDecelerateInterpolator':'EaseInOut',
+                          'bounceInterpolator':'Bounce'}
+                parameters = {
+                    'accelerateInterpolator':('AccelerateFactor', 'factor', 1),
+                    'decelerateInterpolator':('DecelerateFactor', 'factor', 1),
+                    'anticipateInterpolator':('AnticipateTension', 'tension', 2),
+                    'overshootInterpolator':('OvershootTension', 'tension', 2),
+                    'cycleInterpolator':('Cycle', 'cycles', 1),
+                }
+                if definition.tag in simple:
+                    variant = simple[definition.tag]
+                elif definition.tag in parameters:
+                    variant, field, fallback = parameters[definition.tag]
+                    variant += '('+str(number(field, fallback))+')'
+                elif definition.tag == 'anticipateOvershootInterpolator':
+                    variant = 'AnticipateOvershoot('+str(number('tension', 2) * number('extraTension', 1.5))+')'
+                elif definition.tag == 'pathInterpolator' and A+'pathData' in attrs:
+                    variant = path_interpolator(resolve(attrs.pop(A+'pathData')))
+                elif definition.tag == 'pathInterpolator' and A+'controlX1' in attrs and A+'controlY1' in attrs:
+                    x, y = number('controlX1', 0), number('controlY1', 0)
+                    if A+'controlX2' in attrs and A+'controlY2' in attrs:
+                        points = (x, y, number('controlX2', 0), number('controlY2', 0))
+                    elif A+'controlX2' not in attrs and A+'controlY2' not in attrs:
+                        points = (2*x/3, 2*y/3, (1+2*x)/3, (1+2*y)/3)
+                    else:
+                        raise ValueError('MotionLayout pathInterpolator needs both second control coordinates')
+                    variant = motion_curve('cubic('+','.join(map(str, points))+')', named, attribute)
+                else:
+                    raise ValueError('Unsupported MotionLayout interpolator resource: '+value)
+                if len(definition) or attrs:
+                    raise ValueError('Unsupported MotionLayout interpolator resource attributes: '+value)
+                return variant
+            if value.startswith('spline(') and value.endswith(')'):
+                values = tuple(float(part) for part in value[7:-1].split(','))
+                if len(values) < 2 or not all(-1e6 <= part <= 1e6 for part in values):
+                    raise ValueError('Invalid MotionLayout '+attribute+' spline: '+value)
+                return 'Spline(&['+','.join(str(part) for part in values)+'])'
+            if value.startswith('Schlick(') and value.endswith(')'):
+                parts = tuple(float(part) for part in value[8:-1].split(','))
+                if (len(parts) not in {2, 3}
+                        or not all(-1e6 <= part <= 1e6 for part in parts)):
+                    raise ValueError('Invalid MotionLayout '+attribute+': '+value)
+                return 'Schlick('+str(parts[0])+','+str(parts[1])+')'
+            points = named.get(value)
+            if points is None and value.startswith('cubic(') and value.endswith(')'):
+                points = tuple(float(part) for part in value[6:-1].split(','))
+            if (points is None or len(points) != 4 or not all(-1e6 <= part <= 1e6 for part in points)
+                    or not all(0 <= points[index] <= 1 for index in (0, 2))):
+                raise ValueError('Unsupported or invalid MotionLayout '+attribute+': '+value)
+            return 'Cubic(['+','.join(str(float(part)) for part in points)+'])'
+
+        presets = {
+            'standard': (0.4, 0.0, 0.2, 1.0),
+            'accelerate': (0.4, 0.05, 0.8, 0.7),
+            'decelerate': (0.0, 0.0, 0.2, 0.95),
+        }
+        interpolator_enums = ('EaseInOut', 'EaseIn', 'EaseOut', 'Linear', 'Bounce', 'Overshoot', 'Anticipate')
+        interpolator_names = ('easeInOut', 'easeIn', 'easeOut', 'linear', 'bounce', 'overshoot', 'anticipate')
+        def builtin_interpolators(count):
+            variants = interpolator_enums[:count]
+            return {**dict(zip(interpolator_names, variants)),
+                    **{str(index): variant for index, variant in enumerate(variants)}}
+
+        transition_interpolators = builtin_interpolators(7)
+        quantize_interpolators = builtin_interpolators(6)
+        def transition_curve(value):
+            return transition_interpolators.get(value) or motion_curve(value, presets, 'motionInterpolator')
+
+        path_arcs = {
+            '': 'Unspecified', 'none': 'None', 'startVertical': 'StartVertical',
+            'startHorizontal': 'StartHorizontal', 'flip': 'Flip', 'below': 'Below', 'above': 'Above',
+        }
+        path_arcs.update({
+            str(index): path_arcs[name] for index, name in enumerate(
+                ('none', 'startVertical', 'startHorizontal', 'flip', 'below', 'above')
+            )
+        })
+        key_presets = {**presets, 'anticipate': (0.36, 0.0, 0.66, -0.56),
+                       'overshoot': (0.34, 1.56, 0.64, 1.0)}
+        def local_easing(raw):
+            value = resolve(raw).strip()
+            if not value:
+                return 'None'
+            variant = 'Linear' if value == 'linear' else motion_curve(value, key_presets, 'transitionEasing')
+            return 'Some(MotionEasing::'+variant+')'
+
+        position_modes = {'deltaRelative':'Delta', 'pathRelative':'Path',
+                          'parentRelative':'Parent', 'axisRelative':'Axis'}
+        position_modes.update({
+            str(index): position_modes[name] for index, name in enumerate(
+                ('deltaRelative', 'pathRelative', 'parentRelative', 'axisRelative')
+            )
+        })
+        def key_curve_fit(key):
+            value = resolve(key.get(APP+'curveFit', ''))
+            return {'0': 'spline', '1': 'linear'}.get(value, value)
+
+        def validate_motion_draw_path(raw):
+            value = resolve(raw)
+            if value not in {'none', 'path', 'pathRelative', 'deltaRelative', 'asConfigured', 'rectangles', '0', '1', '2', '3', '4', '5'}:
+                raise ValueError('Invalid MotionLayout drawPath: '+value)
+
+        def validate_motion_circle_angle(raw):
+            try:
+                value = int(resolve(raw))
+            except ValueError as error:
+                raise ValueError('Invalid MotionLayout animateCircleAngleTo') from error
+            if not -2147483648 <= value <= 2147483647:
+                raise ValueError('Invalid MotionLayout animateCircleAngleTo')
+
+        def parse_position_key(key):
+            fields = ('motionTarget', 'framePosition', 'curveFit', 'keyPositionType', 'percentX', 'percentY',
+                      'percentWidth', 'percentHeight', 'sizePercent', 'pathMotionArc', 'transitionEasing', 'drawPath')
+            mode = position_modes.get(resolve(key.get(APP+'keyPositionType', 'deltaRelative')))
+            frame = int(resolve(key.get(APP+'framePosition', '-1')))
+            curve = key_curve_fit(key)
+            arc = path_arcs.get(resolve(key.get(APP+'pathMotionArc', '')))
+            # AndroidX KeyPosition has no custom-attribute map; KeyFrames
+            # accepts nested CustomAttribute/CustomMethod elements but ignores them.
+            if (any(child.tag not in {'CustomAttribute', 'CustomMethod'} for child in key)
+                    or set(key.attrib)-{APP+attr for attr in fields} or mode is None
+                    or not 0 <= frame <= 100 or arc is None or curve not in {'', 'linear', 'spline'}):
+                raise ValueError('Invalid or unsupported MotionLayout KeyPosition')
+            if APP+'drawPath' in key.attrib:
+                validate_motion_draw_path(key.attrib[APP+'drawPath'])
+            def fraction(name, default=None):
+                raw = key.get(APP+name, default)
+                if raw is None:
+                    return 'None'
+                value = float(resolve(raw))
+                if not -1e6 <= value <= 1e6:
+                    raise ValueError('Invalid MotionLayout KeyPosition '+name)
+                return 'Some('+str(value)+')'
+            size = key.get(APP+'sizePercent')
+            easing = local_easing(key.get(APP+'transitionEasing', ''))
+            return frame, curve, (mode, arc, easing, fraction('percentX'), fraction('percentY'),
+                                  fraction('percentWidth', size), fraction('percentHeight', size))
+
+        def emit_position_track(target, easing, linear, keys):
+            ordered = sorted(keys.items()) if isinstance(keys, dict) else sorted(keys, key=lambda item: item[0])
+            return ('MotionPositionTrack { target: '+json.dumps(target)+', start_easing: '+easing
+                    +', linear: '+str(linear).lower()+', keys: &['+','.join(
+                        f'MotionPositionKey {{ time: {frame/100.0}, mode: MotionPositionMode::{mode}, '
+                        f'arc: MotionPathArc::{arc}, easing: {key_easing}, x: {x}, y: {y}, width: {width}, height: {height} }}'
+                        for frame, (mode, arc, key_easing, x, y, width, height) in ordered)+'] }')
+
+        wave_fields = {APP+attr for attr in ('waveShape', 'wavePeriod', 'waveOffset', 'wavePhase', 'waveVariesBy')}
+        def ignored_cycle_fields(key, timed):
+            fields = {APP+'transitionEasing'}
+            if timed:
+                fields.add(APP+'waveDecay')
+                if APP+'waveDecay' in key.attrib:
+                    try:
+                        decay = int(resolve(key.attrib[APP+'waveDecay']))
+                    except ValueError as error:
+                        raise ValueError('Invalid MotionLayout waveDecay') from error
+                    if not -2147483648 <= decay <= 2147483647:
+                        raise ValueError('Invalid MotionLayout waveDecay')
+            return fields
+
+        def cycle_wave(key):
+            wave = resolve(key.get(APP+'waveShape', 'sin'))
+            waves = {'sin':'Sin', 'square':'Square', 'triangle':'Triangle', 'sawtooth':'Sawtooth',
+                     'reverseSawtooth':'ReverseSawtooth', 'cos':'Cos', 'bounce':'Bounce'}
+            waves.update({str(index): kind for index, kind in enumerate(('Sin', 'Square', 'Triangle', 'Sawtooth', 'ReverseSawtooth', 'Cos', 'Bounce'))})
+            waveform = 'MotionWave::'+waves[wave] if wave in waves else None
+            if waveform is None:
+                custom = re.fullmatch(r'[^(),]*\(([^()]*)\)', wave)
+                if custom:
+                    samples = [float(value.strip()) for value in custom.group(1).split(',')]
+                    if len(samples) >= 2 and all(-1e6 <= value <= 1e6 for value in samples):
+                        waveform = 'MotionWave::Custom(&['+','.join(map(str, samples))+'])'
+            period = float(resolve(key.get(APP+'wavePeriod', 'nan')))
+            phase = float(resolve(key.get(APP+'wavePhase', '0'))) / 360.0
+            raw_offset = resolve(key.get(APP+'waveOffset', '0'))
+            dimension = THEME_DIMENS.get(theme_token(raw_offset), raw_offset)
+            suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+            unit = {'dip':'Dp', 'dp':'Dp', 'sp':'Sp', 'px':'Px'}.get(suffix.group(1), 'Number') if suffix else 'Number'
+            offset = float(margin_number(raw_offset))
+            varies = resolve(key.get(APP+'waveVariesBy', 'position'))
+            if (waveform is None or varies not in {'position', 'path', '0', '1'} or not -1e6 <= period <= 1e6
+                    or not -1e6 <= phase <= 1e6 or not -1e6 <= offset <= 1e6):
+                raise ValueError('Invalid MotionLayout KeyCycle wave parameters')
+            return waveform, period, offset, phase, unit
+
+        def wave_with_offset_units(wave, frames):
+            items = sorted(frames.items()) if isinstance(frames, dict) else frames
+            units = ','.join('MotionOffsetUnit::'+values[4] for _, values in items)
+            return 'MotionWave::WithOffsetUnits(&'+wave+', &['+units+'])'
+
+        def wave_rank(wave):
+            name = wave.removeprefix('MotionWave::').split('(', 1)[0]
+            return {'Sin':0, 'Square':1, 'Triangle':2, 'Sawtooth':3,
+                    'ReverseSawtooth':4, 'Cos':5, 'Bounce':6, 'Custom':7}[name]
+
+        def native_cycle_amplitude(raw, prop):
+            spatial = prop == 'Elevation' or prop.startswith('Translation')
+            value = float(margin_number(raw) if spatial else raw)
+            if not -1e6 <= value <= 1e6:
+                raise ValueError('Invalid MotionLayout cycle amplitude')
+            if not spatial:
+                return f'MotionCustomValue::Float({value})'
+            dimension = THEME_DIMENS.get(theme_token(raw), raw)
+            suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+            unit = suffix.group(1) if suffix else 'dp'
+            kind = {'dip':'DimensionDp', 'dp':'DimensionDp', 'sp':'DimensionSp', 'px':'DimensionPx'}[unit]
+            return f'MotionCustomValue::{kind}({value})'
+
+        def custom_value_type(value):
+            kind = value.split('(', 1)[0].split('::')[-1]
+            return 'Dimension' if kind in {'DimensionDp', 'DimensionPx', 'DimensionSp', 'PixelDimensionDp', 'PixelDimensionSp'} else kind
+
+        def custom_values(elements):
+            result = {}
+            formats = {'customFloatValue':'Float', 'customIntegerValue':'Integer',
+                       'customDimension':'DimensionDp', 'customPixelDimension':'DimensionDp',
+                       'customColorValue':'Color', 'customColorDrawableValue':'ColorDrawable',
+                       'customBoolean':'Boolean', 'customStringValue':'Text', 'customReference':'Reference'}
+            for element in elements:
+                key = APP+('methodName' if element.tag == 'CustomMethod' else 'attributeName')
+                name = resolve(element.get(key, ''))
+                fields = set(element.attrib)-{key}
+                if (not name or name in result or len(element) or len(fields) != 1):
+                    raise ValueError('Invalid MotionLayout custom attribute')
+                attr = next(iter(fields))
+                kind = formats.get(attr.removeprefix(APP)) if attr.startswith(APP) else None
+                raw = resolve(element.attrib[attr])
+                if kind == 'DimensionDp':
+                    dimension = THEME_DIMENS.get(theme_token(raw), raw)
+                    suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+                    unit = suffix.group(1) if suffix else 'dp'
+                    pixel_dimension = attr == APP+'customPixelDimension'
+                    kind = ({'dp':'PixelDimensionDp', 'dip':'PixelDimensionDp', 'sp':'PixelDimensionSp', 'px':'DimensionDp'}
+                            if pixel_dimension else {'dp':'DimensionDp', 'dip':'DimensionDp', 'sp':'DimensionSp', 'px':'DimensionPx'})[unit]
+                if kind in {'Float', 'DimensionDp', 'DimensionPx', 'DimensionSp', 'PixelDimensionDp', 'PixelDimensionSp'}:
+                    value = float(raw if kind == 'Float' else margin_number(raw))
+                    if not math.isfinite(value) or abs(value) > 1e6:
+                        raise ValueError('Invalid MotionLayout custom number')
+                    value = str(value)
+                elif kind == 'Integer':
+                    number = int(raw)
+                    if not -2147483648 <= number <= 2147483647:
+                        raise ValueError('Invalid MotionLayout custom integer')
+                    value = str(number)
+                elif kind in {'Color', 'ColorDrawable'}:
+                    value = '['+','.join(map(str, static_color_rgba(raw)))+']'
+                elif kind == 'Boolean' and raw in {'true', 'false'}:
+                    value = raw
+                elif kind in {'Text', 'Reference'}:
+                    value = json.dumps(raw, ensure_ascii=False)
+                else:
+                    raise ValueError('Unsupported MotionLayout custom attribute value')
+                result[name] = 'MotionCustomValue::'+kind+'('+value+')'
+            return result
+
+        def custom_cycle_amplitudes(key, timed):
+            allowed = {'Float', 'Integer', 'DimensionDp', 'DimensionPx', 'DimensionSp', 'PixelDimensionDp', 'PixelDimensionSp', 'Color', 'ColorDrawable'} if timed else {'Float'}
+            amplitudes = {}
+            for name, value in custom_values(key).items():
+                kind = value.split('(', 1)[0].split('::')[-1]
+                if kind not in allowed:
+                    raise ValueError('Unsupported MotionLayout custom cycle value type: '+kind)
+                amplitudes['Custom('+json.dumps(name, ensure_ascii=False)+')'] = value
+            return amplitudes
+
+        def motion_duration(raw):
+            value = int(resolve(raw))
+            if not -2147483648 <= value <= 2147483647:
+                raise ValueError('Invalid MotionLayout duration')
+            return value
+
+        def motion_spring_config(trigger):
+            mass, stiffness, damping, stop = (
+                float(resolve(trigger.get(APP+attr, default)))
+                for attr, default in (('springMass', '1'), ('springStiffness', 'nan'),
+                                      ('springDamping', '10'), ('springStopThreshold', 'nan')))
+            if not (math.isfinite(mass) and 0 < mass <= 3.402823466e38
+                    and (APP+'springStiffness' not in trigger.attrib or math.isfinite(stiffness) and 0 < stiffness <= 3.402823466e38)
+                    and math.isfinite(damping) and abs(damping) <= 3.402823466e38
+                    and (APP+'springStopThreshold' not in trigger.attrib or math.isfinite(stop) and abs(stop) <= 3.402823466e38)):
+                raise ValueError('MotionLayout spring needs positive finite mass and stiffness and finite damping and stop threshold')
+            flags = {'overshoot': 0, 'bounceStart': 1, 'bounceEnd': 2, 'bounceBoth': 3,
+                     **{str(value): value for value in range(4)}}
+            boundary = 0
+            for flag in resolve(trigger.get(APP+'springBoundary', 'overshoot')).split('|'):
+                flag = flag.strip()
+                if flag not in flags:
+                    raise ValueError('Unsupported MotionLayout spring boundary: '+flag)
+                boundary |= flags[flag]
+            return ('MotionSpringConfig { mass: '+str(mass)+
+                    ', stiffness: '+('f64::NAN' if math.isnan(stiffness) else str(stiffness))+', damping: '+str(damping)+
+                    ', threshold: '+('f64::NAN' if math.isnan(stop) else str(stop))+', bounce_start: '+str(bool(boundary & 1)).lower()+
+                    ', bounce_end: '+str(bool(boundary & 2)).lower()+' }')
+
+        set_tag_values = {}
+        set_custom_values = {}
+        set_pivot_values = {}
+        set_path_values = {}
+        set_progress_values = {}
+        set_visibility_modes = {}
+        def compile_transition(transition, end_symbol, abstract_clicks=False, static_edge=False):
+            if set(transition.attrib)-{A+'id', APP+'constraintSetStart',
+                    APP+'constraintSetEnd', APP+'duration', APP+'motionInterpolator', APP+'pathMotionArc', APP+'staggered', APP+'autoTransition', APP+'transitionFlags', APP+'transitionDisable', APP+'layoutDuringTransition'}:
+                raise ValueError('Unsupported MotionLayout Transition feature')
+            validate_motion_layout_during_transition(transition)
+            duration = 0 if static_edge else max(8, motion_duration(transition.get(
+                APP+'duration', scene.get(APP+'defaultDuration', '400'))))
+            auto_transition = resolve(transition.get(APP+'autoTransition', 'none'))
+            auto_modes = ('None', 'JumpToStart', 'JumpToEnd', 'AnimateToStart', 'AnimateToEnd')
+            auto_variant = next(
+                (mode for index, mode in enumerate(auto_modes)
+                 if auto_transition in (str(index), mode[0].lower()+mode[1:])),
+                None,
+            )
+            if auto_variant is None:
+                raise ValueError('Unsupported MotionLayout autoTransition: '+auto_transition)
+            stagger = float(resolve(transition.get(APP+'staggered', '0')))
+            if not -1.0 < stagger < 1.0:
+                raise ValueError('MotionLayout staggered must be between -1 and 1')
+            path_arc = resolve(transition.get(APP+'pathMotionArc', ''))
+            path_arc_variant = path_arcs.get(path_arc)
+            if path_arc_variant is None:
+                raise ValueError('Unsupported MotionLayout pathMotionArc: '+path_arc)
+            easing = resolve(transition.get(APP+'motionInterpolator', 'easeInOut')).strip()
+            easing_variant = transition_curve(easing)
+
+            by_id = {}
+            for item in sets:
+                set_id = endpoint_id(item.get(A+'id', ''))
+                if not set_id or set_id in by_id or set(item.attrib)-{A+'id', APP+'deriveConstraintsFrom'}:
+                    raise ValueError('MotionLayout ConstraintSet needs a unique ID and supported attributes')
+                by_id[set_id] = item
+            start = endpoint_id(transition.get(APP+'constraintSetStart', ''))
+            end = endpoint_id(transition.get(APP+'constraintSetEnd', ''))
+            if start not in by_id or end not in by_id:
+                raise ValueError('MotionLayout Transition must reference known sets')
+            children = {}
+            for child in root:
+                child_id = id_key(child.get(A+'id', ''))
+                if not child_id or child_id in children or child_id == root_id:
+                    raise ValueError('MotionLayout direct children need distinct IDs')
+                if any(child in specs for specs in (guideline_specs, barrier_specs, group_specs, flow_specs,
+                        layer_specs, placeholder_specs)):
+                    raise ValueError('MotionLayout helper children are outside the supported subset')
+                children[child_id] = child
+            click_targets = {id_key(element.get(A+'id', '')): element for element in root.iter()
+                             if id_key(element.get(A+'id', ''))}
+
+            click_flags = {
+                'toggle': 0x11, 'transitionToStart': 0x10, 'transitionToEnd': 0x1,
+                'jumpToStart': 0x1000, 'jumpToEnd': 0x100,
+            }
+
+            def click_action(raw):
+                flags = 0
+                for token in raw.split('|'):
+                    token = token.strip()
+                    value = click_flags.get(token)
+                    if value is None:
+                        if not re.fullmatch(r'(?:[0-9]+|0[xX][0-9a-fA-F]+)', token):
+                            return None
+                        value = int(token, 16 if token.lower().startswith('0x') else 10)
+                    flags |= value
+                if flags & ~0x1111:
+                    return None
+                if not flags:
+                    return 'Inactive'
+                forward = 'AnimateToEnd' if flags & 1 else 'JumpToEnd' if flags & 0x100 else None
+                backward = 'AnimateToStart' if flags & 0x10 else 'JumpToStart' if flags & 0x1000 else None
+                if forward and backward:
+                    return {
+                        ('AnimateToEnd', 'AnimateToStart'): 'Toggle',
+                        ('AnimateToEnd', 'JumpToStart'): 'AnimateEndJumpStart',
+                        ('JumpToEnd', 'AnimateToStart'): 'JumpEndAnimateStart',
+                        ('JumpToEnd', 'JumpToStart'): 'JumpToggle',
+                    }[forward, backward]
+                return forward or backward
+
+            clicks = []
+            swipe_source = "None"
+            key_properties = {
+                A+'alpha': 'Alpha', A+'rotation': 'Rotation', A+'rotationX': 'RotationX', A+'rotationY': 'RotationY', A+'elevation': 'Elevation', A+'translationZ': 'TranslationZ',
+                A+'scaleX': 'ScaleX', A+'scaleY': 'ScaleY',
+                A+'translationX': 'TranslationX', A+'translationY': 'TranslationY',
+                A+'transformPivotX': 'PivotX', A+'transformPivotY': 'PivotY',
+                APP+'transitionPathRotate': 'PathRotate', APP+'motionProgress': 'Progress',
+            }
+            property_keyframes = {}
+            property_candidates = {}
+            cycle_keys = {}
+            cycle_waves = {}
+            cycle_linear = {}
+            custom_time_cycle_records = {}
+            native_time_cycle_records = {}
+            progress_cycle_records = {}
+            progress_cycle_candidates = {}
+            time_cycle_candidates = {}
+            key_triggers = []
+            key_trigger_groups = []
+            key_trigger_origins = {}
+            key_trigger_order = []
+            key_trigger_identity = []
+            key_trigger_patterns = []
+            source_trigger_identity = {key: index for index, key in enumerate(
+                key for keyset in transition if keyset.tag == 'KeyFrameSet'
+                for key in keyset if key.tag == 'KeyTrigger')}
+            position_keyframes = {}
+            position_patterns = {}
+            position_fits = {}
+            active_position_frames = {}
+            position_linear = {}
+            def expand_key_targets(keyset):
+                for key in keyset:
+                    if key.tag not in {'KeyAttribute', 'KeyPosition', 'KeyTrigger', 'KeyCycle', 'KeyTimeCycle'}:
+                        yield key, key
+                        continue
+                    raw = resolve(key.get(APP+'motionTarget', ''))
+                    if not raw or raw.startswith('@'):
+                        yield key, key
+                        continue
+                    try:
+                        pattern = motion_java_pattern(raw)
+                    except re.error as error:
+                        raise ValueError('Invalid MotionLayout motionTarget regex: '+raw) from error
+                    for child_id, child in children.items():
+                        tag = child.get(APP+'layout_constraintTag')
+                        if key.tag in {'KeyTrigger', 'KeyPosition', 'KeyAttribute', 'KeyCycle', 'KeyTimeCycle'} or tag is not None and pattern.fullmatch(resolve(tag)):
+                            matched = ET.Element(key.tag, {**key.attrib, APP+'motionTarget': '@id/'+child_id})
+                            matched.extend(key)
+                            yield matched, key
+
+            receiver_ids = {id_key(element.get(A+'id', '')) for element in root.iter()} - {None, ''}
+            custom_keys = {}
+            custom_linear = {}
+            custom_spline_seeds = {}
+            custom_candidates = {}
+            def seed_custom_spline(original_key, target, frame, keyset_number, values):
+                raw_target = resolve(original_key.get(APP+'motionTarget', ''))
+                is_pattern = bool(raw_target and not raw_target.startswith('@'))
+                tag = children[target].get(APP+'layout_constraintTag')
+                fallback = not is_pattern or tag is not None and motion_java_pattern(raw_target).fullmatch(resolve(tag)) is not None
+                for name, value in values.items():
+                    track = (target, name)
+                    candidates = custom_candidates.setdefault(track, [])
+                    candidates.append((frame, value, keyset_number, is_pattern, '',
+                                       raw_target if is_pattern else None, fallback, len(candidates), True))
+                    if fallback:
+                        custom_spline_seeds.setdefault(track, []).append((frame, value, keyset_number, is_pattern))
+            for keyset_number, trigger in enumerate(transition):
+                if trigger.tag == 'OnSwipe':
+                    fields = ('dragDirection', 'dragThreshold', 'touchAnchorId', 'touchAnchorSide',
+                              'touchRegionId', 'limitBoundsTo', 'onTouchUp', 'dragScale', 'maxAcceleration',
+                              'maxVelocity', 'autoCompleteMode', 'springMass', 'springStiffness',
+                              'springDamping', 'springStopThreshold', 'springBoundary', 'rotationCenterId', 'moveWhenScrollAtTop', 'nestedScrollFlags')
+                    if swipe_source != "None" or len(trigger) or set(trigger.attrib)-{APP+field for field in fields}:
+                        raise ValueError('Invalid or unsupported MotionLayout OnSwipe')
+                    def swipe_enum(attr, default, options):
+                        value = resolve(trigger.get(APP+attr, default))
+                        # Options are listed in the order of the AndroidX enum values.
+                        if value in {str(index) for index in range(len(options))}:
+                            return tuple(options.values())[int(value)]
+                        if value not in options:
+                            raise ValueError('Unsupported MotionLayout OnSwipe '+attr+': '+value)
+                        return options[value]
+                    direction = swipe_enum('dragDirection', 'dragDown',
+                                           {'drag'+name:name for name in ('Up','Down','Left','Right','Start','End','Clockwise','Anticlockwise')})
+                    side = swipe_enum('touchAnchorSide', 'top',
+                                      {name.lower():name for name in ('Top','Left','Right','Bottom','Middle','Start','End')})
+                    release = swipe_enum('onTouchUp', 'autoComplete',
+                                         {'autoComplete':'Auto','autoCompleteToStart':'Start',
+                                          'autoCompleteToEnd':'End','stop':'Stop','decelerate':'Decelerate',
+                                          'decelerateAndComplete':'DecelerateAndComplete',
+                                          'neverCompleteToStart':'NeverToStart','neverCompleteToEnd':'NeverToEnd'})
+                    threshold = float(resolve(trigger.get(APP+'dragThreshold', '10')))
+                    if not math.isfinite(threshold) or threshold < 0:
+                        raise ValueError('Invalid MotionLayout OnSwipe dragThreshold')
+                    drag_scale = float(resolve(trigger.get(APP+'dragScale', '1')))
+                    acceleration = float(resolve(trigger.get(APP+'maxAcceleration', '1.2')))
+                    velocity = float(resolve(trigger.get(APP+'maxVelocity', '4')))
+                    mode = swipe_enum('autoCompleteMode', 'continuousVelocity',
+                                      {'continuousVelocity': 'Continuous', 'spring': 'Spring'})
+                    spring_source = 'None'
+                    if mode == 'Spring':
+                        spring_source = 'Some('+motion_spring_config(trigger)+')'
+                    if not all(math.isfinite(value) and 0 < value <= 3.402823466e38
+                               for value in (drag_scale, acceleration, velocity)):
+                        raise ValueError('Invalid MotionLayout OnSwipe dragScale, maxAcceleration or maxVelocity')
+                    move_at_top = resolve(trigger.get(APP+'moveWhenScrollAtTop', 'true'))
+                    if move_at_top not in {'true', 'false'}:
+                        raise ValueError('Invalid MotionLayout moveWhenScrollAtTop')
+                    nested_flags = 0
+                    nested_options = {'none': 0, 'disablePostScroll': 1, 'disableScroll': 2, 'supportScrollUp': 4,
+                                      **{str(value): value for value in range(8)}}
+                    for flag in resolve(trigger.get(APP+'nestedScrollFlags', 'none')).split('|'):
+                        flag = flag.strip()
+                        if flag not in nested_options:
+                            raise ValueError('Unsupported MotionLayout nested scroll flag: '+flag)
+                        nested_flags |= nested_options[flag]
+                    targets = []
+                    for attr in ('touchAnchorId', 'touchRegionId', 'limitBoundsTo', 'rotationCenterId'):
+                        value = trigger.get(APP+attr)
+                        target = id_key(resolve(value)) if value is not None else None
+                        allowed = click_targets
+                        if value is not None and target not in allowed:
+                            raise ValueError('MotionLayout OnSwipe '+attr+' needs a valid child ID')
+                        targets.append('None' if target is None else 'Some('+json.dumps(target)+')')
+                    swipe_source = (
+                        'Some(MotionSwipe { direction: MotionSwipeDirection::'+direction+
+                        ', threshold: '+str(threshold)+', drag_scale: '+str(drag_scale)+
+                        ', max_acceleration: '+str(acceleration)+', max_velocity: '+str(velocity)+
+                        ', nested_scroll_flags: '+str(nested_flags)+', move_when_scroll_at_top: '+move_at_top+
+                        ', spring: '+spring_source+', anchor: '+targets[0]+
+                        ', rotation_center: '+targets[3]+
+                        ', side: MotionSwipeSide::'+side+', region: '+targets[1]+
+                        ', bounds: '+targets[2]+', release: MotionSwipeRelease::'+release+' })')
+                    continue
+                if trigger.tag == 'KeyFrameSet':
+                    if trigger.attrib:
+                        raise ValueError('Unsupported MotionLayout KeyFrameSet attribute')
+                    for key, original_key in expand_key_targets(trigger):
+                        metadata = {APP+'motionTarget', APP+'framePosition', APP+'curveFit'}
+                        if key.tag == 'KeyTrigger':
+                            fields = ('triggerId', 'triggerReceiver', 'triggerSlack',
+                                      'onCross', 'onPositiveCross', 'onNegativeCross',
+                                      'motion_triggerOnCollision', 'motion_postLayoutCollision',
+                                      'viewTransitionOnNegativeCross', 'viewTransitionOnPositiveCross', 'viewTransitionOnCross')
+                            allowed = {APP+attr for attr in (*fields, 'motionTarget', 'framePosition')}
+                            target = id_key(resolve(key.get(APP+'motionTarget', '')))
+                            receiver = id_key(resolve(key.get(APP+'triggerReceiver', ''))) if APP+'triggerReceiver' in key.attrib else target
+                            trigger_id = id_key(resolve(key.get(APP+'triggerId', ''))) if APP+'triggerId' in key.attrib else ''
+                            collision_attr = key.get(APP+'motion_triggerOnCollision')
+                            collision = id_key(resolve(collision_attr)) if collision_attr is not None else None
+                            post_layout = resolve(key.get(APP+'motion_postLayoutCollision', 'false'))
+                            frame_attr = key.get(APP+'framePosition')
+                            frame = int(resolve(frame_attr)) if frame_attr is not None else -1
+                            slack = float(resolve(key.get(APP+'triggerSlack', '0.1')))
+                            if (any(group.tag not in {'CustomAttribute', 'CustomMethod'} for group in key)
+                                    or set(key.attrib)-allowed or target not in children
+                                    or receiver not in receiver_ids
+                                    or trigger_id is None or not -2147483648 <= frame <= 2147483647 or not math.isfinite(slack) or abs(slack) > 3.4028234663852886e38
+                                    or post_layout not in {'true','false'}
+                                    or (collision_attr is not None and collision not in receiver_ids)):
+                                raise ValueError('Invalid or unsupported MotionLayout KeyTrigger')
+                            collision_source = 'None' if collision is None else 'Some('+json.dumps(collision)+')'
+                            callbacks = [resolve(key.get(APP+name, ''))
+                                         for name in ('onCross', 'onPositiveCross', 'onNegativeCross')]
+                            names = [json.dumps(name, ensure_ascii=False) for name in callbacks]
+                            custom = custom_values(key)
+                            custom_frame = int(resolve(key.get(APP+'framePosition', '-1')))
+                            seed_custom_spline(original_key, target, custom_frame, keyset_number, custom)
+                            payloads = []
+                            for callback in reversed(callbacks):
+                                matches = []
+                                if callback.startswith('.'):
+                                    try:
+                                        pattern = re.compile(callback[1:].lower(), re.ASCII) if len(callback) > 1 else None
+                                    except re.error as error:
+                                        raise ValueError('Invalid MotionLayout KeyTrigger custom attribute pattern') from error
+                                    matches = [f'({json.dumps(name, ensure_ascii=False)}, {value})'
+                                               for name, value in custom.items()
+                                               if pattern is None or pattern.fullmatch(name.lower())]
+                                payloads.append('&['+','.join(matches)+']')
+                            transition_refs = []
+                            known_view_ids = {id_key(view.get(A+'id', '')) for view in view_transitions}
+                            for name in ('viewTransitionOnNegativeCross', 'viewTransitionOnPositiveCross', 'viewTransitionOnCross'):
+                                raw = key.get(APP+name)
+                                reference = id_key(resolve(raw)) if raw is not None else None
+                                view = next((view for view in view_transitions if id_key(view.get(A+'id', '')) == reference), None)
+                                nested_supported = (receiver in receiver_ids and view is not None
+                                                    and (resolve(view.get(APP+'viewTransitionMode', 'currentState')) in {'noState', '2'}
+                                                         or view.find('ConstraintOverride') is None))
+                                if raw is not None and (not reference or reference not in known_view_ids or (receiver not in children and not nested_supported)):
+                                    raise ValueError('MotionLayout KeyTrigger ViewTransition needs a declared ID and supported receiver')
+                                transition_refs.append('None' if reference is None else 'Some('+json.dumps(reference)+')')
+                            key_index = len(key_triggers)
+                            raw_target = resolve(original_key.get(APP+'motionTarget', ''))
+                            is_pattern = bool(raw_target and not raw_target.startswith('@'))
+                            key_trigger_order.append((key_index, keyset_number, is_pattern))
+                            if is_pattern:
+                                tag = children[target].get(APP+'layout_constraintTag')
+                                fallback = tag is not None and motion_java_pattern(raw_target).fullmatch(resolve(tag)) is not None
+                                key_trigger_patterns.append((key_index, raw_target, fallback))
+                            key_trigger_identity.append((key_index, source_trigger_identity[original_key]))
+                            representative = key_trigger_origins.setdefault(original_key, key_index)
+                            if representative != key_index:
+                                key_trigger_groups.append((key_index, representative))
+                            def float32(value):
+                                return struct.unpack('<f', struct.pack('<f', value))[0]
+                            threshold = ('f32::NAN' if frame_attr is None else
+                                         str((frame + 0.5) / 100.0) if -8388608 <= frame < 8388608 else
+                                         str(float32(float32(float32(frame) + 0.5) / 100.0)))
+                            key_triggers.append(
+                                'MotionKeyTrigger { target: '+json.dumps(target)+', receiver: '+json.dumps(receiver)
+                                +', id: '+json.dumps(trigger_id)+', threshold: '+threshold
+                                +', slack: '+str(slack)+', collision: '+collision_source+', post_layout: '+post_layout+', on_cross: '+names[0]+', on_positive: '+names[1]
+                                +', on_negative: '+names[2]+', view_transitions: ['+','.join(transition_refs)+'], custom: ['+','.join(payloads)+'] }')
+                            continue
+                        if key.tag == 'KeyPosition':
+                            target = id_key(resolve(key.get(APP+'motionTarget', '')))
+                            if target not in children:
+                                raise ValueError('MotionLayout KeyPosition needs a direct child')
+                            frame, curve, data = parse_position_key(key)
+                            raw_target = resolve(original_key.get(APP+'motionTarget', ''))
+                            is_pattern = bool(raw_target and not raw_target.startswith('@'))
+                            tag = children[target].get(APP+'layout_constraintTag')
+                            fallback = not is_pattern or tag is not None and motion_java_pattern(raw_target).fullmatch(resolve(tag)) is not None
+                            active_frames = active_position_frames.setdefault(target, set())
+                            if fallback and frame in active_frames:
+                                raise ValueError('Duplicate MotionLayout KeyPosition frame')
+                            if fallback:
+                                active_frames.add(frame)
+                            frames = position_keyframes.setdefault(target, [])
+                            record_index = len(frames)
+                            position_patterns[(target, record_index)] = (raw_target, fallback) if is_pattern else None
+                            if curve:
+                                position_fits[(target, record_index)] = (keyset_number, is_pattern, record_index, curve == 'linear')
+                            frames.append((frame, data))
+                            if curve and fallback:
+                                position_linear[target] = curve == 'linear'
+                            continue
+                        if key.tag in {'KeyCycle', 'KeyTimeCycle'}:
+                            time_based = key.tag == 'KeyTimeCycle'
+                            values = set(key.attrib) - metadata - wave_fields - ignored_cycle_fields(key, time_based)
+                            target = id_key(resolve(key.get(APP+'motionTarget', '')))
+                            frame = int(resolve(key.get(APP+'framePosition', '-1')))
+                            curve = key_curve_fit(key)
+                            if (any(group.tag not in {'CustomAttribute', 'CustomMethod'} for group in key)
+                                    or not (values or len(key)) or values - key_properties.keys()
+                                    or target not in children or not 0 <= frame <= 100
+                                    or curve not in {'', 'linear', 'spline'}):
+                                raise ValueError('Unsupported MotionLayout KeyCycle')
+                            waveform, period, offset, phase, offset_unit = cycle_wave(key)
+                            amplitudes = {}
+                            for attr, prop in key_properties.items():
+                                if attr not in values:
+                                    continue
+                                if prop.startswith('Pivot'):
+                                    raise ValueError('Unsupported MotionLayout KeyCycle '+prop)
+                                raw = resolve(key.attrib[attr])
+                                amplitudes[prop] = native_cycle_amplitude(raw, prop)
+                            amplitudes.update(custom_cycle_amplitudes(key, time_based))
+                            seed_custom_spline(original_key, target, frame, keyset_number, custom_values(key))
+                            for prop, value in amplitudes.items():
+                                track = (time_based, target, prop)
+                                if time_based:
+                                    raw_target = resolve(original_key.get(APP+'motionTarget', ''))
+                                    is_pattern = bool(raw_target and not raw_target.startswith('@'))
+                                    tag = children[target].get(APP+'layout_constraintTag')
+                                    fallback = not is_pattern or tag is not None and motion_java_pattern(raw_target).fullmatch(resolve(tag)) is not None
+                                    records = custom_time_cycle_records if prop.startswith('Custom(') else native_time_cycle_records
+                                    points = records.setdefault(track, [])
+                                    if fallback:
+                                        points.append((frame, value, period, offset, phase, offset_unit, waveform, curve, keyset_number, is_pattern))
+                                    candidates = time_cycle_candidates.setdefault(track, [])
+                                    candidates.append((frame, value, period, offset, phase, offset_unit, waveform,
+                                                       keyset_number, is_pattern, raw_target if is_pattern else None, fallback, len(candidates)))
+                                    continue
+                                raw_target = resolve(original_key.get(APP+'motionTarget', ''))
+                                is_pattern = bool(raw_target and not raw_target.startswith('@'))
+                                tag = children[target].get(APP+'layout_constraintTag')
+                                fallback = not is_pattern or tag is not None and motion_java_pattern(raw_target).fullmatch(resolve(tag)) is not None
+                                records = progress_cycle_records.setdefault(track, [])
+                                if fallback:
+                                    records.append((frame, value, period, offset, phase, offset_unit, waveform, keyset_number, is_pattern))
+                                candidates = progress_cycle_candidates.setdefault(track, [])
+                                candidates.append((frame, value, period, offset, phase, offset_unit, waveform,
+                                                   keyset_number, is_pattern, raw_target if is_pattern else None, fallback, len(candidates)))
+                            continue
+                        # AndroidX reads KeyAttribute transitionEasing but does not
+                        # use it when building the property spline.
+                        values = set(key.attrib) - metadata - {APP+'transitionEasing'}
+                        if key.tag != 'KeyAttribute' or any(group.tag not in {'CustomAttribute', 'CustomMethod'} for group in key) or values - key_properties.keys() or not (values or len(key)):
+                            raise ValueError('Unsupported MotionLayout keyframe')
+                        target = id_key(resolve(key.get(APP+'motionTarget', '')))
+                        frame = int(resolve(key.get(APP+'framePosition', '-1')))
+                        if target not in children or not 0 <= frame <= 100:
+                            raise ValueError('KeyAttribute requires a direct child and framePosition from 0 to 100')
+                        curve = key_curve_fit(key)
+                        if curve not in {'', 'linear', 'spline'}:
+                            raise ValueError('Unsupported MotionLayout KeyAttribute curveFit: '+curve)
+                        raw_target = resolve(original_key.get(APP+'motionTarget', ''))
+                        is_pattern = bool(raw_target and not raw_target.startswith('@'))
+                        tag = children[target].get(APP+'layout_constraintTag')
+                        fallback = not is_pattern or tag is not None and motion_java_pattern(raw_target).fullmatch(resolve(tag)) is not None
+                        for name, value in custom_values(key).items():
+                            track = (target, name)
+                            records = custom_keys.setdefault(track, [])
+                            if fallback:
+                                records.append((frame, value, keyset_number, is_pattern, curve))
+                            candidates = custom_candidates.setdefault(track, [])
+                            candidates.append((frame, value, keyset_number, is_pattern, curve,
+                                               raw_target if is_pattern else None, fallback, len(candidates), False))
+                        for attr in key_properties:
+                            if attr not in values:
+                                continue
+                            prop = key_properties[attr]
+                            raw = resolve(key.attrib[attr])
+                            value = float(margin_number(raw) if (prop == 'Elevation' or prop.startswith(('Translation', 'Pivot'))) else raw)
+                            dimension = THEME_DIMENS.get(theme_token(raw), raw)
+                            suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+                            unit = {'dip':'Dp', 'dp':'Dp', 'sp':'Sp', 'px':'Px'}.get(suffix.group(1), 'Dp') if suffix else 'Dp'
+                            if not -1e6 <= value <= 1e6:
+                                raise ValueError('Invalid MotionLayout KeyAttribute '+prop)
+                            track = (target, prop)
+                            records = property_keyframes.setdefault(track, [])
+                            if fallback:
+                                records.append((frame, value, keyset_number, is_pattern, curve))
+                            candidates = property_candidates.setdefault(track, [])
+                            candidates.append((frame, value, keyset_number, is_pattern, curve,
+                                               raw_target if is_pattern else None, fallback, len(candidates), unit))
+                    continue
+                if trigger.tag != 'OnClick' or len(trigger) or set(trigger.attrib)-{APP+'targetId', APP+'clickAction'}:
+                    raise ValueError('Unsupported MotionLayout Transition child')
+                target = id_key(resolve(trigger.get(APP+'targetId'))) if APP+'targetId' in trigger.attrib else root_id
+                action = click_action(resolve(trigger.get(APP+'clickAction', 'toggle')))
+                if target not in click_targets or action is None:
+                    raise ValueError('MotionLayout OnClick needs a valid target and clickAction')
+                # A concrete transition with no action bits installs no listener.
+                # Abstract transition listeners are registered regardless of mode.
+                if action == 'Inactive' and not abstract_clicks:
+                    continue
+                # Listener eligibility is evaluated at each endpoint. Keep all
+                # declarations in order; the last eligible one wins there.
+                clicks.append((target, 'AnimateToEnd' if abstract_clicks else action))
+            for track, records in progress_cycle_records.items():
+                frames = []
+                cycle_waves[track] = 'MotionWave::Sin'
+                for frame, value, period, offset, phase, unit, wave, _, _ in sorted(records, key=lambda item: (item[7], item[8])):
+                    if frames and custom_value_type(frames[0][1][0]) != custom_value_type(value):
+                        raise ValueError('MotionLayout custom cycle requires one consistent value type')
+                    frames.append((frame, (value, period, offset, phase, unit)))
+                    cycle_waves[track] = wave
+                cycle_keys[track] = sorted(frames, key=lambda item: item[0])
+            for track, records in native_time_cycle_records.items():
+                ordered = sorted(records, key=lambda item: (item[8], item[9]))
+                waveform = max((record[6] for record in ordered), key=wave_rank, default='MotionWave::Sin')
+                frames = {}
+                for frame, value, period, offset, phase, unit, _, _, _, _ in androidx_sort_points(ordered):
+                    frames.setdefault(frame, (value, period, offset, phase, unit))
+                cycle_keys[track] = frames
+                cycle_waves[track] = waveform or 'MotionWave::Sin'
+            for track, records in custom_time_cycle_records.items():
+                # ViewTimeCycle.CustomSet stores amplitudes and wave properties
+                # in SparseArrays, replacing earlier points at the same frame.
+                frames = {}
+                waveform = None
+                for frame, value, period, offset, phase, unit, wave, curve, _, _ in sorted(records, key=lambda item: (item[8], item[9])):
+                    frames[frame] = (value, period, offset, phase, unit)
+                    if waveform is None or wave_rank(wave) >= wave_rank(waveform):
+                        waveform = wave
+                kinds = {custom_value_type(values[0]) for values in frames.values()}
+                if len(kinds) > 1:
+                    raise ValueError('MotionLayout custom cycle requires one consistent value type')
+                cycle_keys[track] = frames
+                cycle_waves[track] = waveform or 'MotionWave::Sin'
+            for track, records in custom_keys.items():
+                # ViewSpline.CustomSet stores points in SparseArray: later
+                # controller keys at the same frame replace earlier values.
+                frames = {}
+                for frame, value, _, _ in sorted(custom_spline_seeds.get(track, ()) if records else (), key=lambda item: (item[2], item[3])):
+                    frames[frame] = value
+                for frame, value, _, _, curve in sorted(records, key=lambda item: (item[2], item[3])):
+                    frames[frame] = value
+                    if curve:
+                        custom_linear[track] = curve == 'linear'
+                custom_keys[track] = frames
+            for target, _ in clicks:
+                click_targets[target].set(A+'clickable', 'true')
+            click_source = ','.join(
+                'MotionClick { target: '+json.dumps(target)+', action: MotionClickAction::'+action+' }'
+                for target, action in clicks
+            )
+
+            native_tracks = {track: androidx_native_spline_keys(records) for track, records in property_keyframes.items()}
+            dynamic_property_candidates = [(target, prop, *record)
+                for (target, prop), records in property_candidates.items()
+                if any(record[3] or record[8] != 'Dp' for record in records) for record in records]
+            dynamic_custom_candidates = [(target, name, *record)
+                for (target, name), records in custom_candidates.items()
+                if (target, name) in custom_keys and any(record[3] for record in records) for record in records]
+            dynamic_cycle_candidates = [(target, prop, *record)
+                for (_, target, prop), records in progress_cycle_candidates.items()
+                if any(record[8] for record in records) for record in records]
+            dynamic_time_cycle_candidates = [(target, prop, *record)
+                for (_, target, prop), records in time_cycle_candidates.items()
+                if any(record[8] for record in records) for record in records]
+            for timed, target, prop in cycle_keys:
+                if timed:
+                    if prop.startswith('Custom('):
+                        name = json.loads(prop[len('Custom('):-1])
+                        cycle_linear[(timed, target, prop)] = custom_linear.get((target, name), False)
+                    else:
+                        cycle_linear[(timed, target, prop)] = native_tracks.get((target, prop), (None, False))[1]
+            property_tracks = ','.join(
+                'MotionPropertyTrack { target: '+json.dumps(target)+', property: MotionProperty::'+prop
+                +', linear: '+str(linear).lower()
+                +', keys: &['+','.join(f'({frame/100.0}, {value})' for frame, value in frames)
+                +'] }' for (target, prop), (frames, linear) in native_tracks.items()
+            )
+            def emit_cycles(time_based):
+                return ','.join(
+                    'MotionCycleTrack { target: '+json.dumps(target)+', property: MotionProperty::'+prop
+                    +', wave: '+wave_with_offset_units(cycle_waves[(timed, target, prop)], frames)
+                    +', linear: '+str(cycle_linear.get((timed, target, prop), False)).lower()
+                    +', keys: &['+','.join(
+                        f'MotionCycleKey {{ progress: {frame/100.0}, amplitude: {value}, period: {period}, '
+                        f'offset: {offset}, phase: {phase} }}'
+                        for frame, (value, period, offset, phase, _) in (sorted(frames.items()) if isinstance(frames, dict) else frames))
+                    +'] }' for (timed, target, prop), frames in cycle_keys.items() if time_based == timed
+                )
+            layout_attrs = ({APP+attr for attr in CONSTRAINT_ANCHORS.keys() | CONSTRAINT_BIASES.keys()}
+                            | {A+attr for attr in MARGINS | {'layout_width', 'layout_height'}}
+                            | {APP+attr for attr in ('layout_constraintCircle', 'layout_constraintCircleRadius',
+                                                  'layout_constraintCircleAngle', 'layout_constraintTag',
+                                                  'layout_constraintDimensionRatio', 'layout_constraintWidth_percent',
+                                                  'layout_constraintHeight_percent', 'layout_constraintWidth_min',
+                                                  'layout_constraintWidth_max', 'layout_constraintHeight_min',
+                                                  'layout_constraintHeight_max', 'layout_constraintWidth_default',
+                                                  'layout_constraintHeight_default', 'layout_constrainedWidth',
+                                                  'layout_constrainedHeight', 'layout_constraintBaseline_toBaselineOf', 'layout_constraintBaseline_toTopOf', 'layout_constraintBaseline_toBottomOf', 'layout_marginBaseline',
+                                                  'layout_goneMarginLeft', 'layout_goneMarginTop', 'layout_goneMarginRight',
+                                                  'layout_goneMarginBottom', 'layout_goneMarginStart', 'layout_goneMarginEnd',
+                                                  'layout_goneMarginBaseline')}
+                            | {APP+attr for attr in CONSTRAINT_CHAIN_STYLES.keys() | CONSTRAINT_WEIGHTS.keys()})
+            property_attrs = {A+'alpha', A+'visibility', APP+'visibilityMode', APP+'motionProgress'}
+            transform_attrs = {A+key for key in ('translationX', 'translationY', 'scaleX',
+                               'scaleY', 'rotation', 'rotationX', 'rotationY', 'elevation', 'translationZ', 'transformPivotX', 'transformPivotY')} | {APP+'transformPivotTarget'}
+            section_attrs = {'Layout': layout_attrs, 'PropertySet': property_attrs, 'Transform': transform_attrs, 'Motion': {APP+'motionStagger', APP+'transitionEasing', APP+'transitionPathRotate', APP+'drawPath', APP+'animateCircleAngleTo',
+                        APP+'quantizeMotionSteps', APP+'quantizeMotionPhase', APP+'quantizeMotionInterpolator', APP+'animateRelativeTo', APP+'pathMotionArc'}}
+            sections_by_set = {}
+            overrides_by_set = {}
+            parent_by_set = {}
+            for set_id, constraint_set in by_id.items():
+                parent = constraint_set.get(APP+'deriveConstraintsFrom')
+                parent_id = endpoint_id(parent) if parent is not None else None
+                if parent is not None and parent_id not in by_id:
+                    raise ValueError('MotionLayout ConstraintSet has unknown parent: '+parent)
+                parent_by_set[set_id] = parent_id
+                constraints = {}
+                overrides = []
+                if set_id in external_layouts:
+                    for child in external_layouts[set_id]:
+                        child_id = id_key(child.get(A+'id', ''))
+                        if not child_id:
+                            raise ValueError('MotionLayout endpoint layout children need IDs')
+                        if child_id not in children:
+                            continue
+                        if child_id in constraints:
+                            raise ValueError('Duplicate child in MotionLayout endpoint layout')
+                        attributes = {}
+                        if 'style' in child.attrib:
+                            attributes.update(style_attributes(child.attrib['style'], target=child.tag))
+                        attributes.update(child.attrib)
+                        constraints[child_id] = {
+                            section: {key:value for key,value in attributes.items() if key in allowed}
+                            for section, allowed in section_attrs.items() if section != 'Motion'
+                        }
+                for constraint in constraint_set:
+                    if constraint.tag == 'ConstraintOverride':
+                        target_fields = {A+'id', APP+'motionTarget'} & constraint.attrib.keys()
+                        if len(target_fields) != 1:
+                            raise ValueError('MotionLayout ConstraintOverride needs one target')
+                        raw = resolve(constraint.attrib[next(iter(target_fields))])
+                        if raw.startswith('@'):
+                            target = id_key(raw)
+                            if target not in children:
+                                raise ValueError('MotionLayout ConstraintOverride needs a direct child')
+                            targets = [target]
+                        else:
+                            if A+'id' in target_fields:
+                                raise ValueError('MotionLayout ConstraintOverride android:id must reference a child')
+                            targets = []
+                        flat = {key:value for key,value in constraint.attrib.items() if key not in target_fields}
+                        if APP+'drawPath' in flat:
+                            validate_motion_draw_path(flat[APP+'drawPath'])
+                        if APP+'animateCircleAngleTo' in flat:
+                            validate_motion_circle_angle(flat[APP+'animateCircleAngleTo'])
+                        custom = custom_values(group for group in constraint if group.tag in {'CustomAttribute', 'CustomMethod'})
+                        if (any(group.tag not in {'CustomAttribute', 'CustomMethod'} for group in constraint)
+                                or not (flat or custom) or set(flat)-set().union(*section_attrs.values())):
+                            raise ValueError('Unsupported MotionLayout ConstraintOverride attribute or child')
+                        sections = {section: {key:value for key,value in flat.items() if key in allowed}
+                                    for section, allowed in section_attrs.items()}
+                        if custom:
+                            sections['Custom'] = custom
+                        for target in targets:
+                            overrides.append((target, None, {section: attrs for section, attrs in sections.items() if attrs}))
+                        if not raw.startswith('@'):
+                            overrides.append((None, raw, {section: attrs for section, attrs in sections.items() if attrs}))
+                        continue
+                    child_id = id_key(constraint.get(A+'id', ''))
+                    if constraint.tag != 'Constraint' or child_id not in children or child_id in constraints:
+                        raise ValueError('MotionLayout Constraint must target a unique direct child')
+                    flat = {key:value for key,value in constraint.attrib.items() if key != A+'id'}
+                    if APP+'drawPath' in flat:
+                        validate_motion_draw_path(flat[APP+'drawPath'])
+                    if APP+'animateCircleAngleTo' in flat:
+                        validate_motion_circle_angle(flat[APP+'animateCircleAngleTo'])
+                    if set(flat)-set().union(*section_attrs.values()):
+                        raise ValueError('Unsupported flat MotionLayout Constraint attribute')
+                    sections = {}
+                    if set(flat)-{A+'layout_marginStart', A+'layout_marginEnd'}:
+                        sections = {
+                            section: {key:value for key,value in flat.items() if key in allowed}
+                            for section, allowed in section_attrs.items()
+                        }
+                    explicit_groups = set()
+                    custom = custom_values(group for group in constraint if group.tag in {'CustomAttribute', 'CustomMethod'})
+                    if custom:
+                        sections['Custom'] = custom
+                    for group in constraint:
+                        if group.tag in {'CustomAttribute', 'CustomMethod'}:
+                            continue
+                        allowed = section_attrs.get(group.tag)
+                        if group.tag == 'Motion':
+                            allowed = allowed | {APP+'motionPathRotate'}
+                        if (allowed is None or len(group) or group.tag in explicit_groups
+                                or set(group.attrib)-allowed):
+                            raise ValueError('Unsupported or duplicate MotionLayout Constraint section')
+                        explicit_groups.add(group.tag)
+                        prior = sections.get(group.tag, flat if group.tag == 'Layout' else {})
+                        attributes = dict(group.attrib)
+                        if group.tag == 'Motion':
+                            if APP+'drawPath' in attributes:
+                                validate_motion_draw_path(attributes[APP+'drawPath'])
+                            if APP+'animateCircleAngleTo' in attributes:
+                                validate_motion_circle_angle(attributes[APP+'animateCircleAngleTo'])
+                            if APP+'motionPathRotate' in attributes:
+                                if APP+'transitionPathRotate' in attributes:
+                                    raise ValueError('Duplicate MotionLayout path rotation')
+                                attributes[APP+'transitionPathRotate'] = attributes.pop(APP+'motionPathRotate')
+                        sections[group.tag] = {**prior, **attributes}
+                    for key, value in sections.get('Layout', {}).items():
+                        if key.startswith(APP) and (key[len(APP):] in CONSTRAINT_ANCHORS or key[len(APP):] in BASELINE_ANCHORS):
+                            anchor = resolve(value)
+                            if anchor != 'parent' and id_key(anchor) not in children:
+                                raise ValueError('MotionLayout anchor must target parent or a direct child')
+                    circle = sections.get('Layout', {}).get(APP+'layout_constraintCircle')
+                    if circle is not None:
+                        target = resolve(circle)
+                        if target != 'parent' and id_key(target) not in children:
+                            raise ValueError('MotionLayout circle must target parent or a direct child')
+                    constraints[child_id] = sections
+                sections_by_set[set_id] = constraints
+                overrides_by_set[set_id] = overrides
+
+            resolved_sets = {}
+            for set_id in by_id:
+                lineage = []
+                pending = set()
+                current = set_id
+                while current is not None and current not in resolved_sets:
+                    if current in pending:
+                        raise ValueError('MotionLayout ConstraintSet inheritance cycle: '+' -> '.join(lineage+[current]))
+                    pending.add(current)
+                    lineage.append(current)
+                    current = parent_by_set[current]
+                inherited = resolved_sets.get(current, {})
+                for current in reversed(lineage):
+                    merged = dict(inherited)
+                    for child_id, sections in sections_by_set[current].items():
+                        prior = merged.get(child_id, {})
+                        merged[child_id] = {**prior, **sections}
+                        if 'Custom' in sections:
+                            merged[child_id]['Custom'] = {**prior.get('Custom', {}), **sections['Custom']}
+                    expanded_overrides = []
+                    for child_id, text_target, changes in overrides_by_set[current]:
+                        if child_id is not None:
+                            expanded_overrides.append((child_id, changes))
+                            continue
+                        for candidate, child in children.items():
+                            layout = merged.get(candidate, {}).get('Layout')
+                            tag = (layout if layout is not None else child.attrib).get(APP+'layout_constraintTag')
+                            if tag is not None:
+                                try:
+                                    matches = motion_java_pattern(resolve(tag)).fullmatch(text_target)
+                                except re.error as error:
+                                    raise ValueError('Invalid MotionLayout ConstraintOverride tag pattern') from error
+                                if matches:
+                                    expanded_overrides.append((candidate, changes))
+                    for child_id, changes in expanded_overrides:
+                        sections = dict(merged.get(child_id, {}))
+                        for section, attrs in changes.items():
+                            base = sections.get(section)
+                            if base is None:
+                                base = {key:value for key,value in children[child_id].attrib.items()
+                                        if key in section_attrs.get(section, ())}
+                            if section == 'Layout':
+                                for key, value in attrs.items():
+                                    if not key.startswith(APP) or (key[len(APP):] not in CONSTRAINT_ANCHORS and key[len(APP):] not in BASELINE_ANCHORS):
+                                        continue
+                                    anchor = resolve(value)
+                                    if anchor != 'parent' and id_key(anchor) not in children:
+                                        raise ValueError('MotionLayout override anchor must target parent or a direct child')
+                                circle = attrs.get(APP+'layout_constraintCircle')
+                                if circle is not None and resolve(circle) != 'parent' and id_key(resolve(circle)) not in children:
+                                    raise ValueError('MotionLayout override circle must target parent or a direct child')
+                            sections[section] = {**base, **attrs}
+                        merged[child_id] = sections
+                    resolved_sets[current] = merged
+                    inherited = merged
+
+            for set_id, constraints in resolved_sets.items():
+                set_visibility_modes[set_id] = [child_id for child_id, sections in constraints.items()
+                    if resolve(sections.get('PropertySet', {}).get(APP+'visibilityMode', 'normal')) in {'ignore', '1'}]
+                tags = {}
+                for child_id, child in children.items():
+                    layout = constraints.get(child_id, {}).get('Layout')
+                    tag = (layout if layout is not None else child.attrib).get(APP+'layout_constraintTag')
+                    if tag is not None:
+                        tags[child_id] = resolve(tag)
+                set_tag_values[set_id] = tags
+                set_custom_values[set_id] = [(child_id, name, value)
+                    for child_id, sections in constraints.items()
+                    for name, value in sections.get('Custom', {}).items()]
+                pivots = []
+                for child_id, sections in constraints.items():
+                    raw = sections.get('Transform', {}).get(APP+'transformPivotTarget')
+                    if raw is not None:
+                        target = id_key(resolve(raw))
+                        if target not in children or target == child_id:
+                            raise ValueError('MotionLayout transformPivotTarget must name another direct child')
+                        pivots.append((child_id, target))
+                set_pivot_values[set_id] = pivots
+                set_path_values[set_id] = [(child_id, float(resolve(sections['Motion'][APP+'transitionPathRotate'])))
+                    for child_id, sections in constraints.items()
+                    if APP+'transitionPathRotate' in sections.get('Motion', {})]
+                if any(not -1e6 <= value <= 1e6 for _, value in set_path_values[set_id]):
+                    raise ValueError('Invalid MotionLayout transitionPathRotate')
+                set_progress_values[set_id] = [(child_id, float(resolve(sections['PropertySet'][APP+'motionProgress'])))
+                    for child_id, sections in constraints.items()
+                    if APP+'motionProgress' in sections.get('PropertySet', {})]
+                if any(not -1e6 <= value <= 1e6 for _, value in set_progress_values[set_id]):
+                    raise ValueError('Invalid MotionLayout motionProgress')
+
+            custom_tracks = []
+            for target in children:
+                a = resolved_sets[start].get(target, {}).get('Custom', {})
+                b = resolved_sets[end].get(target, {}).get('Custom', {})
+                keyed = {name for (child, name) in custom_keys if child == target}
+                for name in sorted(a.keys() | b.keys() | keyed):
+                    track = (target, name)
+                    keys = custom_keys.get(track, {})
+                    if keys:
+                        values = [*keys.values(), *(value for value in (a.get(name), b.get(name)) if value is not None)]
+                        kinds = {custom_value_type(value) for value in values}
+                        if len(kinds) != 1 or kinds & {'Text', 'Reference'}:
+                            raise ValueError('MotionLayout custom keyframe requires a consistent interpolatable type')
+                    key_source = ','.join(f'({frame/100.0}, {value})' for frame, value in sorted(keys.items()))
+                    def optional(value):
+                        return 'None' if value is None else 'Some('+value+')'
+                    custom_tracks.append('MotionCustomTrack { target: '+json.dumps(target)+
+                        ', name: '+json.dumps(name, ensure_ascii=False)+', start: '+optional(a.get(name))+
+                        ', end: '+optional(b.get(name))+', linear: '+str(custom_linear.get(track, False)).lower()+
+                        ', keys: &['+key_source+'] }')
+
+            child_path_arcs = []
+            for target in children:
+                motion = resolved_sets[start].get(target, {}).get('Motion', {})
+                raw = resolve(motion.get(APP+'pathMotionArc', ''))
+                value = path_arcs.get(raw)
+                if value is None:
+                    raise ValueError('Unsupported MotionLayout per-child pathMotionArc: '+raw)
+                if raw:
+                    child_path_arcs.append(f'({json.dumps(target)}, MotionPathArc::{value})')
+
+            initial_easings = {}
+            for target in children:
+                easing = local_easing(resolved_sets[start].get(target, {}).get('Motion', {}).get(
+                    APP+'transitionEasing', ''))
+                if easing != 'None' or target in position_keyframes:
+                    initial_easings[target] = easing
+            position_tracks = ','.join(
+                emit_position_track(target, initial_easings[target], position_linear.get(target, False),
+                                    position_keyframes.get(target, []))
+                for target in initial_easings)
+            position_key_patterns = []
+            position_key_fits = []
+            for track_index, target in enumerate(initial_easings):
+                records = position_keyframes.get(target, [])
+                has_pattern = any(position_patterns.get((target, index)) is not None for index in range(len(records)))
+                for key_index, (original_index, _) in enumerate(sorted(enumerate(records), key=lambda item: item[1][0])):
+                    pattern = position_patterns.get((target, original_index))
+                    if pattern is not None:
+                        position_key_patterns.append((track_index, key_index, *pattern))
+                    fit = position_fits.get((target, original_index))
+                    if has_pattern and fit is not None:
+                        position_key_fits.append((track_index, key_index, *fit))
+
+            def visibility_ignored(set_id, target):
+                properties = resolved_sets[set_id].get(target, {}).get('PropertySet', {})
+                mode = resolve(properties.get(APP+'visibilityMode', 'normal'))
+                if mode not in {'normal', 'ignore', '0', '1'}:
+                    raise ValueError('Invalid MotionLayout visibilityMode: '+mode)
+                return mode in {'ignore', '1'}
+
+            visibility_modes = []
+            for target in children:
+                ignore_start = visibility_ignored(start, target)
+                ignore_end = visibility_ignored(end, target)
+                if ignore_start or ignore_end:
+                    visibility_modes.append(f'({json.dumps(target)}, {str(ignore_start).lower()}, {str(ignore_end).lower()})')
+
+            def emit_endpoint(set_id):
+                previous = {}
+                try:
+                    for child_id, sections in resolved_sets[set_id].items():
+                        child = children[child_id]
+                        previous[child_id] = dict(child.attrib)
+                        if 'Layout' in sections:
+                            for key in list(child.attrib):
+                                if key in layout_attrs or key.startswith(APP+'layout_constraint'):
+                                    child.attrib.pop(key)
+                            child.attrib.update({A+'layout_width': '0dp', A+'layout_height': '0dp'})
+                            child.attrib.update(sections['Layout'])
+                        if 'PropertySet' in sections:
+                            properties = sections['PropertySet']
+                            child.set(A+'alpha', properties.get(A+'alpha', '1'))
+                            if not visibility_ignored(set_id, child_id):
+                                child.set(A+'visibility', properties.get(A+'visibility', 'visible'))
+                        if 'Transform' in sections:
+                            for key in transform_attrs:
+                                child.attrib.pop(key, None)
+                            child.attrib.update({key:value for key,value in sections['Transform'].items()
+                                                 if key != APP+'transformPivotTarget'})
+                    return node(root)
+                finally:
+                    for child_id, attrs in previous.items():
+                        children[child_id].attrib.clear()
+                        children[child_id].attrib.update(attrs)
+
+            relative_targets = {}
+            for target, sections in resolved_sets[start].items():
+                raw = sections.get('Motion', {}).get(APP+'animateRelativeTo')
+                if raw is not None:
+                    anchor = id_key(resolve(raw))
+                    if anchor not in children or anchor == target:
+                        raise ValueError('MotionLayout animateRelativeTo must name another direct child')
+                    relative_targets[target] = anchor
+            for target in relative_targets:
+                visited = set()
+                while target in relative_targets:
+                    if target in visited:
+                        raise ValueError('MotionLayout animateRelativeTo cycle')
+                    visited.add(target)
+                    target = relative_targets[target]
+            relative_source = ','.join(f'({json.dumps(target)}, {json.dumps(anchor)})'
+                                       for target, anchor in relative_targets.items())
+            quantizers = []
+            for target in children:
+                motion = resolved_sets[start].get(target, {}).get('Motion', {})
+                steps = int(resolve(motion.get(APP+'quantizeMotionSteps', '-1')))
+                if steps == -1:
+                    continue
+                phase = float(resolve(motion.get(APP+'quantizeMotionPhase', '0')))
+                if not 1 <= steps <= 2147483647 or not -1e6 <= phase <= 1e6:
+                    raise ValueError('Invalid MotionLayout quantizeMotionSteps or quantizeMotionPhase')
+                value = resolve(motion.get(APP+'quantizeMotionInterpolator', '')).strip()
+                builtin = quantize_interpolators.get(value)
+                if not value or builtin == 'Linear':
+                    curve = 'None'
+                else:
+                    variant = builtin or motion_curve(value, key_presets, 'quantizeMotionInterpolator')
+                    curve = 'Some(MotionEasing::'+variant+')'
+                quantizers.append('MotionQuantizer { target: '+json.dumps(target)+', steps: '+str(steps)
+                                  +', phase: '+str(phase)+', easing: '+curve+' }')
+            path_rotations = []
+            for target in children:
+                offsets = [resolved_sets[endpoint].get(target, {}).get('Motion', {}).get(APP+'transitionPathRotate')
+                           for endpoint in (start, end)]
+                if any(value is not None for value in offsets):
+                    values = [float(resolve(value)) if value is not None else 0.0 for value in offsets]
+                    if not all(-1e6 <= value <= 1e6 for value in values):
+                        raise ValueError('Invalid MotionLayout transitionPathRotate')
+                    path_rotations.append(f'({json.dumps(target)}, {values[0]}, {values[1]})')
+            pivot_targets = []
+            for set_id, constraints in resolved_sets.items():
+                for child_id, sections in constraints.items():
+                    raw = sections.get('Transform', {}).get(APP+'transformPivotTarget')
+                    if raw is None:
+                        continue
+                    target = id_key(resolve(raw))
+                    if target not in children or target == child_id:
+                        raise ValueError('MotionLayout transformPivotTarget must name another direct child')
+                    if set_id == start:
+                        pivot_targets.append(f'({json.dumps(child_id)}, {json.dumps(target)})')
+            stagger_weights = []
+            for child_id in children:
+                weight = resolved_sets[start].get(child_id, {}).get('Motion', {}).get(APP+'motionStagger')
+                if weight is None:
+                    stagger_weights.append('None')
+                else:
+                    weight = float(resolve(weight))
+                    if not -1e30 <= weight <= 1e30:
+                        raise ValueError('Invalid MotionLayout motionStagger')
+                    stagger_weights.append('Some('+str(weight)+')')
+            start_node = emit_endpoint(start)
+            ids.clear()
+            end_node = emit_endpoint(end)
+            return start_node, end_node, start, end, (
+                'MotionScene { end: &' + end_symbol + ', duration: '+str(duration/1000.0)+', easing: MotionEasing::'+easing_variant+', path_arc: MotionPathArc::'+path_arc_variant+', child_path_arcs: &['+','.join(child_path_arcs)+'], stagger: '+str(stagger)+', auto_transition: MotionAutoTransition::'+auto_variant+', stagger_weights: &['+','.join(stagger_weights)+'], on_click: &['+click_source+'], swipe: '+swipe_source+', property_tracks: &['+property_tracks+'], custom_tracks: &['+','.join(custom_tracks)+'], visibility_modes: &['+','.join(visibility_modes)+'], cycles: &['+emit_cycles(False)+'], time_cycles: &['+emit_cycles(True)+'], position_tracks: &['+position_tracks+'], key_triggers: &['+','.join(key_triggers)+'], pivot_targets: &['+','.join(pivot_targets)+'], path_rotations: &['+','.join(path_rotations)+'], quantizers: &['+','.join(quantizers)+'], relative_targets: &['+relative_source+'] }'), key_trigger_groups, key_trigger_order, key_trigger_identity, key_trigger_patterns, position_key_patterns, position_key_fits, dynamic_property_candidates, dynamic_custom_candidates, dynamic_cycle_candidates, dynamic_time_cycle_candidates
+
+        set_ids = [endpoint_id(item.get(A+'id', '')) for item in sets]
+        responsive = {}
+        responsive_units = {}
+        if state_sets:
+            state_set = state_sets[0]
+            if set(state_set.attrib)-{APP+'defaultState'}:
+                raise ValueError('Unsupported MotionLayout StateSet attribute')
+            limit_names = ('region_widthMoreThan', 'region_heightMoreThan',
+                           'region_widthLessThan', 'region_heightLessThan')
+            for state in state_set:
+                name = id_key(state.get(A+'id', ''))
+                base = endpoint_id(state.get(APP+'constraints', ''))
+                if (state.tag != 'State' or not name or name in responsive or name in set_ids
+                        or base not in set_ids or set(state.attrib)-{A+'id', APP+'constraints'}):
+                    raise ValueError('Invalid MotionLayout StateSet state')
+                variants = []
+                variant_units = []
+                for variant in state:
+                    target = endpoint_id(variant.get(APP+'constraints', ''))
+                    if (variant.tag != 'Variant' or len(variant) or target not in set_ids
+                            or set(variant.attrib)-{APP+'constraints', *(APP+attr for attr in limit_names)}):
+                        raise ValueError('Invalid MotionLayout StateSet variant')
+                    limits = []
+                    units = []
+                    for attr in limit_names:
+                        if APP+attr not in variant.attrib:
+                            limits.append(None); units.append('Dp'); continue
+                        raw = resolve(variant.attrib[APP+attr])
+                        dimension = THEME_DIMENS.get(theme_token(raw), raw)
+                        suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+                        units.append({'dip':'Dp', 'dp':'Dp', 'sp':'Sp', 'px':'Px'}.get(suffix.group(1), 'Dp') if suffix else 'Dp')
+                        limits.append(float(margin_number(raw)))
+                    if any(value is not None and (not math.isfinite(value) or abs(value) > 3.4028234663852886e38)
+                           for value in limits):
+                        raise ValueError('Invalid MotionLayout StateSet variant bounds')
+                    variants.append((target, limits))
+                    variant_units.append(units)
+                responsive[name] = (base, variants)
+                responsive_units[name] = variant_units
+            if APP+'defaultState' in state_set.attrib:
+                default = id_key(resolve(state_set.attrib[APP+'defaultState']))
+                if default not in responsive:
+                    raise ValueError('Unknown MotionLayout StateSet defaultState')
+        graph_ids = set_ids + list(responsive)
+        initial_state = None
+        if initial_state_ref is not None:
+            initial_state = endpoint_id(initial_state_ref)
+            if initial_state not in graph_ids:
+                raise ValueError('Unknown MotionLayout currentState')
+        concrete = []
+        templates = {}
+        abstract_templates = []
+        pairs = set()
+        for transition in transitions:
+            start_ref = transition.get(APP+'constraintSetStart')
+            end_ref = transition.get(APP+'constraintSetEnd')
+            start_id = endpoint_id(start_ref) if start_ref is not None else None
+            end_id = endpoint_id(end_ref) if end_ref is not None else None
+            if start_ref is None:
+                if end_ref is not None and (end_id is None or end_id not in graph_ids):
+                    raise ValueError('MotionLayout template must target a known inline set')
+                if set(transition.attrib)-{A+'id', APP+'constraintSetEnd', APP+'duration',
+                        APP+'motionInterpolator', APP+'pathMotionArc', APP+'staggered', APP+'layoutDuringTransition'}:
+                    raise ValueError('Unsupported MotionLayout template attribute')
+                validate_motion_layout_during_transition(transition)
+                # AndroidX parses swipe declarations on abstract transitions,
+                # but its copied transitions do not inherit the touch response.
+                # Global default clicks likewise are never registered or copied.
+                allowed_children = {'KeyFrameSet', 'OnClick', 'OnSwipe'}
+                if any(child.tag not in allowed_children for child in transition):
+                    raise ValueError('Unsupported MotionLayout template child')
+                templates[end_id] = transition
+                if end_id is not None:
+                    abstract_templates.append((end_id, transition))
+            else:
+                if start_id not in graph_ids or end_id not in graph_ids or start_id == end_id:
+                    raise ValueError('MotionLayout Transition must reference distinct known states or sets')
+                concrete.append(transition)
+                pairs.add((start_id, end_id))
+        if not concrete and initial_state is None:
+            raise ValueError('MotionLayout needs a concrete transition or an explicit currentState')
+        expanded_transitions = list(concrete)
+        edge_templates = {}
+        generated_destinations = set()
+        origins = graph_ids if concrete else [initial_state] + [
+            state for state in graph_ids if state != initial_state
+        ]
+        for origin in origins:
+            for destination in graph_ids:
+                if not origin or not destination or origin == destination or (origin, destination) in pairs:
+                    continue
+                template = templates.get(destination, templates.get(None))
+                attrs = {} if template is None else {key:value for key,value in template.attrib.items() if key != A+'id'}
+                attrs[APP+'constraintSetStart'] = endpoint_ref(origin)
+                attrs[APP+'constraintSetEnd'] = endpoint_ref(destination)
+                edge = ET.Element('Transition', attrs)
+                if template is not None:
+                    edge.extend(child for child in template if child.tag not in {'OnClick', 'OnSwipe'})
+                    edge_templates[edge] = template
+                expanded_transitions.append(edge)
+                generated_destinations.add(destination)
+
+        # An interrupted MotionLayout transition has an unset start state.
+        # AndroidX therefore creates a fresh destination-template transition
+        # even when every concrete origin/destination pair already exists.
+        # Retain one template-derived edge per destination for that runtime
+        # path; append it after concrete edges so normal pair selection wins.
+        for destination in graph_ids:
+            if destination in generated_destinations:
+                continue
+            origin = next((candidate for candidate in origins if candidate != destination), None)
+            if origin is None:
+                continue
+            template = templates.get(destination, templates.get(None))
+            attrs = {} if template is None else {key:value for key,value in template.attrib.items() if key != A+'id'}
+            attrs[APP+'constraintSetStart'] = endpoint_ref(origin)
+            attrs[APP+'constraintSetEnd'] = endpoint_ref(destination)
+            edge = ET.Element('Transition', attrs)
+            if template is not None:
+                edge.extend(child for child in template if child.tag not in {'OnClick', 'OnSwipe'})
+                edge_templates[edge] = template
+            expanded_transitions.append(edge)
+
+        # Abstract listeners instantiate their own template even when an explicit edge
+        # connects the same states. Keep them after the ordinary graph edges.
+        abstract_click_edges = set()
+        for destination, template in abstract_templates:
+            clicks = template.findall('OnClick')
+            if not clicks:
+                continue
+            for origin in origins:
+                if origin == destination:
+                    continue
+                attrs = {key: value for key, value in template.attrib.items() if key != A+'id'}
+                attrs[APP+'constraintSetStart'] = endpoint_ref(origin)
+                attrs[APP+'constraintSetEnd'] = endpoint_ref(destination)
+                edge = ET.Element('Transition', attrs)
+                edge.extend(template.findall('KeyFrameSet'))
+                edge.extend(clicks)
+                edge_templates[edge] = template
+                abstract_click_edges.add(edge)
+                expanded_transitions.append(edge)
+
+        static_edge = not expanded_transitions
+        if static_edge:
+            # Keep the existing endpoint renderer for scenes with one static state.
+            ref = endpoint_ref(initial_state)
+            expanded_transitions.append(ET.Element('Transition', {
+                APP+'constraintSetStart': ref,
+                APP+'constraintSetEnd': ref,
+                APP+'duration': '0',
+            }))
+
+        # A template can be shadowed for every original destination, or the
+        # scene can contain only one state. Preserve a representative for
+        # transitions created later when a runtime ConstraintSet is inserted.
+        represented = set(edge_templates.values())
+        for destination, template in templates.items():
+            if template in represented:
+                continue
+            origin = origins[0]
+            target = destination or next((candidate for candidate in graph_ids if candidate != origin), origin)
+            attrs = {key:value for key,value in template.attrib.items() if key != A+'id'}
+            attrs[APP+'constraintSetStart'] = endpoint_ref(origin)
+            attrs[APP+'constraintSetEnd'] = endpoint_ref(target)
+            edge = ET.Element('Transition', attrs)
+            edge.extend(child for child in template if child.tag not in {'OnClick', 'OnSwipe'})
+            edge_templates[edge] = template
+            expanded_transitions.append(edge)
+
+        transition_nodes = []
+        transition_source = []
+        intercept_touch_edges = []
+        continuous_spring_configs = []
+        template_representatives = {}
+        trigger_edge_groups = []
+        trigger_key_groups = []
+        trigger_key_order = []
+        trigger_key_identity = []
+        trigger_key_patterns = []
+        position_key_patterns = []
+        position_fit_metadata = []
+        property_key_candidates = []
+        custom_key_candidates = []
+        cycle_key_candidates = []
+        time_cycle_key_candidates = []
+        for index, edge in enumerate(expanded_transitions):
+            if edge in edge_templates:
+                representative = template_representatives.setdefault(edge_templates[edge], index)
+                trigger_edge_groups.append((index, representative))
+        seen_ids = set()
+        # A listener on an incident edge can receive clicks before that edge is selected.
+        scene_click_targets = {
+            id_key(resolve(click.get(APP+'targetId'))) if APP+'targetId' in click.attrib else root_id
+            for transition in expanded_transitions for click in transition.findall('OnClick')
+        }
+        for element in root.iter():
+            if id_key(element.get(A+'id', '')) in scene_click_targets:
+                element.set(A+'clickable', 'true')
+        original_attributes = [(element, dict(element.attrib)) for element in [root, *root]]
+        for index, transition in enumerate(expanded_transitions):
+            swipe = transition.find('OnSwipe')
+            if swipe is not None and resolve(swipe.get(APP+'autoCompleteMode', 'continuousVelocity')) in {'continuousVelocity', '0'}:
+                spring_fields = ('springMass', 'springStiffness', 'springDamping', 'springStopThreshold', 'springBoundary')
+                if any(APP+name in swipe.attrib for name in spring_fields):
+                    continuous_spring_configs.append((index, motion_spring_config(swipe)))
+            flags = 0
+            flag_values = {'none': 0, 'beginOnFirstDraw': 1, 'disableIntraAutoTransition': 2,
+                           'onInterceptTouchReturnSwipe': 4}
+            for token in resolve(transition.get(APP+'transitionFlags', 'none')).split('|'):
+                token = token.strip()
+                if token in flag_values:
+                    value = flag_values[token]
+                elif re.fullmatch(r'(?:[0-9]+|0[xX][0-9a-fA-F]+)', token):
+                    value = int(token, 16 if token.lower().startswith('0x') else 10)
+                else:
+                    raise ValueError('Unsupported MotionLayout transitionFlags')
+                if value & ~7:
+                    raise ValueError('Unsupported MotionLayout transitionFlags')
+                flags |= value
+            disabled = resolve(transition.get(APP+'transitionDisable', 'false'))
+            if disabled not in {'true', 'false'}:
+                raise ValueError('Invalid MotionLayout transitionDisable')
+            disable_intra_auto = str(bool(flags & 2)).lower()
+            if flags & 4:
+                intercept_touch_edges.append(index)
+            raw = transition.get(A+'id')
+            transition_id = id_key(raw) if raw is not None else ''
+            if transition_id is None or transition_id and transition_id in seen_ids:
+                raise ValueError('MotionLayout transitions require valid, unique IDs')
+            if transition_id:
+                seen_ids.add(transition_id)
+            logical_start = endpoint_id(transition.get(APP+'constraintSetStart', ''))
+            logical_end = endpoint_id(transition.get(APP+'constraintSetEnd', ''))
+            start_base, start_variants = responsive.get(logical_start, (logical_start, []))
+            end_base, end_variants = responsive.get(logical_end, (logical_end, []))
+            alternatives = []
+            def emit_variants(variants):
+                return ','.join('MotionStateVariant { limits: ['+
+                                ','.join('None' if value is None else f'Some({value})' for value in limits)+
+                                '] }' for _, limits in variants)
+            for start_slot, (physical_start, _) in enumerate([(start_base, [])]+start_variants):
+                for end_slot, (physical_end, _) in enumerate([(end_base, [])]+end_variants):
+                    base_pair = (start_slot, end_slot) == (0, 0)
+                    suffix = str(index) if base_pair else f'{index}_{start_slot}_{end_slot}'
+                    start_symbol = 'LAYOUT' if index == 0 and base_pair else 'MOTION_START_'+suffix
+                    end_symbol = 'MOTION_END_'+suffix
+                    effective = ET.Element('Transition', {**transition.attrib,
+                        APP+'constraintSetStart': endpoint_ref(physical_start),
+                        APP+'constraintSetEnd': endpoint_ref(physical_end)})
+                    effective.extend(transition)
+                    ids.clear()
+                    try:
+                        source, destination, _, _, configuration, key_groups, key_order, key_identity, key_patterns, position_patterns, position_fits, property_candidates, custom_candidates, cycle_candidates, time_cycle_candidates = compile_transition(
+                            effective, end_symbol, abstract_clicks=transition in abstract_click_edges,
+                            static_edge=static_edge and index == 0
+                        )
+                    finally:
+                        for element, attributes in original_attributes:
+                            element.attrib.clear()
+                            element.attrib.update(attributes)
+                    pair_index = start_slot * (1 + len(end_variants)) + end_slot
+                    trigger_key_groups.extend((index, pair_index, key_index, representative)
+                                              for key_index, representative in key_groups)
+                    trigger_key_order.extend((index, pair_index, key_index, keyset, pattern)
+                                             for key_index, keyset, pattern in key_order)
+                    trigger_key_identity.extend((index, pair_index, key_index, identity)
+                                                for key_index, identity in key_identity)
+                    trigger_key_patterns.extend((index, pair_index, key_index, pattern, fallback)
+                                                for key_index, pattern, fallback in key_patterns)
+                    position_key_patterns.extend((index, pair_index, track_index, key_index, pattern, fallback)
+                                                 for track_index, key_index, pattern, fallback in position_patterns)
+                    position_fit_metadata.extend((index, pair_index, track_index, key_index, keyset, pattern, order, linear)
+                                                 for track_index, key_index, keyset, pattern, order, linear in position_fits)
+                    property_key_candidates.extend((index, pair_index, *candidate) for candidate in property_candidates)
+                    custom_key_candidates.extend((index, pair_index, *candidate) for candidate in custom_candidates)
+                    cycle_key_candidates.extend((index, pair_index, *candidate) for candidate in cycle_candidates)
+                    time_cycle_key_candidates.extend((index, pair_index, *candidate) for candidate in time_cycle_candidates)
+                    if index == 0 and base_pair:
+                        start_node = source
+                    else:
+                        transition_nodes.append('static '+start_symbol+':Node='+source+';\n')
+                    transition_nodes.append('static '+end_symbol+':Node='+destination+';\n')
+                    if base_pair:
+                        base_start_symbol, config = start_symbol, configuration
+                    else:
+                        alternatives.append('MotionResponsivePair { start: &'+start_symbol+', scene: '+configuration+' }')
+            transition_source.append(
+                'MotionTransition { id: '+json.dumps(transition_id)
+                +', start_state: '+json.dumps(logical_start)+', end_state: '+json.dumps(logical_end)
+                +', disabled: '+disabled+', disable_intra_auto: '+disable_intra_auto+', start_variants: &['+emit_variants(start_variants)+'], end_variants: &['+emit_variants(end_variants)+']'
+                +', responsive_pairs: &['+','.join(alternatives)+'], start: &'+base_start_symbol+', scene: '+config+' }'
+            )
+        view_source = []
+        view_key_units = []
+        view_key_triggers = []
+        view_patterns = []
+        view_tag_deltas = []
+        view_custom_deltas = []
+        view_native_deltas = []
+        view_pivot_deltas = []
+        view_bias_deltas = []
+        view_percent_deltas = []
+        view_ratio_deltas = []
+        view_size_deltas = []
+        view_ids = set()
+        child_ids = {id_key(child.get(A+'id', '')) for child in root}
+        nested_ids = {id_key(child.get(A+'id', '')) for child in root.iter()} - child_ids - {root_id, None, ''}
+        for view in view_transitions:
+            identifier = id_key(view.get(A+'id', ''))
+            raw_target = resolve(view.get(APP+'motionTarget', ''))
+            target = id_key(raw_target)
+            mode = resolve(view.get(APP+'viewTransitionMode', 'currentState'))
+            independent = mode in {'noState', '2'}
+            if raw_target and not raw_target.startswith('@'):
+                try:
+                    pattern = motion_java_pattern(raw_target)
+                except re.error as error:
+                    raise ValueError('Invalid MotionLayout ViewTransition target pattern') from error
+                targets = [id_key(child.get(A+'id', '')) for child in root
+                           if pattern.fullmatch(resolve(child.get(APP+'layout_constraintTag', '')))
+                           and APP+'layout_constraintTag' in child.attrib]
+                target = targets[0] if targets else ''
+                view_patterns.append((identifier, raw_target))
+            else:
+                nested_without_delta = (target in nested_ids or target == root_id) and (independent or view.find('ConstraintOverride') is None)
+                if not target or (target not in child_ids and not nested_without_delta):
+                    raise ValueError('MotionLayout ViewTransition needs a supported ID target or tag pattern')
+                targets = [target]
+            target_source = ','.join(json.dumps(child) for child in targets)
+            raw_duration = view.get(APP+'duration')
+            default_duration = max(8, motion_duration(scene.get(APP+'defaultDuration', '400')))
+            duration = (-1 if independent else default_duration) if raw_duration is None else motion_duration(raw_duration)
+            if not independent:
+                duration = default_duration if duration == -1 else max(8, duration)
+            disabled = resolve(view.get(APP+'transitionDisable', 'false'))
+            state_event = resolve(view.get(APP+'onStateTransition', ''))
+            shared_match = {'sharedValueSet':True, '4':True, 'sharedValueUnset':False, '5':False}.get(state_event)
+            shared_source = 'None'
+            if shared_match is not None:
+                key = id_key(resolve(view.get(APP+'SharedValueId', '')))
+                value = int(resolve(view.get(APP+'SharedValue', '')))
+                if not key or not -2147483648 <= value <= 2147483647:
+                    raise ValueError('Invalid MotionLayout ViewTransition shared value')
+                shared_source = 'Some(('+json.dumps(key)+','+str(value)+','+str(shared_match).lower()+'))'
+            elif APP+'SharedValueId' in view.attrib or APP+'SharedValue' in view.attrib:
+                raise ValueError('MotionLayout shared value fields need a shared-value trigger')
+            touch = {'':'None', 'actionDown':'Some(MotionViewTouch::Down)', '1':'Some(MotionViewTouch::Down)',
+                     'actionUp':'Some(MotionViewTouch::Up)', '2':'Some(MotionViewTouch::Up)',
+                     'actionDownUp':'Some(MotionViewTouch::DownUp)', '3':'Some(MotionViewTouch::DownUp)'}.get(
+                         '' if shared_match is not None else state_event)
+            up_duration = int(resolve(view.get(APP+'upDuration', '-1')))
+            easing = transition_curve(resolve(view.get(APP+'motionInterpolator', 'easeInOut')).strip())
+            view_arc = path_arcs.get(resolve(view.get(APP+'pathMotionArc', '')))
+            if view_arc is None:
+                raise ValueError('Unsupported MotionLayout ViewTransition pathMotionArc')
+            tags = []
+            for xml_name, rust_name in (('ifTagSet','if_tag_set'), ('ifTagNotSet','if_tag_not_set'),
+                                         ('setsTag','sets_tag'), ('clearsTag','clears_tag')):
+                value = view.get(APP+xml_name)
+                tag = id_key(resolve(value)) if value is not None else None
+                if value is not None and tag is None:
+                    raise ValueError('MotionLayout ViewTransition tags must reference IDs')
+                tags.append(rust_name+': '+('None' if tag is None else 'Some('+json.dumps(tag)+')'))
+            tag_source = ', '.join(tags)
+            allowed = {APP+'upDuration', APP+'motionInterpolator', APP+'pathMotionArc', A+'id', APP+'motionTarget', APP+'viewTransitionMode', APP+'duration', APP+'transitionDisable', APP+'onStateTransition',
+                       APP+'ifTagSet', APP+'ifTagNotSet', APP+'setsTag', APP+'clearsTag', APP+'SharedValueId', APP+'SharedValue'}
+            if (touch is None or not identifier or identifier in view_ids or mode not in {'currentState', '0', 'allStates', '1', 'noState', '2'}
+                    or not -2147483648 <= up_duration <= 2147483647 or disabled not in {'true','false'} or set(view.attrib)-allowed
+                    ):
+                raise ValueError('Unsupported MotionLayout ViewTransition')
+            view_ids.add(identifier)
+            def view_keys(keyset):
+                if keyset is None:
+                    return '', '', '', '', ''
+                # addAllFrames permits an empty frame map for noState. Stateful
+                # AndroidX transitions iterate the UNSET bucket without a null
+                # check, so an empty KeyFrameSet cannot run there.
+                if keyset.attrib or (not len(keyset) and mode not in {'noState', '2'}):
+                    raise ValueError('Invalid MotionLayout ViewTransition KeyFrameSet')
+                properties = {A+'alpha':'Alpha', A+'rotation':'Rotation', A+'rotationX':'RotationX', A+'rotationY':'RotationY', A+'elevation':'Elevation', A+'translationZ':'TranslationZ', A+'scaleX':'ScaleX', A+'scaleY':'ScaleY',
+                              A+'translationX':'TranslationX', A+'translationY':'TranslationY', APP+'transitionPathRotate':'PathRotate', APP+'motionProgress':'Progress'}
+                tracks = {}
+                unit_records = {}
+                fits = {}
+                custom = {}
+                custom_fits = {}
+                positions = {}
+                position_fits = {}
+                cycles = {}
+                waves = {}
+                time_cycle_records = {}
+                progress_cycle_records = {}
+                for key in keyset:
+                    if key.tag not in {'KeyPosition', 'KeyCycle', 'KeyTimeCycle', 'KeyAttribute', 'KeyTrigger'}:
+                        raise ValueError('Unsupported MotionLayout ViewTransition key')
+                    raw_target = resolve(key.get(APP+'motionTarget', ''))
+                    # ViewTransition builds controllers from the UNSET bucket.
+                    # ID-targeted keys belong to a different KeyFrames bucket;
+                    # string targets stay in UNSET and are added without matching.
+                    if raw_target.startswith('@'):
+                        if id_key(raw_target) is None:
+                            raise ValueError('Invalid MotionLayout ViewTransition key target')
+                        continue
+                    if key.tag == 'KeyTrigger':
+                        fields = ('motionTarget', 'framePosition', 'triggerId', 'triggerReceiver', 'triggerSlack',
+                                  'onCross', 'onPositiveCross', 'onNegativeCross',
+                                  'motion_triggerOnCollision', 'motion_postLayoutCollision',
+                                  'viewTransitionOnNegativeCross', 'viewTransitionOnPositiveCross', 'viewTransitionOnCross')
+                        if set(key.attrib)-{APP+field for field in fields} or any(child.tag not in {'CustomAttribute','CustomMethod'} for child in key):
+                            raise ValueError('Unsupported MotionLayout ViewTransition KeyTrigger')
+                        frame_attr = key.get(APP+'framePosition')
+                        frame = int(resolve(frame_attr)) if frame_attr is not None else -1
+                        slack = float(resolve(key.get(APP+'triggerSlack', '0.1')))
+                        receiver = id_key(resolve(key.get(APP+'triggerReceiver'))) if APP+'triggerReceiver' in key.attrib else ''
+                        trigger_id = id_key(resolve(key.get(APP+'triggerId'))) if APP+'triggerId' in key.attrib else ''
+                        collision_attr = key.get(APP+'motion_triggerOnCollision')
+                        collision = id_key(resolve(collision_attr)) if collision_attr is not None else None
+                        post_layout = resolve(key.get(APP+'motion_postLayoutCollision', 'false'))
+                        if collision_attr is not None and (collision not in child_ids | nested_ids | {root_id}
+                                or (not independent and (target in nested_ids or target == root_id))):
+                            raise ValueError('Unsupported MotionLayout ViewTransition KeyTrigger collision')
+                        if (not -2147483648 <= frame <= 2147483647 or not math.isfinite(slack)
+                                or abs(slack) > 3.4028234663852886e38 or trigger_id is None
+                                or (receiver and receiver not in child_ids | nested_ids | {root_id}) or receiver is None
+                                or post_layout not in {'true','false'}):
+                            raise ValueError('Invalid MotionLayout ViewTransition KeyTrigger')
+                        callbacks = [resolve(key.get(APP+name, '')) for name in ('onCross','onPositiveCross','onNegativeCross')]
+                        custom = custom_values(key)
+                        payloads = []
+                        for callback in reversed(callbacks):
+                            try:
+                                pattern = re.compile(callback[1:].lower(), re.ASCII) if callback.startswith('.') and len(callback) > 1 else None
+                            except re.error as error:
+                                raise ValueError('Invalid MotionLayout KeyTrigger custom attribute pattern') from error
+                            matches = [(name, value) for name, value in custom.items() if callback.startswith('.') and (pattern is None or pattern.fullmatch(name.lower()))]
+                            payloads.append('&['+','.join('('+json.dumps(name, ensure_ascii=False)+','+value+')' for name,value in matches)+']')
+                        refs = []
+                        known = {id_key(candidate.get(A+'id', '')) for candidate in view_transitions}
+                        for name in ('viewTransitionOnNegativeCross','viewTransitionOnPositiveCross','viewTransitionOnCross'):
+                            raw = key.get(APP+name)
+                            ref = id_key(resolve(raw)) if raw is not None else None
+                            if raw is not None and (not ref or ref not in known):
+                                raise ValueError('MotionLayout KeyTrigger ViewTransition needs a declared ID')
+                            refs.append('None' if ref is None else 'Some('+json.dumps(ref)+')')
+                        threshold = 'f32::NAN' if frame_attr is None else str(struct.unpack('<f', struct.pack('<f', struct.unpack('<f', struct.pack('<f', float(frame)))[0] + 0.5))[0] / 100.0)
+                        collision_source = 'None' if collision is None else 'Some('+json.dumps(collision)+')'
+                        view_key_triggers.append((identifier, 'MotionKeyTrigger { target: "", receiver: '+json.dumps(receiver)+', id: '+json.dumps(trigger_id)+', threshold: '+threshold+', slack: '+str(slack)+', collision: '+collision_source+', post_layout: '+post_layout+', on_cross: '+json.dumps(callbacks[0], ensure_ascii=False)+', on_positive: '+json.dumps(callbacks[1], ensure_ascii=False)+', on_negative: '+json.dumps(callbacks[2], ensure_ascii=False)+', view_transitions: ['+','.join(refs)+'], custom: ['+','.join(payloads)+'] }'))
+                        continue
+                    if key.tag == 'KeyPosition':
+                        child = ''
+                        frame, curve, data = parse_position_key(key)
+                        frames = positions.setdefault(child, {})
+                        if frame in frames:
+                            raise ValueError('Duplicate MotionLayout ViewTransition position key')
+                        frames[frame] = data
+                        if curve:
+                            position_fits[child] = curve == 'linear'
+                        continue
+                    if key.tag in {'KeyCycle', 'KeyTimeCycle'}:
+                        timed = key.tag == 'KeyTimeCycle'
+                        curve = key_curve_fit(key)
+                        child = ''
+                        frame = int(resolve(key.get(APP+'framePosition', '-1')))
+                        attrs = set(key.attrib)-wave_fields-ignored_cycle_fields(key, timed)-{APP+'framePosition', APP+'motionTarget', APP+'curveFit'}
+                        if (not (attrs or len(key))
+                                or any(group.tag not in {'CustomAttribute', 'CustomMethod'} for group in key)
+                                or attrs-properties.keys() or not 0 <= frame <= 100 or curve not in {'', 'linear', 'spline'}):
+                            raise ValueError('Invalid MotionLayout ViewTransition KeyCycle')
+                        waveform, period, offset, phase, offset_unit = cycle_wave(key)
+                        amplitudes = custom_cycle_amplitudes(key, timed)
+                        for attr in attrs:
+                            prop = properties[attr]
+                            raw = resolve(key.attrib[attr])
+                            amplitudes[prop] = native_cycle_amplitude(raw, prop)
+                        for prop, value in amplitudes.items():
+                            track = (timed, child, prop)
+                            if timed:
+                                time_cycle_records.setdefault(track, []).append(
+                                    (frame, value, period, offset, phase, offset_unit, waveform))
+                                continue
+                            progress_cycle_records.setdefault(track, []).append(
+                                (frame, value, period, offset, phase, offset_unit, waveform))
+                        continue
+                    frame = int(resolve(key.get(APP+'framePosition', '-1')))
+                    curve = key_curve_fit(key)
+                    fields = set(key.attrib)-{APP+'framePosition', APP+'motionTarget', APP+'curveFit', APP+'transitionEasing'}
+                    key_properties = {**properties, A+'transformPivotX':'PivotX', A+'transformPivotY':'PivotY'}
+                    if (key.tag != 'KeyAttribute' or not (fields or len(key)) or fields-key_properties.keys()
+                            or any(group.tag not in {'CustomAttribute', 'CustomMethod'} for group in key)
+                            or not 0 <= frame <= 100 or curve not in {'', 'linear', 'spline'}):
+                        raise ValueError('Unsupported MotionLayout ViewTransition key')
+                    key_target = ''
+                    for attr in fields:
+                        prop = key_properties[attr]
+                        raw = resolve(key.attrib[attr])
+                        value = float(margin_number(raw) if (prop == 'Elevation' or prop.startswith(('Translation', 'Pivot'))) else raw)
+                        dimension = THEME_DIMENS.get(theme_token(raw), raw)
+                        suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+                        unit = {'dip':'Dp', 'dp':'Dp', 'sp':'Sp', 'px':'Px'}.get(suffix.group(1), 'Dp') if suffix else 'Dp'
+                        if not -1e6 <= value <= 1e6:
+                            raise ValueError('Invalid MotionLayout ViewTransition value')
+                        tracks.setdefault((key_target, prop), []).append((frame, value, 0, False, curve))
+                        unit_records.setdefault((key_target, prop), []).append((frame, (value, unit), 0, False, curve))
+                    for name, value in custom_values(key).items():
+                        kind = value.split('(', 1)[0].split('::')[-1]
+                        track = (key_target, name)
+                        points = custom.setdefault(track, {})
+                        if kind in {'Text', 'Reference'}:
+                            raise ValueError('MotionLayout ViewTransition custom keys require one interpolatable type')
+                        points[frame] = value
+                        if curve:
+                            custom_fits[track] = curve == 'linear'
+                for track, records in progress_cycle_records.items():
+                    if len({custom_value_type(record[1]) for record in records}) > 1:
+                        raise ValueError('MotionLayout custom cycle requires one consistent value type')
+                    cycles[track] = sorted(((frame, (value, period, offset, phase, unit))
+                        for frame, value, period, offset, phase, unit, _ in records), key=lambda item: item[0])
+                    waves[track] = (records[-1][6], False)
+                for track, records in time_cycle_records.items():
+                    points = {}
+                    is_custom = track[2].startswith('Custom(')
+                    for frame, value, period, offset, phase, unit, _ in (records if is_custom else androidx_sort_points(records)):
+                        if is_custom or frame not in points:
+                            points[frame] = (value, period, offset, phase, unit)
+                    if len({custom_value_type(point[0]) for point in points.values()}) > 1:
+                        raise ValueError('MotionLayout custom cycle requires one consistent value type')
+                    cycles[track] = points
+                    waves[track] = (max((record[6] for record in records), key=wave_rank), False)
+                for track, records in tracks.items():
+                    points, linear = androidx_native_spline_keys(records)
+                    tracks[track] = dict(points)
+                    fits[track] = linear
+                    unit_points, _ = androidx_native_spline_keys(unit_records[track])
+                    ordered_units = [value[1] for _, value in sorted(unit_points)]
+                    if any(unit != 'Dp' for unit in ordered_units):
+                        view_key_units.append((identifier, track[1], ordered_units))
+                for points in custom.values():
+                    if len({custom_value_type(value) for value in points.values()}) > 1:
+                        raise ValueError('MotionLayout ViewTransition custom keys require one interpolatable type')
+                custom_source = ','.join('MotionCustomTrack { target: '+json.dumps(child)+', name: '+json.dumps(name, ensure_ascii=False)+
+                    ', start: None, end: None, linear: '+str(custom_fits.get((child,name), False)).lower()+', keys: &['+
+                    ','.join(f'({frame/100.0},{value})' for frame,value in sorted(points.items()))+'] }'
+                    for (child,name),points in sorted(custom.items(), key=lambda item: (not item[0][0], item[0])))
+                properties_source = ','.join('MotionPropertyTrack { target: '+json.dumps(key_target)+', property: MotionProperty::'+prop+
+                    ', linear: '+str(fits.get((key_target, prop), False)).lower()+', keys: &['+
+                    ','.join(f'({frame/100.0},{value})' for frame,value in sorted(points.items()))+'] }'
+                    for (key_target,prop),points in sorted(tracks.items(), key=lambda item: (not item[0][0], item[0])))
+                position_source = ','.join(emit_position_track(child, 'None', position_fits.get(child, False), points)
+                                           for child, points in sorted(positions.items(), key=lambda item: (not item[0], item[0])))
+                def emit_view_cycles(time_based):
+                    def view_cycle_linear(child, prop):
+                        if prop.startswith('Custom('):
+                            name = json.loads(prop[len('Custom('):-1])
+                            return custom_fits.get((child, name), custom_fits.get(('', name), False))
+                        return fits.get((child, prop), fits.get(('', prop), False))
+                    return ','.join('MotionCycleTrack { target: '+json.dumps(child)+', property: MotionProperty::'+prop+
+                        ', wave: '+wave_with_offset_units(waves[(timed, child, prop)][0], points)+', linear: '+str(view_cycle_linear(child, prop) if timed else waves[(timed, child, prop)][1]).lower()+', keys: &['+
+                        ','.join(f'MotionCycleKey {{ progress: {frame/100.0}, amplitude: {value}, '
+                                 f'period: {period}, offset: {offset}, phase: {phase} }}'
+                                 for frame,(value,period,offset,phase,_) in (sorted(points.items()) if isinstance(points, dict) else points))+'] }'
+                        for (timed,child,prop),points in sorted(cycles.items(), key=lambda item: (not item[0][1], item[0]))
+                        if timed == time_based)
+                return properties_source, position_source, emit_view_cycles(False), emit_view_cycles(True), custom_source
+            keysets = view.findall('KeyFrameSet')
+            deltas = view.findall('ConstraintOverride')
+            delta_custom_siblings = [child for child in view if child.tag in {'CustomAttribute', 'CustomMethod'}] if deltas else []
+            if len(keysets) > 1 or len(deltas) > 1 or len(view) != len(keysets) + len(deltas) + len(delta_custom_siblings):
+                raise ValueError('Invalid MotionLayout ViewTransition children')
+            keys, view_positions, view_cycles, view_time_cycles, view_custom = view_keys(keysets[0] if keysets else None)
+            delta = deltas[0].attrib if deltas else {}
+            if deltas and any(child.tag not in {'CustomAttribute', 'CustomMethod'} for child in deltas[0]):
+                raise ValueError('Unsupported MotionLayout ViewTransition delta child')
+            delta_custom = custom_values([*deltas[0], *delta_custom_siblings]) if deltas else {}
+            margin_names = tuple(A+'layout_margin'+side for side in ('Left','Top','Right','Bottom','Start','End'))
+            if mode in {'noState', '2'}:
+                # AndroidX builds the delta but its independent controller never applies it.
+                ignored_attrs = ({A+'layout_width', A+'layout_height', A+'alpha', A+'visibility', *margin_names}
+                                 | {A+name for name in ('translationX','translationY','translationZ','scaleX','scaleY','rotation','rotationX','rotationY','elevation','transformPivotX','transformPivotY')}
+                                 | {APP+name for name in CONSTRAINT_ANCHORS.keys() | CONSTRAINT_BIASES.keys()}
+                                 | {APP+name for name in ('layout_constraintTag','layout_constraintCircle','layout_constraintCircleRadius','layout_constraintCircleAngle','layout_constraintWidth_percent','layout_constraintHeight_percent','layout_constraintDimensionRatio','layout_constraintWidth_min','layout_constraintWidth_max','layout_constraintHeight_min','layout_constraintHeight_max','layout_constrainedWidth','layout_constrainedHeight','layout_constraintWidth_default','layout_constraintHeight_default','layout_constraintHorizontal_weight','layout_constraintVertical_weight','layout_constraintHorizontal_chainStyle','layout_constraintVertical_chainStyle','layout_goneMarginLeft','layout_goneMarginTop','layout_goneMarginRight','layout_goneMarginBottom','layout_goneMarginStart','layout_goneMarginEnd','layout_constraintBaseline_toBaselineOf','visibilityMode','transformPivotTarget','transitionPathRotate','motionProgress')})
+                if set(delta)-ignored_attrs:
+                    raise ValueError('Unsupported MotionLayout ViewTransition delta')
+                if not keysets:
+                    raise ValueError('MotionLayout noState ViewTransition requires a KeyFrameSet')
+                view_source.append('MotionViewTransition { '+tag_source+', shared_value: '+shared_source+', id: '+json.dumps(identifier)+', targets: &['+target_source+'], target: '+json.dumps(target)+
+                    ', duration: '+str(duration/1000.0)+', up_duration: '+('None' if up_duration == -1 else f'Some({up_duration/1000.0})')+
+                    ', easing: MotionEasing::'+easing+', disabled: '+disabled+', touch: '+touch+', independent: true, all_states: false, '
+                    'keys: &['+keys+'], position_tracks: &['+view_positions+'], cycles: &['+view_cycles+'], time_cycles: &['+view_time_cycles+'], custom_tracks: &['+view_custom+'], path_arc: MotionPathArc::Unspecified, margins: [None; 6], width: None, height: None, alpha: None, visibility: None }')
+                continue
+            # AndroidX only uses release timing on the independent animation controller.
+            if touch == 'Some(MotionViewTouch::DownUp)':
+                touch = 'Some(MotionViewTouch::Down)'
+            native_fields = {A+'rotation':'Rotation', A+'rotationX':'RotationX', A+'rotationY':'RotationY', A+'scaleX':'ScaleX', A+'scaleY':'ScaleY',
+                             A+'translationX':'TranslationX', A+'translationY':'TranslationY',
+                             A+'translationZ':'TranslationZ', A+'elevation':'Elevation',
+                             A+'transformPivotX':'PivotX', A+'transformPivotY':'PivotY',
+                             APP+'transitionPathRotate':'PathRotate', APP+'motionProgress':'Progress'}
+            bias_fields = {APP+'layout_constraintHorizontal_bias': True, APP+'layout_constraintVertical_bias': False}
+            percent_fields = {APP+'layout_constraintWidth_percent': True, APP+'layout_constraintHeight_percent': False}
+            size_fields = {APP+'layout_constraintWidth_min':'WidthMin', APP+'layout_constraintWidth_max':'WidthMax', APP+'layout_constraintHeight_min':'HeightMin', APP+'layout_constraintHeight_max':'HeightMax'}
+            constrained_fields = {APP+'layout_constrainedWidth':'ConstrainedWidth', APP+'layout_constrainedHeight':'ConstrainedHeight'}
+            default_fields = {APP+'layout_constraintWidth_default':'WidthDefault', APP+'layout_constraintHeight_default':'HeightDefault'}
+            weight_fields = {APP+'layout_constraintHorizontal_weight':'HorizontalWeight', APP+'layout_constraintVertical_weight':'VerticalWeight'}
+            chain_fields = {APP+'layout_constraintHorizontal_chainStyle':'HorizontalChainStyle', APP+'layout_constraintVertical_chainStyle':'VerticalChainStyle'}
+            gone_fields = {APP+'layout_goneMargin'+side:'GoneMargin'+side for side in ('Left','Top','Right','Bottom','Start','End')}
+            anchor_fields = {APP+name:(kind, name.startswith(('layout_constraintLeft_', 'layout_constraintRight_'))) for name,kind in CONSTRAINT_ANCHORS.items()}
+            anchor_fields[APP+'layout_constraintBaseline_toBaselineOf'] = (222, False)
+            if set(delta)-{A+'layout_width', A+'layout_height', A+'alpha', A+'visibility', APP+'layout_constraintTag', APP+'transformPivotTarget', APP+'layout_constraintDimensionRatio', APP+'layout_constraintCircleRadius', APP+'layout_constraintCircleAngle', *margin_names, *native_fields, *bias_fields, *percent_fields, *size_fields, *constrained_fields, *default_fields, *weight_fields, *chain_fields, *gone_fields, *anchor_fields}:
+                raise ValueError('Unsupported MotionLayout ViewTransition delta')
+            if APP+'layout_constraintTag' in delta:
+                view_tag_deltas.append((identifier, resolve(delta[APP+'layout_constraintTag'])))
+            if delta_custom:
+                view_custom_deltas.append((identifier, delta_custom))
+            if APP+'transformPivotTarget' in delta:
+                pivot_target = id_key(resolve(delta[APP+'transformPivotTarget']))
+                if pivot_target not in child_ids:
+                    raise ValueError('MotionLayout ViewTransition pivot target must name a direct child')
+                view_pivot_deltas.append((identifier, pivot_target))
+            native = []
+            for attr, property in native_fields.items():
+                if attr in delta:
+                    raw = resolve(delta[attr])
+                    value = float(margin_number(raw) if property.startswith(('Translation', 'Pivot')) or property == 'Elevation' else raw)
+                    if not -1e6 <= value <= 1e6:
+                        raise ValueError('Invalid MotionLayout ViewTransition transform')
+                    dimension = THEME_DIMENS.get(theme_token(raw), raw)
+                    suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+                    unit = {'dip':'Dp', 'dp':'Dp', 'sp':'Sp', 'px':'Px'}.get(suffix.group(1), 'Dp') if suffix else 'Dp'
+                    native.append((property, unit, value))
+            if native:
+                view_native_deltas.append((identifier, native))
+            biases = []
+            for attr, horizontal in bias_fields.items():
+                if attr in delta:
+                    value = float(resolve(delta[attr]))
+                    if not 0.0 <= value <= 1.0:
+                        raise ValueError('Invalid MotionLayout ViewTransition bias')
+                    biases.append((horizontal, value))
+            if biases:
+                view_bias_deltas.append((identifier, biases))
+            percents = []
+            for attr, horizontal in percent_fields.items():
+                if attr in delta:
+                    value = float(resolve(delta[attr]))
+                    if not 0.0 <= value <= 1.0:
+                        raise ValueError('Invalid MotionLayout ViewTransition percentage')
+                    percents.append((horizontal, value))
+            if percents:
+                view_percent_deltas.append((identifier, percents))
+            sizes = []
+            if APP+'layout_constraintCircleRadius' in delta:
+                raw = resolve(delta[APP+'layout_constraintCircleRadius'])
+                value = float(margin_number(raw))
+                if not math.isfinite(value) or not -1e6 <= value <= 1e6:
+                    raise ValueError('Invalid MotionLayout ViewTransition circle radius')
+                dimension = THEME_DIMENS.get(theme_token(raw), raw)
+                suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+                unit = {'dip':'Dp', 'dp':'Dp', 'sp':'Sp', 'px':'Px'}.get(suffix.group(1), 'Dp') if suffix else 'Dp'
+                sizes.append(('CircleRadius', unit, value))
+            if APP+'layout_constraintCircleAngle' in delta:
+                value = float(resolve(delta[APP+'layout_constraintCircleAngle']))
+                if not math.isfinite(value):
+                    raise ValueError('Invalid MotionLayout ViewTransition circle angle')
+                sizes.append(('CircleAngle', 'Angle', value))
+            for attr, bound in size_fields.items():
+                if attr in delta:
+                    raw = resolve(delta[attr])
+                    if raw.strip() == 'wrap':
+                        sizes.append((bound, None, None))
+                        continue
+                    value = float(margin_number(raw))
+                    if not 0 <= value <= 1e6:
+                        raise ValueError('Invalid MotionLayout ViewTransition size bound')
+                    dimension = THEME_DIMENS.get(theme_token(raw), raw)
+                    suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+                    unit = {'dip':'Dp', 'dp':'Dp', 'sp':'Sp', 'px':'Px'}.get(suffix.group(1), 'Dp') if suffix else 'Dp'
+                    sizes.append((bound, unit, value))
+            for attr, bound in constrained_fields.items():
+                if attr in delta:
+                    value = resolve(delta[attr]).strip()
+                    if value not in {'true','false'}:
+                        raise ValueError('Invalid MotionLayout ViewTransition constrained size')
+                    sizes.append((bound, 'Constrained', value))
+            for attr, bound in default_fields.items():
+                if attr in delta:
+                    value = resolve(delta[attr]).strip()
+                    mode = {'spread':'Spread', 'wrap':'Wrap', 'percent':'Percent', '0':'Spread', '1':'Wrap', '2':'Percent'}.get(value)
+                    if mode is None:
+                        raise ValueError('Invalid MotionLayout ViewTransition default size')
+                    sizes.append((bound, 'Default', mode))
+            for attr, bound in weight_fields.items():
+                if attr in delta:
+                    value = float(resolve(delta[attr]))
+                    if not math.isfinite(value) or not -1e6 <= value <= 1e6:
+                        raise ValueError('Invalid MotionLayout ViewTransition chain weight')
+                    sizes.append((bound, 'Weight', value))
+            for attr, bound in chain_fields.items():
+                if attr in delta:
+                    value = resolve(delta[attr]).strip()
+                    style = {'spread':'Spread', 'spread_inside':'SpreadInside', 'packed':'Packed', '0':'Spread', '1':'SpreadInside', '2':'Packed'}.get(value)
+                    if style is None:
+                        raise ValueError('Invalid MotionLayout ViewTransition chain style')
+                    sizes.append((bound, 'ChainStyle', style))
+            for attr, (kind, physical) in anchor_fields.items():
+                if attr in delta:
+                    raw = resolve(delta[attr]).strip()
+                    if raw == '@null':
+                        anchor_target = None
+                    elif raw == 'parent':
+                        anchor_target = 'parent'
+                    else:
+                        anchor_target = id_key(raw)
+                        if anchor_target not in child_ids:
+                            raise ValueError('MotionLayout ViewTransition anchor must target parent or a direct child')
+                    sizes.append((str(kind), 'PhysicalAnchor' if physical else 'Anchor', anchor_target))
+            for attr, bound in gone_fields.items():
+                if attr in delta:
+                    raw = resolve(delta[attr])
+                    value = float(margin_number(raw))
+                    if not -1e6 <= value <= 1e6:
+                        raise ValueError('Invalid MotionLayout ViewTransition gone margin')
+                    dimension = THEME_DIMENS.get(theme_token(raw), raw)
+                    suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+                    unit = {'dip':'Dp', 'dp':'Dp', 'sp':'Sp', 'px':'Px'}.get(suffix.group(1), 'Dp') if suffix else 'Dp'
+                    sizes.append((bound, 'Margin'+unit, value))
+            for attr, bound in ((A+'layout_width','Width'), (A+'layout_height','Height')):
+                if attr in delta:
+                    raw = resolve(delta[attr]).strip()
+                    if raw in {'match_parent', 'fill_parent', 'wrap_content'}:
+                        continue
+                    value = float(margin_number(raw))
+                    if not 0 <= value <= 1e6:
+                        raise ValueError('Invalid MotionLayout ViewTransition size')
+                    dimension = THEME_DIMENS.get(theme_token(raw), raw)
+                    suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+                    unit = {'dip':'Dp', 'dp':'Dp', 'sp':'Sp', 'px':'Px'}.get(suffix.group(1), 'Dp') if suffix else 'Dp'
+                    sizes.append((bound, 'Layout'+unit, value))
+            for attr, bound in zip(margin_names, ('MarginLeft','MarginTop','MarginRight','MarginBottom','MarginStart','MarginEnd')):
+                if attr in delta:
+                    raw = resolve(delta[attr])
+                    value = float(margin_number(raw))
+                    if not -1e6 <= value <= 1e6:
+                        raise ValueError('Invalid MotionLayout ViewTransition margin')
+                    dimension = THEME_DIMENS.get(theme_token(raw), raw)
+                    suffix = re.search(r'(dip|dp|sp|px)$', dimension)
+                    unit = {'dip':'Dp', 'dp':'Dp', 'sp':'Sp', 'px':'Px'}.get(suffix.group(1), 'Dp') if suffix else 'Dp'
+                    sizes.append((bound, 'Margin'+unit, value))
+            if sizes:
+                view_size_deltas.append((identifier, sizes))
+            if APP+'layout_constraintDimensionRatio' in delta:
+                raw_ratio = resolve(delta[APP+'layout_constraintDimensionRatio']).strip()
+                match = re.fullmatch(r'(?:[WwHh]\s*,\s*)?(.+)', raw_ratio)
+                try:
+                    parts = [struct.unpack('<f', struct.pack('<f', float(part.strip())))[0]
+                             for part in match.group(1).split(':')] if match else []
+                    valid = len(parts) in (1, 2) and all(math.isfinite(value) and value > 0 for value in parts)
+                    ratio = struct.unpack('<f', struct.pack('<f', parts[0] / parts[-1]))[0] if valid else 0
+                    valid = valid and math.isfinite(ratio) and ratio > 0
+                except (ValueError, OverflowError):
+                    valid = False
+                if not valid:
+                    raise ValueError('Invalid MotionLayout ViewTransition dimension ratio')
+                view_ratio_deltas.append((identifier, raw_ratio))
+            def view_size(attr):
+                if A+attr not in delta:
+                    return 'None'
+                value = resolve(delta[A+attr])
+                if value in {'match_parent', 'fill_parent'}:
+                    return 'Some(Size::Match)'
+                if value == 'wrap_content':
+                    return 'Some(Size::Wrap)'
+                size = float(margin_number(value))
+                if not 0 <= size <= 1e6:
+                    raise ValueError('Invalid MotionLayout ViewTransition size')
+                return 'Some(Size::Dp('+str(size)+'))'
+            margins = []
+            for name in margin_names:
+                value = float(margin_number(resolve(delta[name]))) if name in delta else None
+                if value is not None and not -1e6 <= value <= 1e6:
+                    raise ValueError('Invalid MotionLayout ViewTransition margin')
+                margins.append('None' if value is None else 'Some('+str(value)+')')
+            alpha = float(resolve(delta.get(A+'alpha', '1')))
+            visibility = {'visible':'Visible', 'invisible':'Invisible', 'gone':'Gone'}.get(resolve(delta.get(A+'visibility', 'visible')))
+            if not -1e6 <= alpha <= 1e6 or visibility is None:
+                raise ValueError('Invalid MotionLayout ViewTransition visibility or alpha')
+            view_source.append('MotionViewTransition { '+tag_source+', shared_value: '+shared_source+', id: '+json.dumps(identifier)+', targets: &['+target_source+'], target: '+json.dumps(target)+
+                ', duration: '+str(duration/1000.0)+', up_duration: None, easing: MotionEasing::'+easing+', disabled: '+disabled+', touch: '+touch+', independent: false, keys: &['+keys+'], all_states: '+str(mode in {'allStates','1'}).lower()+', width: '+view_size('layout_width')+
+                ', position_tracks: &['+view_positions+'], cycles: &['+view_cycles+'], time_cycles: &['+view_time_cycles+'], custom_tracks: &['+view_custom+'], path_arc: MotionPathArc::'+view_arc+', margins: ['+','.join(margins)+'], height: '+view_size('layout_height')+', alpha: '+('Some('+str(alpha)+')' if A+'alpha' in delta else 'None')+
+                ', visibility: '+('Some(Visibility::'+visibility+')' if A+'visibility' in delta else 'None')+' }')
+        def emit_size_delta(bound, unit, value):
+            if unit in {'Anchor', 'PhysicalAnchor'}:
+                target = 'None' if value is None else 'Some('+json.dumps(value)+')'
+                return '(MotionSizeBound::'+unit+'('+bound+'),MotionSizeValue::Anchor('+target+'))'
+            if unit is None: expression = 'MotionSizeValue::Wrap'
+            elif unit == 'Constrained': expression = 'MotionSizeValue::Constrained('+value+')'
+            elif unit == 'Default': expression = 'MotionSizeValue::Default(MotionSizeMode::'+value+')'
+            elif unit == 'Weight': expression = 'MotionSizeValue::Weight('+str(value)+')'
+            elif unit == 'ChainStyle': expression = 'MotionSizeValue::ChainStyle(MotionChainStyle::'+value+')'
+            elif unit == 'Angle': expression = 'MotionSizeValue::Angle('+str(value)+')'
+            elif unit.startswith('Margin'): expression = 'MotionSizeValue::Margin(MotionNativeValue::'+unit[6:]+'('+str(value)+'))'
+            elif unit.startswith('Layout'): expression = 'MotionSizeValue::LayoutDimension(MotionNativeValue::'+unit[6:]+'('+str(value)+'))'
+            else: expression = 'MotionSizeValue::Dimension(MotionNativeValue::'+unit+'('+str(value)+'))'
+            return '(MotionSizeBound::'+bound+','+expression+')'
+        motion_install = (''.join(transition_nodes)
+            +'static MOTION_TRANSITIONS: &[MotionTransition] = &['+',\n'.join(transition_source)+'];\n'
+            +'pub fn install_motion_scenes(state: &mut LayoutState) {\n'
+            +'    state.install_motion_transitions('+json.dumps(root_id)+', MOTION_TRANSITIONS);\n'
+            +('    state.set_motion_layout_policy('+json.dumps(root_id)+', None, MotionLayoutPolicy::'+
+              validate_motion_layout_during_transition(scene)+');\n' if scene.get(APP+'layoutDuringTransition') is not None else '')
+            +''.join('    state.set_motion_layout_policy('+json.dumps(root_id)+', Some('+str(index)+'), MotionLayoutPolicy::'+
+                     validate_motion_layout_during_transition(edge)+');\n'
+                     for index, edge in enumerate(expanded_transitions) if edge.get(APP+'layoutDuringTransition') is not None)
+            +''.join('    state.set_motion_layout_policy('+json.dumps(root_id)+', Some('+str(index)+'), MotionLayoutPolicy::IgnoreRequest);\n'
+                     for index, edge in enumerate(expanded_transitions)
+                     if not static_edge and edge not in concrete and edge not in edge_templates
+                     and validate_motion_layout_during_transition(scene) in {'HonorRequest', 'CallMeasure'})
+            +('    state.set_motion_scene_default_duration('+json.dumps(root_id)+', '+str(max(8, motion_duration(scene.get(APP+'defaultDuration', '400'))))+');\n'
+              if max(8, motion_duration(scene.get(APP+'defaultDuration', '400'))) != 400 else '')
+            +''.join('    state.install_motion_transition_template('+json.dumps(root_id)+', '+
+                      ('None' if destination is None else 'Some('+json.dumps(destination)+')')+', '+str(template_representatives[template])+');\n'
+                      for destination, template in templates.items() if template in template_representatives)
+            +''.join('    state.set_motion_intercept_touch_return_swipe('+json.dumps(root_id)+', '+str(index)+', true);\n' for index in intercept_touch_edges)
+            +''.join('    state.set_motion_spring_config('+json.dumps(root_id)+', '+str(index)+', '+config+');\n'
+                     for index, config in continuous_spring_configs)
+            +('    state.install_motion_declared_transition_indices('+json.dumps(root_id)+', &['+','.join(str(index) for index in range(len(concrete)))+']);\n'
+              if any(A+'id' not in transition.attrib for transition in concrete) else '')
+            +''.join('    state.install_motion_trigger_key_group('+json.dumps(root_id)+', '+str(edge)+', '+str(pair)+', '+str(key)+', '+str(rep)+');\n'
+                      for edge, pair, key, rep in trigger_key_groups)
+            +''.join('    state.install_motion_trigger_key_order('+json.dumps(root_id)+', '+str(edge)+', '+str(pair)+', '+str(key)+', '+str(keyset)+', '+str(pattern).lower()+');\n'
+                      for edge, pair, key, keyset, pattern in trigger_key_order)
+            +''.join('    state.install_motion_trigger_key_identity('+json.dumps(root_id)+', '+str(edge)+', '+str(pair)+', '+str(key)+', '+str(identity)+');\n'
+                      for edge, pair, key, identity in trigger_key_identity)
+            +''.join('    state.install_motion_trigger_key_pattern('+json.dumps(root_id)+', '+str(edge)+', '+str(pair)+', '+str(key)+', '+json.dumps(pattern, ensure_ascii=False)+', '+str(fallback).lower()+');\n'
+                      for edge, pair, key, pattern, fallback in trigger_key_patterns)
+            +''.join('    state.install_motion_position_key_pattern('+json.dumps(root_id)+', '+str(edge)+', '+str(pair)+', '+str(track)+', '+str(key)+', '+json.dumps(pattern, ensure_ascii=False)+', '+str(fallback).lower()+');\n'
+                      for edge, pair, track, key, pattern, fallback in position_key_patterns)
+            +''.join('    state.install_motion_position_key_fit('+json.dumps(root_id)+', '+str(edge)+', '+str(pair)+', '+str(track)+', '+str(key)+', '+str(keyset)+', '+str(pattern).lower()+', '+str(order)+', '+str(linear).lower()+');\n'
+                      for edge, pair, track, key, keyset, pattern, order, linear in position_fit_metadata)
+            +''.join('    state.install_motion_property_key_candidate'+('_with_unit' if unit != 'Dp' else '')+'('+json.dumps(root_id)+', '+str(edge)+', '+str(pair)+', '+json.dumps(target)+', MotionProperty::'+prop+', '+str(frame)+', '+str(value)+', '+('MotionDimensionUnit::'+unit+', ' if unit != 'Dp' else '')+str(keyset)+', '+str(order)+', '+('None' if not curve else 'Some('+str(curve == 'linear').lower()+')')+', '+('None' if pattern is None else 'Some('+json.dumps(pattern, ensure_ascii=False)+')')+', '+str(fallback).lower()+');\n'
+                      for edge, pair, target, prop, frame, value, keyset, _, curve, pattern, fallback, order, unit in property_key_candidates)
+            +''.join('    state.install_motion_custom_key_candidate('+json.dumps(root_id)+', '+str(edge)+', '+str(pair)+', '+json.dumps(target)+', '+json.dumps(name, ensure_ascii=False)+', '+str(frame)+', '+value+', '+str(keyset)+', '+str(order)+', '+('None' if not curve else 'Some('+str(curve == 'linear').lower()+')')+', '+('None' if pattern is None else 'Some('+json.dumps(pattern, ensure_ascii=False)+')')+', '+str(fallback).lower()+', '+str(seed).lower()+');\n'
+                      for edge, pair, target, name, frame, value, keyset, _, curve, pattern, fallback, order, seed in custom_key_candidates)
+            +''.join('    state.install_motion_cycle_key_candidate('+json.dumps(root_id)+', '+str(edge)+', '+str(pair)+', '+json.dumps(target)+', MotionProperty::'+prop+', MotionCycleKey { progress: '+str(frame/100.0)+', amplitude: '+value+', period: '+str(period)+', offset: '+str(offset)+', phase: '+str(phase)+' }, MotionOffsetUnit::'+unit+', '+wave+', '+str(keyset)+', '+str(order)+', '+('None' if pattern is None else 'Some('+json.dumps(pattern, ensure_ascii=False)+')')+', '+str(fallback).lower()+');\n'
+                      for edge, pair, target, prop, frame, value, period, offset, phase, unit, wave, keyset, _, pattern, fallback, order in cycle_key_candidates)
+            +''.join('    state.install_motion_time_cycle_key_candidate('+json.dumps(root_id)+', '+str(edge)+', '+str(pair)+', '+json.dumps(target)+', MotionProperty::'+prop+', MotionCycleKey { progress: '+str(frame/100.0)+', amplitude: '+value+', period: '+str(period)+', offset: '+str(offset)+', phase: '+str(phase)+' }, MotionOffsetUnit::'+unit+', '+wave+', '+str(keyset)+', '+str(order)+', '+('None' if pattern is None else 'Some('+json.dumps(pattern, ensure_ascii=False)+')')+', '+str(fallback).lower()+');\n'
+                      for edge, pair, target, prop, frame, value, period, offset, phase, unit, wave, keyset, _, pattern, fallback, order in time_cycle_key_candidates)
+            +('    state.set_motion_state('+json.dumps(root_id)+', '+json.dumps(initial_state)+');\n'
+              if initial_state is not None else '')
+            +('    state.animate_motion_progress('+json.dumps(root_id)+', '+str(initial_progress)+');\n'
+              if initial_progress is not None else '')
+            +('    state.install_motion_view_transitions('+json.dumps(root_id)+', &['+','.join(view_source)+']);\n' if view_source else '')
+            +''.join('    state.install_motion_view_key_triggers('+json.dumps(root_id)+', '+json.dumps(identifier)+', &['+','.join(source for owner, source in view_key_triggers if owner == identifier)+']);\n'
+                     for identifier in dict.fromkeys(owner for owner, _ in view_key_triggers))
+            +''.join('    state.install_motion_view_key_units('+json.dumps(root_id)+', '+json.dumps(identifier)+', MotionProperty::'+prop+', &['+','.join('MotionDimensionUnit::'+unit for unit in units)+']);\n'
+                      for identifier, prop, units in view_key_units)
+            +''.join('    state.install_motion_view_constraint_tag_delta('+json.dumps(root_id)+', '+json.dumps(identifier)+', '+json.dumps(tag, ensure_ascii=False)+');\n' for identifier, tag in view_tag_deltas)
+            +''.join('    state.install_motion_view_custom_delta('+json.dumps(root_id)+', '+json.dumps(identifier)+', &['+
+                      ','.join('('+json.dumps(name, ensure_ascii=False)+','+value+')' for name, value in values.items())+']);\n' for identifier, values in view_custom_deltas)
+            +''.join('    state.install_motion_view_native_typed_delta('+json.dumps(root_id)+', '+json.dumps(identifier)+', &['+
+                      ','.join('(MotionProperty::'+property+',MotionNativeValue::'+unit+'('+str(value)+'))' for property, unit, value in values)+']);\n' for identifier, values in view_native_deltas)
+            +''.join('    state.install_motion_view_pivot_delta('+json.dumps(root_id)+', '+json.dumps(identifier)+', '+json.dumps(target)+');\n' for identifier, target in view_pivot_deltas)
+            +''.join('    state.install_motion_view_bias_delta('+json.dumps(root_id)+', '+json.dumps(identifier)+', &['+
+                      ','.join('('+str(horizontal).lower()+','+str(value)+')' for horizontal, value in values)+']);\n' for identifier, values in view_bias_deltas)
+            +''.join('    state.install_motion_view_percent_delta('+json.dumps(root_id)+', '+json.dumps(identifier)+', &['+
+                      ','.join('('+str(horizontal).lower()+','+str(value)+')' for horizontal, value in values)+']);\n' for identifier, values in view_percent_deltas)
+            +''.join('    state.install_motion_view_size_delta('+json.dumps(root_id)+', '+json.dumps(identifier)+', &['+
+                      ','.join(emit_size_delta(bound, unit, value) for bound, unit, value in values)+']);\n' for identifier, values in view_size_deltas)
+            +''.join('    state.install_motion_view_ratio_delta('+json.dumps(root_id)+', '+json.dumps(identifier)+', '+json.dumps(value)+');\n' for identifier, value in view_ratio_deltas)
+            +''.join('    state.set_motion_constraint_tag('+json.dumps(root_id)+', '+json.dumps(id_key(child.get(A+'id', '')))+', Some('+json.dumps(resolve(child.get(APP+'layout_constraintTag')), ensure_ascii=False)+'));\n'
+                      for child in root if APP+'layout_constraintTag' in child.attrib)
+            +''.join('    state.install_motion_constraint_set_tags('+json.dumps(root_id)+', '+json.dumps(set_id)+', &['+
+                      ','.join('('+json.dumps(child)+','+json.dumps(tag, ensure_ascii=False)+')' for child, tag in tags.items())+']);\n'
+                      for set_id, tags in set_tag_values.items() if tags)
+            +''.join('    state.install_motion_constraint_set_custom('+json.dumps(root_id)+', '+json.dumps(set_id)+', &['+
+                      ','.join('('+json.dumps(child)+','+json.dumps(name, ensure_ascii=False)+','+value+')' for child, name, value in values)+']);\n'
+                      for set_id, values in set_custom_values.items())
+            +''.join('    state.install_motion_constraint_set_pivot_targets('+json.dumps(root_id)+', '+json.dumps(set_id)+', &['+
+                      ','.join('('+json.dumps(child)+','+json.dumps(target)+')' for child, target in values)+']);\n'
+                      for set_id, values in set_pivot_values.items())
+            +''.join('    state.install_motion_constraint_set_path_rotations('+json.dumps(root_id)+', '+json.dumps(set_id)+', &['+
+                      ','.join('('+json.dumps(child)+','+str(value)+')' for child, value in values)+']);\n'
+                      for set_id, values in set_path_values.items())
+            +''.join('    state.install_motion_constraint_set_progress('+json.dumps(root_id)+', '+json.dumps(set_id)+', &['+
+                      ','.join('('+json.dumps(child)+','+str(value)+')' for child, value in values)+']);\n'
+                      for set_id, values in set_progress_values.items() if values)
+            +(''.join('    state.install_motion_constraint_set_visibility_modes('+json.dumps(root_id)+', '+json.dumps(set_id)+', &['+
+                       ','.join(json.dumps(child) for child in values)+']);\n' for set_id, values in set_visibility_modes.items())
+              if any(set_visibility_modes.values()) else '')
+            +''.join('    state.install_motion_variant_units('+json.dumps(root_id)+', '+json.dumps(name)+', &['+
+                      ','.join('['+','.join('MotionDimensionUnit::'+unit for unit in units)+']' for units in variants)+']);\n'
+                      for name, variants in responsive_units.items() if any(unit != 'Dp' for units in variants for unit in units))
+            +''.join('    state.install_motion_responsive_tag_sets('+json.dumps(root_id)+', '+json.dumps(state)+', &['+
+                      ','.join(json.dumps(item) for item in [base, *(target for target, _ in variants)])+']);\n'
+                      for state, (base, variants) in responsive.items())
+            +''.join('    state.install_motion_abstract_click('+json.dumps(root_id)+', '+json.dumps(
+                          id_key(resolve(click.get(APP+'targetId'))) if APP+'targetId' in click.attrib else root_id
+                      )+', '+json.dumps(destination)+');\n'+
+                      (('    state.install_motion_abstract_click_template('+json.dumps(root_id)+', '+json.dumps(
+                          id_key(resolve(click.get(APP+'targetId'))) if APP+'targetId' in click.attrib else root_id
+                      )+', '+str(template_representatives[template])+');\n') if template in template_representatives else '')
+                      for destination, template in abstract_templates
+                      for click in template.findall('OnClick'))
+            +''.join('    state.install_motion_trigger_edge_group('+json.dumps(root_id)+', '+str(index)+', '+str(representative)+');\n'
+                      for index, representative in trigger_edge_groups)
+            +''.join('    state.set_motion_view_target_pattern('+json.dumps(root_id)+', '+json.dumps(identifier)+', '+json.dumps(pattern, ensure_ascii=False)+');\n' for identifier,pattern in view_patterns)
+            +'}\n')
+    else:
+        start_node = node(root)
+    if nested_modules:
+        nested_calls = ''.join(f'    bhoo_nested_motion_{index}::install_motion_scenes(state);\n'
+                               for index in range(len(nested_modules)))
+        if motion_install and root_has_motion and motion_descriptions[root][1]:
+            motion_install = motion_install.rsplit('}\n',1)[0] + nested_calls + '}\n'
+        else:
+            motion_install = 'pub fn install_motion_scenes(state: &mut LayoutState) {\n'+nested_calls+'}\n'
+    result='// Generated by tools/import-android-layout.py. Edit the XML source.\n#[allow(unused_imports)]\nuse bhoo::{android_xml::*,Color,MaterialIcon};\npub static LAYOUT:Node='+start_node+';\n'+motion_install
+    nested_drawables = [index for index, module in enumerate(nested_modules) if 'pub fn install_drawables(' in module]
+    if images or nested_drawables:
         result+='pub fn install_drawables(state: &mut LayoutState) {\n'
         for name,tint in indicator_tints.items():
             if tint=='controlNormal':value='AndroidDrawableTint::ControlNormal'
@@ -6499,7 +8925,11 @@ def compile_layout(path,resources=None,density=160,night=False,orientation='port
         for name,(width,height,pixels,scale) in images.items():
             result+='  state.image_scales.insert('+json.dumps(name)+'.into(),'+str(scale)+');\n'
             result+='  state.images.entry('+json.dumps(name)+'.into()).or_insert_with(|| bhoo::Image::rgba('+str(width)+','+str(height)+',vec!['+','.join(map(str,pixels))+']).expect("validated drawable"));\n'
+        for index in nested_drawables:
+            result+=f'  bhoo_nested_motion_{index}::install_drawables(state);\n'
         result+='}\n'
+    for index,module in enumerate(nested_modules):
+        result+=f'\nmod bhoo_nested_motion_{index} {{\n'+module+'}\n'
     return result
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('input',type=Path);parser.add_argument('output',type=Path);parser.add_argument('--resources',type=Path,action='append');parser.add_argument('--density',type=int,default=160);parser.add_argument('--night',action='store_true');parser.add_argument('--orientation',choices=('port','land'),default='port');parser.add_argument('--sw',type=int,default=0);parser.add_argument('--locale',default=None);dir_group=parser.add_mutually_exclusive_group();dir_group.add_argument('--ldrtl',action='store_true');dir_group.add_argument('--ldltr',action='store_true');parser.add_argument('--merge-parent',default=None);parser.add_argument('--custom-view-map',type=Path,default=None);args=parser.parse_args()

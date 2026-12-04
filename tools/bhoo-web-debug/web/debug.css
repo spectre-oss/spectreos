@@ -847,8 +847,8 @@ button.mini {
   width: 100%;
   overflow: auto;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: safe center;
+  justify-content: safe center;
   padding: 20px;
 }
 
@@ -868,6 +868,44 @@ button.mini {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.device-screen {
+  position: relative;
+}
+
+.device-frame.has-hardware {
+  padding: var(--hardware-top) var(--hardware-right) 8px var(--hardware-left);
+  gap: calc(var(--hardware-bottom) + 6px);
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.has-hardware .canvas-stack {
+  border: 0;
+  border-radius: var(--hardware-screen-radius);
+}
+
+.device-hardware {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  transform-origin: top left;
+  z-index: 8;
+}
+
+.device-bezel {
+  position: absolute;
+  display: block;
+}
+
+.device-indicator {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: #d6d6d6;
 }
 
 .canvas-stack {
@@ -1153,9 +1191,9 @@ button.mini {
 }
 
 .device-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
   font: 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--muted);
   padding: 0 4px;
@@ -2818,4 +2856,93 @@ input.bhoo-edit {
   pointer-events: none;
   border: 0;
   outline: none;
+}
+
+.layout-panel {
+  position: absolute;
+  z-index: 12;
+  top: 12px;
+  left: 12px;
+  width: 260px;
+  padding: 12px;
+  border: 1px solid #303748;
+  border-radius: 10px;
+  background: #181b22;
+  color: #e6ebf4;
+}
+
+.layout-panel select,
+.layout-panel textarea {
+  width: 100%;
+  margin-top: 6px;
+}
+
+.layout-panel p {
+  margin: 8px 0 0;
+  font-size: 11px;
+}
+
+.layout-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.layout-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  touch-action: none;
+}
+
+.layout-box {
+  position: absolute;
+  outline: 1px solid #75a7e7;
+  cursor: move;
+  touch-action: none;
+}
+
+.layout-box.selected {
+  outline: 2px solid #80c9ff;
+}
+
+.layout-resize {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: #80c9ff;
+  cursor: nwse-resize;
+}
+
+.layout-guides {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.layout-guides line {
+  stroke: #ff79a6;
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.layout-guides line.alignment {
+  stroke: #80c9ff;
+  stroke-dasharray: 4 3;
+}
+
+.layout-guides text {
+  fill: #ffd2e1;
+  stroke: #16191f;
+  stroke-width: 3px;
+  paint-order: stroke;
+  font: 10px ui-monospace, monospace;
 }

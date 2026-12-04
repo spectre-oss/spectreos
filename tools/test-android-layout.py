@@ -9,7 +9,7 @@ No command-line interface; executed directly via Python's unittest runner.
 Provides unit tests that compile Android XML layout files using the import-android-layout tool.
 No command-line interface; the script is executed directly via Python's unittest runner.
 """
-import importlib.util,re,tempfile,unittest,struct,zlib
+import importlib.util,re,tempfile,unittest,struct,zlib,subprocess
 from pathlib import Path
 spec=importlib.util.spec_from_file_location('importer',Path(__file__).with_name('import-android-layout.py'))
 mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
@@ -200,7 +200,14 @@ class ImportTests(unittest.TestCase):
   for xml in sorted((root/'android-examples').glob('*.xml')):
    generated=root/'src'/('android_'+xml.stem.replace('-', '_')+'.rs')
    with self.subTest(layout=xml.name):
-    self.assertEqual(mod.compile_layout(xml,root/'android-examples/res'),generated.read_text(), 'Regenerate gallery XML layouts')
+    compiled=mod.compile_layout(xml,root/'android-examples/res')
+    existing=generated.read_text()
+    if compiled != existing:
+     with tempfile.TemporaryDirectory() as d:
+      formatted=Path(d)/'layout.rs'; formatted.write_text(compiled)
+      subprocess.run(['rustfmt','--edition','2024',str(formatted)],check=True,capture_output=True)
+      compiled=formatted.read_text()
+    self.assertEqual(compiled,existing, 'Regenerate gallery XML layouts')
  def test_textclock_hour_cycles(self):
   xml='<TextClock xmlns:android="http://schemas.android.com/apk/res/android" android:format24Hour="kk K"/>'
   self.assertIn('clock_24:"kk K"',self.run_layout(xml))
@@ -232,7 +239,9 @@ class ImportTests(unittest.TestCase):
  def test_view_alpha_attribute(self):
   xml='<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:alpha="0.5"/>'
   self.assertIn('view_alpha:0.5',self.run_layout(xml))
-  for value in ('-1','1.2','no'):
+  for value in ('-1','1.2','.5','1e-1'):
+   self.assertIn('view_alpha:'+str(float(value)),self.run_layout(xml.replace('0.5',value)))
+  for value in ('no','nan','inf','1000001'):
    with self.assertRaisesRegex(ValueError,'Invalid alpha'):self.run_layout(xml.replace('0.5',value))
  def test_zoom_button_xml(self):
   xml='<ZoomButton xmlns:android="http://schemas.android.com/apk/res/android" android:src="@drawable/add"/>'
@@ -855,7 +864,7 @@ class ImportTests(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'Duplicate id'):
    self.run_layout('<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"><TextView android:id="@+id/a"/><Button android:id="@id/a"/></LinearLayout>')
  def test_generic_workspace_example(self):
-  res=Path('codes/libs/ui/libbhoo/examples/android_xml/res')
+  res=Path('codes/libs/libbhoo/examples/android_xml/res')
   out=mod.compile_layout(res/'layout'/'screen.xml',res)
   self.assertEqual(out,(res.parent/'screen.rs').read_text(), 'Regenerate the checked-in sample after importer changes')
   for name in ['header','description','confirm','status']:self.assertIn('id:"'+name+'"',out)
@@ -1147,7 +1156,7 @@ class ImportTests(unittest.TestCase):
   self.assertIn('kind:194, anchor:"103,80,164,255"',out)
   self.assertIn('kind:195, anchor:"center"',out)
   zero_elev=self.run_layout('<View xmlns:android="http://schemas.android.com/apk/res/android" android:elevation="0dp"/>')
-  self.assertNotIn('kind:193',zero_elev)
+  self.assertIn('kind:193, anchor:"0.0"',zero_elev)
   for align in ('textStart','viewStart','center','textEnd','viewEnd','left','right','gravity'):
    with self.subTest(textAlignment=align):
     aligned=self.run_layout(f'<TextView xmlns:android="http://schemas.android.com/apk/res/android" android:textAlignment="{align}"/>')
@@ -1421,8 +1430,9 @@ class ImportTests(unittest.TestCase):
    self.assertIn(tok,out)
   with self.assertRaisesRegex(ValueError,'Unsupported ConstraintLayout chainStyle'):
    self.run_layout('<ConstraintLayout xmlns:app="http://schemas.android.com/apk/res-auto"><View app:layout_constraintHorizontal_chainStyle="evenly"/></ConstraintLayout>')
+  self.assertIn('RelativeRule { kind:217, anchor:"-1.0" }', self.run_layout('<ConstraintLayout xmlns:app="http://schemas.android.com/apk/res-auto"><View app:layout_constraintVertical_weight="-1"/></ConstraintLayout>'))
   with self.assertRaisesRegex(ValueError,'Invalid ConstraintLayout weight'):
-   self.run_layout('<ConstraintLayout xmlns:app="http://schemas.android.com/apk/res-auto"><View app:layout_constraintVertical_weight="-1"/></ConstraintLayout>')
+   self.run_layout('<ConstraintLayout xmlns:app="http://schemas.android.com/apk/res-auto"><View app:layout_constraintVertical_weight="nan"/></ConstraintLayout>')
  def test_shape_per_corner_radii_and_gradient(self):
   with tempfile.TemporaryDirectory() as d:
    res=Path(d);(res/'drawable').mkdir()
@@ -1976,7 +1986,7 @@ class ImportTests(unittest.TestCase):
     return fill
    return make_rgba_png(w,h,px)
   # Verify real AOSP .9.png asset decoding
-  aosp_9=Path('codes/libs/ui/libbhoo/assets/android-expandable-list/expander_open_mtrl_alpha.9.png')
+  aosp_9=Path('codes/libs/libbhoo/assets/android-expandable-list/expander_open_mtrl_alpha.9.png')
   aw,ah,apx,apad=mod.decode_nine_patch(aosp_9)
   self.assertEqual((aw,ah),(31,31))
   self.assertEqual(len(apx),31*31*4)
@@ -2338,11 +2348,15 @@ class ImportTests(unittest.TestCase):
    <View android:id="@+id/orbit_full" app:layout_constraintCircle="@id/center" app:layout_constraintCircleRadius="48dp" app:layout_constraintCircleAngle="135"/>
    <View android:id="@+id/orbit_defaults" app:layout_constraintCircle="@+id/center"/>
    <View android:id="@+id/orbit_parent" app:layout_constraintCircle="parent" app:layout_constraintCircleRadius="20dp" app:layout_constraintCircleAngle="45.5"/>
+   <View android:id="@+id/orbit_px" app:layout_constraintCircle="parent" app:layout_constraintCircleRadius="40px"/>
+   <View android:id="@+id/orbit_sp" app:layout_constraintCircle="parent" app:layout_constraintCircleRadius="10sp"/>
   </androidx.constraintlayout.widget.ConstraintLayout>'''
   out=self.run_layout(xml)
   self.assertIn('RelativeRule { kind:233, anchor:"center,48.0,135.0" }',out)
   self.assertIn('RelativeRule { kind:233, anchor:"center,0,0" }',out)
   self.assertIn('RelativeRule { kind:233, anchor:"parent,20.0,45.5" }',out)
+  self.assertIn('RelativeRule { kind:233, anchor:"parent,40.0px,0" }',out)
+  self.assertIn('RelativeRule { kind:233, anchor:"parent,10.0sp,0" }',out)
   with self.assertRaisesRegex(ValueError,'Invalid layout_constraintCircle '):
    self.run_layout('<ConstraintLayout xmlns:app="http://schemas.android.com/apk/res-auto"><View app:layout_constraintCircle="not_an_id"/></ConstraintLayout>')
   with self.assertRaisesRegex(ValueError,'Invalid layout_constraintCircleAngle'):
@@ -3111,11 +3125,11 @@ class ImportTests(unittest.TestCase):
     return fill
    return make_rgba_png(w,h,px)
   # Verify real AOSP ZoomControls .9.png stretch ranges match half-open stripped pixel coords
-  zoom_down=Path('codes/libs/ui/libbhoo/assets/android-zoomcontrols/btn_zoom_down_normal.9.png')
+  zoom_down=Path('codes/libs/libbhoo/assets/android-zoomcontrols/btn_zoom_down_normal.9.png')
   zw,zh,_,zpad,zsx,zsy=mod.decode_nine_patch_full(zoom_down)
   self.assertEqual((zw,zh),(79,48))
   self.assertEqual((zsx,zsy),((74,75),(0,1)))
-  zoom_up=Path('codes/libs/ui/libbhoo/assets/android-zoomcontrols/btn_zoom_up_normal.9.png')
+  zoom_up=Path('codes/libs/libbhoo/assets/android-zoomcontrols/btn_zoom_up_normal.9.png')
   _,_,_,_,usx,usy=mod.decode_nine_patch_full(zoom_up)
   self.assertEqual((usx,usy),((4,5),(7,37)))
   with tempfile.TemporaryDirectory() as d:
@@ -4599,7 +4613,7 @@ class ImportTests(unittest.TestCase):
    names=['v_plain','v_defaults','v_cw','v_ch','v_minmax','v_all','v_styled']
    slices={names[i]:out[out.index(f'id:"{names[i]}"'):(out.index(f'id:"{names[i+1]}"') if i+1<len(names) else len(out))] for i in range(len(names))}
    self.assertNotIn('kind:280',slices['v_plain'])
-   self.assertNotIn('kind:280',slices['v_defaults'])
+   self.assertIn('RelativeRule { kind:280, anchor:"0,0|0,wrap,0,0" }',slices['v_defaults'])
    self.assertIn('RelativeRule { kind:280, anchor:"1,0|0,0,0,0" }',slices['v_cw'])
    self.assertIn('RelativeRule { kind:280, anchor:"0,1|0,0,0,0" }',slices['v_ch'])
    self.assertIn('RelativeRule { kind:280, anchor:"0,0|48,240,0,0" }',slices['v_minmax'])
@@ -4854,11 +4868,11 @@ class ImportTests(unittest.TestCase):
    self.assertIn('RelativeRule { kind:287, anchor:"1" }',slices['v_left_to_right'])
    self.assertIn('RelativeRule { kind:287, anchor:"2" }',slices['v_right_only'])
    self.assertIn('RelativeRule { kind:287, anchor:"2" }',slices['v_right_to_left'])
-   self.assertIn('RelativeRule { kind:287, anchor:"3" }',slices['v_both_phys'])
+   self.assertIn('RelativeRule { kind:287, anchor:"11" }',slices['v_both_phys'])
    self.assertIn('RelativeRule { kind:287, anchor:"1" }',slices['v_phys_l_log_e'])
    self.assertIn('RelativeRule { kind:287, anchor:"2" }',slices['v_log_s_phys_r'])
    self.assertNotIn('kind:287',slices['v_log_overrides_phys'])
-   self.assertIn('RelativeRule { kind:287, anchor:"3" }',slices['v_styled_phys'])
+   self.assertIn('RelativeRule { kind:287, anchor:"11" }',slices['v_styled_phys'])
  def test_wave19b_elevation_and_translation_z_animators_rules_288_289(self):
   with tempfile.TemporaryDirectory() as d:
    res=Path(d);(res/'animator').mkdir();(res/'interpolator').mkdir();(res/'values').mkdir()
@@ -5050,7 +5064,7 @@ class ImportTests(unittest.TestCase):
    self.assertIn('RelativeRule { kind:223, anchor:"-1,-1,-1,4.0,12.0,-1" }',slices['gm_legacy6'])
    self.assertIn('RelativeRule { kind:223, anchor:"-1,-1,-1,-1,-1,-1,12.0" }',slices['gm_base_only'])
    self.assertIn('RelativeRule { kind:223, anchor:"-1,-1,-1,-1,8.0,-1,16.0" }',slices['gm_base_dimen'])
-   self.assertIn('RelativeRule { kind:223, anchor:"1.0,2.0,3.0,4.0,5.0,6.0,24.0" }',slices['gm_base_px'])
+   self.assertIn('RelativeRule { kind:223, anchor:"1.0,2.0,3.0,4.0,5.0,6.0,24.0px" }',slices['gm_base_px'])
    self.assertIn('RelativeRule { kind:223, anchor:"-1,-1,-1,-1,-1,-1,0.0" }',slices['gm_base_zero'])
    self.assertIn('RelativeRule { kind:223, anchor:"-1,-1,-1,-1,10.0,-1,16.0" }',slices['gm_styled'])
    for bad_xml,err in [
@@ -6135,4 +6149,2038 @@ class ImportTests(unittest.TestCase):
     with self.subTest(bad=dname):
      with self.assertRaisesRegex(ValueError,err):
       self.run_layout(f'<ImageView xmlns:android="http://schemas.android.com/apk/res/android" android:src="@drawable/{dname}"/>',res)
+ def test_motion_scene_can_be_disabled_on_the_layout(self):
+  with tempfile.TemporaryDirectory() as d:
+   layout=Path(d)/'preview.xml'
+   source=(
+    '<MotionLayout xmlns:android="http://schemas.android.com/apk/res/android" '
+    'xmlns:app="http://schemas.android.com/apk/res-auto" '
+    'android:id="@+id/motion" android:layout_width="match_parent" '
+    'android:layout_height="match_parent" app:layoutDescription="@xml/scene" '
+    'app:applyMotionScene="false"><View android:id="@+id/child" '
+    'android:layout_width="16dp" android:layout_height="16dp" '
+    'app:layout_constraintStart_toStartOf="parent" /></MotionLayout>'
+   )
+   layout.write_text(source)
+   result=mod.compile_layout(layout)
+   self.assertIn('kind:Kind::ConstraintLayout', result)
+   self.assertIn('id:"child"', result)
+   self.assertIn('pub fn install_motion_scenes(_state: &mut LayoutState) {}', result)
+   self.assertNotIn('MOTION_TRANSITIONS', result)
+   self.assertNotIn('kind:315', result)
+   layout.write_text(source.replace('"false"', '"invalid"'))
+   with self.assertRaisesRegex(ValueError, 'Invalid MotionLayout applyMotionScene'):
+    mod.compile_layout(layout)
+
+ def test_nested_motionlayout_compiles_its_scene(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  nested=(fixture/'layout/preview.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   layout=Path(d)/'outer.xml'
+   layout.write_text('<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent">'+nested+'</FrameLayout>')
+   result=mod.compile_layout(layout,[fixture])
+   self.assertIn('pub fn install_motion_scenes(state: &mut LayoutState)',result)
+   self.assertIn('bhoo_nested_motion_0::install_motion_scenes(state);',result)
+   self.assertIn('mod bhoo_nested_motion_0 {',result)
+   self.assertIn('state.install_motion_transitions("motion", MOTION_TRANSITIONS);',result)
+   generated=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_nested.rs'
+   self.assertEqual(result,generated.read_text())
+
+ def test_motionlayout_can_contain_another_motionlayout(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  nested=(fixture/'layout/preview.xml').read_text()
+  parent=('<MotionLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" '
+          'android:id="@+id/parent_motion" android:layout_width="match_parent" android:layout_height="match_parent" '
+          'app:layoutDescription="@xml/parent_scene">'+nested+'</MotionLayout>')
+  scene=('<MotionScene xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">'
+         '<Transition app:constraintSetStart="@id/start" app:constraintSetEnd="@id/end" />'
+         '<ConstraintSet android:id="@+id/start"><Constraint android:id="@id/motion" android:layout_width="200dp" android:layout_height="150dp" /></ConstraintSet>'
+         '<ConstraintSet android:id="@+id/end"><Constraint android:id="@id/motion" android:layout_width="200dp" android:layout_height="150dp" /></ConstraintSet>'
+         '</MotionScene>')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); (res/'xml/parent_scene.xml').write_text(scene)
+   layout=res/'parent.xml';layout.write_text(parent)
+   result=mod.compile_layout(layout,[res,fixture])
+   self.assertIn('state.install_motion_transitions("parent_motion", MOTION_TRANSITIONS);',result)
+   self.assertIn('state.install_motion_transitions("motion", MOTION_TRANSITIONS);',result)
+   self.assertIn('bhoo_nested_motion_0::install_motion_scenes(state);',result)
+
+ def test_motion_view_transition_pivot_keys_compile(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('app:framePosition="50" android:translationX="20dp" />', 'app:framePosition="50" android:translationX="20dp" android:transformPivotX="10dp" android:transformPivotY="20dp" app:transitionPathRotate="30" />', 1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('property: MotionProperty::PivotX, linear: false, keys: &[(0.5,10.0)]',result)
+   self.assertIn('property: MotionProperty::PivotY, linear: false, keys: &[(0.5,20.0)]',result)
+   self.assertIn('property: MotionProperty::PathRotate, linear: false, keys: &[(0.5,30.0)]',result)
+
+ def test_independent_view_transition_preserves_unset_and_negative_durations(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  marker='<ViewTransition android:id="@+id/independent_waypoint"'
+  before, after=scene.split(marker,1)
+  original=after.split('>',1)[0]
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   layout=fixture/'layout/preview.xml'
+   for replacement, expected in [('', 'duration: -0.001, up_duration: None'),
+                                  (' app:duration="-25" app:upDuration="-2"', 'duration: -0.025, up_duration: Some(-0.002)')]:
+    modified=original.replace(' app:duration="1000"','')+replacement
+    path.write_text(before+marker+modified+'>'+after.split('>',1)[1])
+    result=mod.compile_layout(layout,[res,fixture])
+    line=next(line for line in result.splitlines() if 'id: "independent_waypoint"' in line)
+    self.assertIn(expected,line)
+
+ def test_motion_custom_pivot_keys_and_cycles_compile(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  keys=''
+  for tag,frame,name,value in [('KeyAttribute',20,'pivotX',10), ('KeyCycle',40,'pivotX',20), ('KeyTimeCycle',60,'pivotY',30)]:
+   wave=' app:wavePeriod="1"' if tag != 'KeyAttribute' else ''
+   keys+=(f'<{tag} app:motionTarget="@id/moving" app:framePosition="{frame}"{wave}>'
+          f'<CustomAttribute app:attributeName="{name}" app:customFloatValue="{value}" /></{tag}>')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   scene=scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+keys, 1)
+   view_keys=keys.replace(' app:motionTarget="@id/moving"', '')
+   marker='<ViewTransition android:id="@+id/independent_waypoint"'
+   before,after=scene.split(marker,1)
+   scene=before+marker+after.replace('<KeyFrameSet>', '<KeyFrameSet>'+view_keys, 1)
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('name: "pivotX"', result)
+   self.assertIn('property: MotionProperty::Custom("pivotX")', result)
+   self.assertIn('property: MotionProperty::Custom("pivotY")', result)
+   self.assertIn('target: "", property: MotionProperty::Custom("pivotX")', result)
+   self.assertIn('target: "", property: MotionProperty::Custom("pivotY")', result)
+
+ def test_motion_stateset_default_does_not_replace_transition_start(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('</StateSet>', '<State android:id="@+id/alternate_state" app:constraints="@id/expanded" /></StateSet>',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(scene)
+   narrow=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   path.write_text(scene.replace('app:defaultState="@id/responsive"','app:defaultState="@id/alternate_state"'))
+   wide=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertEqual(narrow,wide)
+   self.assertIn('start_state: "compact"', narrow)
+
+ def test_motion_key_attribute_transition_easing_is_accepted_without_changing_spline(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  original=(fixture/'xml/preview_scene.xml').read_text()
+  modified=original.replace('<KeyAttribute app:motionTarget="@id/caption"', '<KeyAttribute app:transitionEasing="easeIn" app:motionTarget="@id/caption"', 1)
+  modified=modified.replace('<KeyAttribute app:framePosition="50" android:translationX="20dp"', '<KeyAttribute app:transitionEasing="easeOut" app:framePosition="50" android:translationX="20dp"', 1)
+  self.assertNotEqual(original, modified)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(original); baseline=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   path.write_text(modified); result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertEqual(baseline, result)
+
+ def test_progress_keycycle_curvefit_does_not_change_scene_or_view_transition(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  key='<KeyCycle app:motionTarget="@id/moving" app:framePosition="35" app:wavePeriod="1" android:translationX="4dp" />'
+  view_key=key.replace(' app:motionTarget="@id/moving"', '')
+  scene=scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+key, 1)
+  marker='<ViewTransition android:id="@+id/independent_waypoint"'
+  before, after=scene.split(marker,1)
+  scene=before+marker+after.replace('<KeyFrameSet>', '<KeyFrameSet>'+view_key, 1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(scene); expected=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   path.write_text(scene.replace('app:framePosition="35"', 'app:framePosition="35" app:curveFit="linear"'))
+   self.assertEqual(expected, mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]))
+
+ def test_motion_boolean_custom_keys_compile(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  key=('<KeyAttribute app:motionTarget="@id/moving" app:framePosition="25" app:curveFit="linear">'
+       '<CustomAttribute app:attributeName="flag" app:customBoolean="false" /></KeyAttribute>'
+       '<KeyAttribute app:motionTarget="@id/moving" app:framePosition="75" app:curveFit="linear">'
+       '<CustomAttribute app:attributeName="flag" app:customBoolean="true" /></KeyAttribute>')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+key, 1))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(0.25, MotionCustomValue::Boolean(false))',result)
+   self.assertIn('(0.75, MotionCustomValue::Boolean(true))',result)
+
+ def test_motion_custom_dimensions_preserve_units(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  attrs=[('dp','customDimension','3dp','DimensionDp'),('px','customDimension','4px','DimensionPx'),
+         ('sp','customDimension','5sp','DimensionSp'),('pdp','customPixelDimension','6dp','PixelDimensionDp'),
+         ('psp','customPixelDimension','7sp','PixelDimensionSp'),('ppx','customPixelDimension','8px','DimensionDp')]
+  custom=''.join(f'<CustomAttribute app:attributeName="{name}" app:{field}="{value}" />' for name,field,value,_ in attrs)
+  key='<KeyAttribute app:motionTarget="@id/moving" app:framePosition="50">'+custom+'</KeyAttribute>'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+key, 1))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   for _,_,value,kind in attrs:
+    self.assertIn('MotionCustomValue::'+kind+'('+str(float(value[:-2]))+')',result)
+
+ def test_motion_custom_dimension_keys_allow_mixed_units(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  keys=''.join(f'<KeyAttribute app:motionTarget="@id/moving" app:framePosition="{frame}">'
+               f'<CustomAttribute app:attributeName="translationX" app:customDimension="{value}" /></KeyAttribute>'
+               for frame,value in [(25,'4dp'),(75,'12px')])
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+keys, 1))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(0.25, MotionCustomValue::DimensionDp(4.0))',result)
+   self.assertIn('(0.75, MotionCustomValue::DimensionPx(12.0))',result)
+
+ def test_motion_custom_time_cycle_allows_mixed_dimension_units(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  keys=''.join(f'<KeyTimeCycle app:motionTarget="@id/moving" app:framePosition="{frame}" app:wavePeriod="1" app:waveOffset="{offset}">'
+               f'<CustomAttribute app:attributeName="translationX" app:customDimension="{value}" /></KeyTimeCycle>'
+               for frame,value,offset in [(25,'4dp','2dp'),(75,'12px','6sp')])
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+keys, 1))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('amplitude: MotionCustomValue::DimensionDp(4.0)',result)
+   self.assertIn('amplitude: MotionCustomValue::DimensionPx(12.0)',result)
+   self.assertIn('MotionWave::WithOffsetUnits(&MotionWave::Sin, &[MotionOffsetUnit::Dp,MotionOffsetUnit::Sp])',result)
+
+ def test_motion_native_time_cycle_preserves_dimension_units(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  keys=''.join(f'<KeyTimeCycle app:motionTarget="@id/moving" app:framePosition="{frame}" app:wavePeriod="1" android:translationX="{value}" />'
+               for frame,value in [(25,'4px'),(75,'4sp')])
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+keys, 1))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('amplitude: MotionCustomValue::DimensionPx(4.0)',result)
+   self.assertIn('amplitude: MotionCustomValue::DimensionSp(4.0)',result)
+
+ def test_motion_native_key_attribute_preserves_dimension_units(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  keys=''.join(f'<KeyAttribute app:motionTarget="@id/moving" app:framePosition="{frame}" android:translationX="{value}" />'
+               for frame,value in [(25,'40px'),(75,'20sp')])
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+keys, 1))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('MotionProperty::TranslationX, 25, 40.0, MotionDimensionUnit::Px',result)
+   self.assertIn('MotionProperty::TranslationX, 75, 20.0, MotionDimensionUnit::Sp',result)
+
+ def test_motion_3d_rotation_key_families_compile(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  keys=''
+  for tag,frame in [('KeyAttribute',20),('KeyCycle',40),('KeyTimeCycle',60)]:
+   wave=' app:wavePeriod="1"' if tag != 'KeyAttribute' else ''
+   keys+=f'<{tag} app:motionTarget="@id/moving" app:framePosition="{frame}" android:rotationX="30" android:rotationY="40"{wave} />'
+  scene=scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+keys, 1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   for name in ('RotationX','RotationY'):
+    self.assertGreaterEqual(result.count('property: MotionProperty::'+name),3)
+
+ def test_motion_3d_rotation_constraint_endpoints_compile(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<Constraint android:id="@id/marker"><Motion',
+                      '<Constraint android:id="@id/marker"><Transform android:rotationX="20" android:rotationY="40" /><Motion',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('anchor:"0,0,1,1,0,center,center,20.0,40.0"',result)
+  with self.assertRaisesRegex(ValueError, 'Invalid rotationX'):
+   self.run_layout('<View xmlns:android="http://schemas.android.com/apk/res/android" android:rotationX="NaN"/>')
+
+ def test_motion_progress_key_families_compile(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  keys=''
+  for tag,frame in [('KeyAttribute',20),('KeyCycle',40),('KeyTimeCycle',60)]:
+   wave=' app:wavePeriod="1"' if tag != 'KeyAttribute' else ''
+   keys+=f'<{tag} app:motionTarget="@id/moving" app:framePosition="{frame}" app:motionProgress="0.6"{wave} />'
+  scene=scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+keys, 1)
+  marker='<ViewTransition android:id="@+id/nudge"'
+  before,after=scene.split(marker,1)
+  scene=before+marker+after.replace('<KeyFrameSet>', '<KeyFrameSet>'+keys.replace(' app:motionTarget="@id/moving"',''), 1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('target: "moving", property: MotionProperty::Progress',result)
+   self.assertIn('target: "", property: MotionProperty::Progress',result)
+   self.assertGreaterEqual(result.count('property: MotionProperty::Progress'),6)
+
+ def test_motion_progress_constraint_endpoints_and_view_deltas_compile(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<Constraint android:id="@id/marker"><Motion',
+                      '<Constraint android:id="@id/marker"><PropertySet app:motionProgress="0.2" /><Motion',1)
+  scene=scene.replace('<Constraint android:id="@id/caption">\n            <PropertySet android:visibility="visible"',
+                      '<Constraint android:id="@id/caption">\n            <PropertySet app:motionProgress="0.8" android:visibility="visible"',1)
+  scene=scene.replace('<ConstraintOverride android:layout_width="76dp" />',
+                      '<ConstraintOverride android:layout_width="76dp" app:motionProgress="0.7" />',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('install_motion_constraint_set_progress("motion", "compact", &[("marker",0.2)])',result)
+   self.assertIn('install_motion_constraint_set_progress("motion", "expanded", &[("caption",0.8)])',result)
+   self.assertIn('(MotionProperty::Progress,MotionNativeValue::Dp(0.7))',result)
+   path.write_text(scene.replace('app:motionProgress="0.2"','app:motionProgress="nan"'))
+   with self.assertRaisesRegex(ValueError, 'Invalid MotionLayout motionProgress'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_key_attribute_alpha_accepts_overshoot(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  keys=''.join(f'<KeyAttribute app:motionTarget="@id/moving" app:framePosition="{frame}" android:alpha="{value}" />'
+               for frame,value in [(25,'-1'),(75,'2')])
+  scene=scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+keys, 1)
+  marker='<ViewTransition android:id="@+id/nudge"'
+  before,after=scene.split(marker,1)
+  view_keys=keys.replace(' app:motionTarget="@id/moving"', '')
+  scene=before+marker+after.replace('<KeyFrameSet>', '<KeyFrameSet>'+view_keys, 1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('property: MotionProperty::Alpha, linear: false, keys: &[(0.25,-1.0),(0.75,2.0)]', result)
+   path.write_text(scene.replace('android:alpha="-1"','android:alpha="nan"'))
+   with self.assertRaisesRegex(ValueError, 'Invalid MotionLayout KeyAttribute'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_constraint_and_view_transition_alpha_accept_overshoot(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<PropertySet android:visibility="invisible"', '<PropertySet android:alpha="-1" android:visibility="invisible"',1)
+  scene=scene.replace('<PropertySet android:visibility="visible"', '<PropertySet android:alpha="2" android:visibility="visible"',1)
+  scene=scene.replace('<ConstraintOverride android:layout_width="76dp" />', '<ConstraintOverride android:layout_width="76dp" android:alpha="-1" />',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('view_alpha:-1.0',result)
+   self.assertIn('view_alpha:2.0',result)
+   self.assertIn('alpha: Some(-1.0)',result)
+   path.write_text(scene.replace('android:alpha="-1"','android:alpha="nan"'))
+   with self.assertRaisesRegex(ValueError, 'Invalid alpha'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_view_transition_key_attribute_preserves_dimension_units(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  keys=(''.join(f'<KeyAttribute app:framePosition="{frame}" android:translationX="{value}" />'
+                for frame,value in [(25,'40px'),(75,'20sp')]))
+  marker='<ViewTransition android:id="@+id/nudge"'
+  before,after=scene.split(marker,1)
+  scene=before+marker+after.replace('<KeyFrameSet>', '<KeyFrameSet>'+keys, 1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('install_motion_view_key_units("motion", "nudge", MotionProperty::TranslationX, &[MotionDimensionUnit::Px,MotionDimensionUnit::Dp,MotionDimensionUnit::Sp])',result)
+
+ def test_motion_view_transition_duplicate_key_keeps_selected_unit(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  marker='<ViewTransition android:id="@+id/nudge"'
+  before,after=scene.split(marker,1)
+  after=after.replace('<KeyFrameSet>', '<KeyFrameSet><KeyAttribute app:framePosition="50" android:translationX="40px" />', 1)
+  after=after.replace('app:framePosition="50" android:translationX="20dp"', 'app:framePosition="50" android:translationX="30sp"', 1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(before+marker+after)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('install_motion_view_key_units("motion", "nudge", MotionProperty::TranslationX, &[MotionDimensionUnit::Sp])',result)
+   self.assertIn('property: MotionProperty::TranslationX, linear: false, keys: &[(0.5,30.0)]',result)
+
+ def test_motion_cycle_numeric_wave_enums_match_named_values(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  needle='app:wavePeriod="1" app:waveOffset="8dp"'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   def compile_shape(shape, varies):
+    path.write_text(scene.replace(needle, needle+f' app:waveShape="{shape}" app:waveVariesBy="{varies}"', 1))
+    return mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   for number,name in enumerate(('sin','square','triangle','sawtooth','reverseSawtooth','cos','bounce')):
+    with self.subTest(wave=name):
+     self.assertEqual(compile_shape(name, 'path'), compile_shape(str(number), '1'))
+   self.assertEqual(compile_shape('sin', 'position'), compile_shape('0', '0'))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout KeyCycle wave parameters'):
+    compile_shape('8','0')
+
+ def test_motion_time_cycles_choose_highest_wave_shape_across_keys(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  def key(frame, shape, target, fit):
+   return (f'<KeyTimeCycle {target} app:framePosition="{frame}" app:wavePeriod="1" '
+           f'app:waveShape="{shape}" {fit} android:translationX="4dp" />')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   def compile_order(reverse):
+    scene_keys=[key(25,'bounce','app:motionTarget="@id/moving"','app:curveFit="linear"'),
+                key(75,'sin','app:motionTarget="@id/moving"','')]
+    view_keys=[key(25,'bounce','','app:curveFit="linear"'),key(75,'sin','','')]
+    if reverse: scene_keys.reverse(); view_keys.reverse()
+    modified=scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+''.join(scene_keys),1)
+    modified=modified.replace('<KeyFrameSet><KeyAttribute app:framePosition="50" android:translationX="20dp"',
+                              '<KeyFrameSet>'+''.join(view_keys)+'<KeyAttribute app:framePosition="50" android:translationX="20dp"',1)
+    path.write_text(modified)
+    return mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   first=compile_order(False)
+   self.assertEqual(first,compile_order(True))
+   self.assertIn('MotionWave::WithOffsetUnits(&MotionWave::Bounce, &[MotionOffsetUnit::Number,MotionOffsetUnit::Number]), linear: false',first)
+
+ def test_motion_time_cycle_curve_comes_from_key_attribute(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  scene=(fixture/'xml/scene.xml').read_text()
+  native=('<KeyTimeCycle app:motionTarget="@id/moving" app:framePosition="30" app:wavePeriod="1" '
+          'app:curveFit="linear" android:translationY="5dp" />')
+  attr=('<KeyAttribute app:motionTarget="@id/moving" app:framePosition="50" app:curveFit="linear" '
+        'android:translationY="3dp"><CustomAttribute app:attributeName="pulse" app:customFloatValue="3" /></KeyAttribute>')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/scene.xml'
+   def compile_with(extra):
+    path.write_text(scene.replace('</KeyFrameSet>', native+extra+'</KeyFrameSet>',1))
+    return mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   before=compile_with('')
+   after=compile_with(attr)
+   def linear(result, prop):
+    line=next(line for line in result.splitlines() if 'MotionTransition { id: "move"' in line)
+    match=re.search(r'MotionCycleTrack \{ target: "moving", property: MotionProperty::'+prop+r', wave: .*?, linear: (true|false), keys:', line)
+    self.assertIsNotNone(match,prop)
+    return match.group(1)
+   self.assertEqual(linear(before,'TranslationY'),'false')
+   self.assertEqual(linear(after,'TranslationY'),'true')
+   self.assertEqual(linear(before,r'Custom\("pulse"\)'),'false')
+   self.assertEqual(linear(after,r'Custom\("pulse"\)'),'true')
+
+ def test_motion_view_transition_time_cycle_curve_comes_from_key_attribute(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  key=('<KeyTimeCycle app:framePosition="25" app:wavePeriod="1" app:curveFit="linear" '
+       'android:translationX="4dp" />')
+  anchor='<KeyFrameSet><KeyAttribute app:framePosition="50" android:translationX="20dp"'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   def compile_with(attribute_curve):
+    attribute='<KeyAttribute app:framePosition="50" '+attribute_curve+'android:translationX="20dp"'
+    path.write_text(scene.replace(anchor,'<KeyFrameSet>'+key+attribute,1))
+    result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+    return next(line for line in result.splitlines() if 'id: "nudge"' in line)
+   self.assertRegex(compile_with(''), r'id: "nudge".*?time_cycles: &\[MotionCycleTrack \{[^}]*linear: false')
+   self.assertRegex(compile_with('app:curveFit="linear" '), r'id: "nudge".*?time_cycles: &\[MotionCycleTrack \{[^}]*linear: true')
+
+ def test_motion_on_click_accepts_nested_child(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<OnClick app:targetId="@id/moving"', '<OnClick app:targetId="@id/first_row" app:clickAction="jumpToEnd" /><OnClick app:targetId="@id/moving"', 1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('MotionClick { target: "first_row", action: MotionClickAction::JumpToEnd }', result)
+   row=result.index('id:"first_row"')
+   self.assertIn('clickable:true',result[row:row+3000])
+
+ def test_motion_view_transition_pattern_registers_runtime_tags(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  result=mod.compile_layout(fixture/'layout/preview.xml',[fixture])
+  self.assertIn('state.set_motion_view_target_pattern("motion", "pattern_resize", "review_.*");',result)
+  self.assertIn('state.set_motion_constraint_tag("motion", "caption", Some("review_caption"));',result)
+  self.assertIn('state.set_motion_constraint_tag("motion", "marker", Some("review_marker"));',result)
+  self.assertIn('state.install_motion_responsive_tag_sets("motion", "responsive", &["compact","wide"]);',result)
+  self.assertIn('state.install_motion_constraint_set_pivot_targets("motion", "compact", &[("moving","marker")]);',result)
+
+ def test_motion_tags_registered_without_pattern_transition(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<ViewTransition android:id="@+id/pattern_resize" app:motionTarget="review_.*"',
+                      '<ViewTransition android:id="@+id/pattern_resize" app:motionTarget="@id/marker"')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.set_motion_constraint_tag("motion", "marker", Some("review_marker"));',result)
+   self.assertIn('state.install_motion_constraint_set_tags("motion", "compact",',result)
+   self.assertNotIn('state.set_motion_view_target_pattern(',result)
+
+ def test_motion_view_transition_constraint_tag_delta(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<ConstraintOverride android:layout_width="76dp" />',
+                      '<ConstraintOverride android:layout_width="76dp" app:layout_constraintTag="selected" />',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_view_constraint_tag_delta("motion", "shrink", "selected");',result)
+
+ def test_motion_view_transition_3d_rotation_delta(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text().replace(
+   '<ConstraintOverride android:layout_width="76dp" />',
+   '<ConstraintOverride android:layout_width="76dp" android:rotationX="30" android:rotationY="60" />',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(MotionProperty::RotationX,MotionNativeValue::Dp(30.0))',result)
+   self.assertIn('(MotionProperty::RotationY,MotionNativeValue::Dp(60.0))',result)
+
+ def test_motion_view_transition_custom_delta(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<ConstraintOverride android:layout_width="76dp" />',
+                      '<ConstraintOverride android:layout_width="76dp"><CustomAttribute app:attributeName="pulse" app:customFloatValue="10" /></ConstraintOverride>',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_view_custom_delta("motion", "shrink", &[("pulse",MotionCustomValue::Float(10.0))]);',result)
+   self.assertIn('state.install_motion_constraint_set_custom("motion", "compact",',result)
+
+ def test_motion_view_transition_native_transform_delta(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<ConstraintOverride android:layout_width="76dp" />',
+                      '<ConstraintOverride android:layout_width="76dp" android:rotation="90" android:scaleX="2" android:translationX="20dp" android:elevation="4dp" android:transformPivotX="20dp" android:transformPivotY="10dp" app:transitionPathRotate="45" />',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_view_native_typed_delta("motion", "shrink", &[(MotionProperty::Rotation,MotionNativeValue::Dp(90.0)),(MotionProperty::ScaleX,MotionNativeValue::Dp(2.0)),(MotionProperty::TranslationX,MotionNativeValue::Dp(20.0)),(MotionProperty::Elevation,MotionNativeValue::Dp(4.0)),(MotionProperty::PivotX,MotionNativeValue::Dp(20.0)),(MotionProperty::PivotY,MotionNativeValue::Dp(10.0)),(MotionProperty::PathRotate,MotionNativeValue::Dp(45.0))]);',result)
+   self.assertIn('state.install_motion_constraint_set_path_rotations("motion", "compact", &[("moving",-90.0)]);',result)
+   scene=scene.replace('android:translationX="20dp" android:elevation="4dp" android:transformPivotX="20dp"', 'android:translationX="20px" android:elevation="4sp" android:transformPivotX="20px"')
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(MotionProperty::TranslationX,MotionNativeValue::Px(20.0))',result)
+   self.assertIn('(MotionProperty::Elevation,MotionNativeValue::Sp(4.0))',result)
+   self.assertIn('(MotionProperty::PivotX,MotionNativeValue::Px(20.0))',result)
+
+ def test_motion_view_transition_pivot_target_delta(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<ConstraintOverride android:layout_width="76dp" />',
+                      '<ConstraintOverride android:layout_width="76dp" app:transformPivotTarget="@id/marker" />',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_view_pivot_delta("motion", "shrink", "marker");',result)
+   path.write_text(scene.replace('app:transformPivotTarget="@id/marker" />', 'app:transformPivotTarget="@id/missing" />',1))
+   with self.assertRaisesRegex(ValueError,'pivot target must name a direct child'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_view_transition_bias_delta(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<ConstraintOverride android:layout_width="76dp" />',
+                      '<ConstraintOverride android:layout_width="76dp" app:layout_constraintHorizontal_bias="0.8" app:layout_constraintVertical_bias="0.2" />',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_view_bias_delta("motion", "shrink", &[(true,0.8),(false,0.2)]);',result)
+   path.write_text(scene.replace('app:layout_constraintHorizontal_bias="0.8"','app:layout_constraintHorizontal_bias="1.5"'))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout ViewTransition bias'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_view_transition_percentage_delta(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<ConstraintOverride android:layout_width="76dp" />',
+                      '<ConstraintOverride android:layout_width="0dp" app:layout_constraintWidth_percent="0.75" app:layout_constraintHeight_percent="0.4" />',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_view_percent_delta("motion", "shrink", &[(true,0.75),(false,0.4)]);',result)
+   path.write_text(scene.replace('app:layout_constraintWidth_percent="0.75"','app:layout_constraintWidth_percent="-0.1"'))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout ViewTransition percentage'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_view_transition_size_bound_deltas(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text().replace(
+      '<ConstraintOverride android:layout_width="76dp" />',
+      '<ConstraintOverride app:layout_constraintWidth_max="100px" app:layout_constraintHeight_min="12sp" />',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'; path.write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(MotionSizeBound::WidthMax,MotionSizeValue::Dimension(MotionNativeValue::Px(100.0)))',result)
+   self.assertIn('(MotionSizeBound::HeightMin,MotionSizeValue::Dimension(MotionNativeValue::Sp(12.0)))',result)
+   path.write_text(scene.replace('100px','wrap').replace('app:layout_constraintHeight_min="12sp"', 'app:layout_constrainedWidth="true" app:layout_constrainedHeight="false"'))
+   constrained=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(MotionSizeBound::ConstrainedWidth,MotionSizeValue::Constrained(true))',constrained)
+   self.assertIn('(MotionSizeBound::ConstrainedHeight,MotionSizeValue::Constrained(false))',constrained)
+   path.write_text(scene.replace('app:layout_constraintHeight_min="12sp"', 'app:layout_constrainedWidth="yes"'))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout ViewTransition constrained size'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   path.write_text(scene.replace('app:layout_constraintHeight_min="12sp"', 'app:layout_constraintWidth_default="2" app:layout_constraintHeight_default="wrap"'))
+   defaults=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(MotionSizeBound::WidthDefault,MotionSizeValue::Default(MotionSizeMode::Percent))',defaults)
+   self.assertIn('(MotionSizeBound::HeightDefault,MotionSizeValue::Default(MotionSizeMode::Wrap))',defaults)
+   path.write_text(scene.replace('app:layout_constraintHeight_min="12sp"', 'app:layout_constraintWidth_default="invalid"'))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout ViewTransition default size'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   path.write_text(scene.replace('app:layout_constraintHeight_min="12sp"', 'app:layout_constraintHorizontal_weight="3" app:layout_constraintVertical_weight="0" app:layout_constraintHorizontal_chainStyle="packed" app:layout_constraintVertical_chainStyle="1"'))
+   chain=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   for item in ('(MotionSizeBound::HorizontalWeight,MotionSizeValue::Weight(3.0))', '(MotionSizeBound::VerticalWeight,MotionSizeValue::Weight(0.0))', '(MotionSizeBound::HorizontalChainStyle,MotionSizeValue::ChainStyle(MotionChainStyle::Packed))', '(MotionSizeBound::VerticalChainStyle,MotionSizeValue::ChainStyle(MotionChainStyle::SpreadInside))'):
+    self.assertIn(item,chain)
+   path.write_text(scene.replace('app:layout_constraintHeight_min="12sp"', 'app:layout_constraintHorizontal_weight="nan"'))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout ViewTransition chain weight'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   path.write_text(scene.replace('app:layout_constraintHeight_min="12sp"', 'android:layout_marginStart="120px" android:layout_marginTop="-10sp"'))
+   margins=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(MotionSizeBound::MarginStart,MotionSizeValue::Margin(MotionNativeValue::Px(120.0)))',margins)
+   self.assertIn('(MotionSizeBound::MarginTop,MotionSizeValue::Margin(MotionNativeValue::Sp(-10.0)))',margins)
+   path.write_text(scene.replace('app:layout_constraintHeight_min="12sp"', 'android:layout_width="120px" android:layout_height="30sp"'))
+   dimensions=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(MotionSizeBound::Width,MotionSizeValue::LayoutDimension(MotionNativeValue::Px(120.0)))',dimensions)
+   self.assertIn('(MotionSizeBound::Height,MotionSizeValue::LayoutDimension(MotionNativeValue::Sp(30.0)))',dimensions)
+   path.write_text(scene.replace('app:layout_constraintHeight_min="12sp"', 'app:layout_goneMarginStart="120px" app:layout_goneMarginTop="10sp"'))
+   gone=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(MotionSizeBound::GoneMarginStart,MotionSizeValue::Margin(MotionNativeValue::Px(120.0)))',gone)
+   self.assertIn('(MotionSizeBound::GoneMarginTop,MotionSizeValue::Margin(MotionNativeValue::Sp(10.0)))',gone)
+   path.write_text(scene.replace('app:layout_constraintHeight_min="12sp"', 'app:layout_constraintStart_toStartOf="@id/marker" app:layout_constraintEnd_toEndOf="@null"'))
+   anchors=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('id: "shrink", targets: &["moving"], target: "moving"',anchors)
+   self.assertIn('(MotionSizeBound::Anchor(196),MotionSizeValue::Anchor(Some("marker")))',anchors)
+   self.assertIn('(MotionSizeBound::Anchor(198),MotionSizeValue::Anchor(None))',anchors)
+   path.write_text(scene.replace('app:layout_constraintHeight_min="12sp"', 'app:layout_constraintStart_toStartOf="@id/missing"'))
+   with self.assertRaisesRegex(ValueError,'MotionLayout ViewTransition anchor must target'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   path.write_text(scene.replace('app:layout_constraintHeight_min="12sp"', 'app:layout_constraintLeft_toLeftOf="@id/marker" app:layout_constraintStart_toStartOf="@null"'))
+   physical=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(MotionSizeBound::PhysicalAnchor(196),MotionSizeValue::Anchor(Some("marker")))',physical)
+   self.assertIn('(MotionSizeBound::Anchor(196),MotionSizeValue::Anchor(None))',physical)
+   path.write_text(scene.replace('100px','wrap'))
+   wrapped=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(MotionSizeBound::WidthMax,MotionSizeValue::Wrap)',wrapped)
+   path.write_text(scene.replace('100px','-1px'))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout ViewTransition size bound'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_view_transition_dimension_ratio_delta(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<ConstraintOverride android:layout_width="76dp" />',
+                      '<ConstraintOverride android:layout_width="0dp" app:layout_constraintDimensionRatio="W,4:1" />',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_view_ratio_delta("motion", "shrink", "W,4:1");',result)
+   for value in ('W,1:0','2:3:4','W,1e38:1e-38'):
+    path.write_text(scene.replace('W,4:1',value))
+    with self.assertRaisesRegex(ValueError,'Invalid MotionLayout ViewTransition dimension ratio'):
+     mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_path_rotate_alias_and_debug_draw_path(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  original=(fixture/'xml/preview_scene.xml').read_text()
+  expected=mod.compile_layout(fixture/'layout/preview.xml',[fixture])
+  scene=original.replace('app:transitionPathRotate="-90"', 'app:motionPathRotate="-90"')
+  scene=scene.replace('<KeyPosition app:motionTarget="@id/moving"', '<KeyPosition app:drawPath="pathRelative" app:motionTarget="@id/moving"',1)
+  scene=scene.replace('<Motion app:motionStagger="0"', '<Motion app:drawPath="rectangles" app:animateCircleAngleTo="4" app:motionStagger="0"',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(scene)
+   self.assertEqual(expected,mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]))
+   path.write_text(scene.replace('app:drawPath="rectangles"', 'app:drawPath="invalid"'))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout drawPath'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   path.write_text(scene.replace('app:animateCircleAngleTo="4"', 'app:animateCircleAngleTo="not-an-integer"'))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout animateCircleAngleTo'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_cycle_ignored_easing_and_decay_attributes(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  expected=mod.compile_layout(fixture/'layout/preview.xml',[fixture])
+  scene=re.sub(r'<KeyCycle(?=\s)', '<KeyCycle app:transitionEasing="easeIn"', scene)
+  scene=re.sub(r'<KeyTimeCycle(?=\s)', '<KeyTimeCycle app:transitionEasing="easeOut" app:waveDecay="400"', scene)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   path.write_text(scene)
+   self.assertEqual(expected,mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]))
+   path.write_text(scene.replace('app:waveDecay="400"','app:waveDecay="invalid"'))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout waveDecay'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_independent_view_transition_ignores_constraint_delta(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  original=mod.compile_layout(fixture/'layout/preview.xml',[fixture])
+  marker='<ViewTransition android:id="@+id/nudge" app:motionTarget="@id/marker" app:onStateTransition="actionDown" app:duration="1000" app:viewTransitionMode="noState">'
+  self.assertIn(marker,scene)
+  scene=scene.replace(marker,marker+'<ConstraintOverride android:layout_width="77dp" android:rotation="30" app:layout_constraintTag="changed"><CustomAttribute app:attributeName="ignored" app:customFloatValue="2" /></ConstraintOverride><CustomMethod app:methodName="setIgnored" app:customFloatValue="3" />')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertEqual(original,result)
+
+ def test_motion_view_transition_key_trigger_import(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  marker='<ViewTransition android:id="@+id/nudge" app:motionTarget="@id/marker" app:onStateTransition="actionDown" app:duration="1000" app:viewTransitionMode="noState">'
+  self.assertIn(marker,scene)
+  # Put the trigger into this ViewTransition's own KeyFrameSet.
+  start=scene.index(marker)+len(marker)
+  keyset=scene.index('<KeyFrameSet>',start)+len('<KeyFrameSet>')
+  independent=scene[:keyset]+'<KeyTrigger app:framePosition="50" app:onCross="onHalfway" />'+scene[keyset:]
+  stateful=scene.replace('<ConstraintOverride android:layout_width="76dp" />',
+                        '<ConstraintOverride android:layout_width="76dp" /><KeyFrameSet><KeyTrigger app:framePosition="50" app:onCross="onHalfway" /></KeyFrameSet>',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(independent)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_view_key_triggers("motion", "nudge", &[MotionKeyTrigger',result)
+   self.assertIn('threshold: 0.505',result)
+   self.assertIn('on_cross: "onHalfway"',result)
+   collision=independent.replace('app:onCross="onHalfway"', 'app:motion_triggerOnCollision="@id/moving" app:motion_postLayoutCollision="true"')
+   (res/'xml/preview_scene.xml').write_text(collision)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('collision: Some("moving"), post_layout: true',result)
+   (res/'xml/preview_scene.xml').write_text(collision.replace('@id/moving" app:motion_postLayoutCollision', '@id/missing" app:motion_postLayoutCollision'))
+   with self.assertRaisesRegex(ValueError,'ViewTransition KeyTrigger collision'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   (res/'xml/preview_scene.xml').write_text(stateful)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_view_key_triggers("motion", "shrink", &[MotionKeyTrigger',result)
+   stateful_collision=stateful.replace('app:onCross="onHalfway"', 'app:motion_triggerOnCollision="@id/marker" app:motion_postLayoutCollision="true"')
+   (res/'xml/preview_scene.xml').write_text(stateful_collision)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('collision: Some("marker"), post_layout: true',result)
+
+ def test_motion_independent_empty_keyframe_set(self):
+  fixtures=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures'
+  fixture=fixtures/'motion_stateful_trigger_res'
+  self.assertEqual(mod.compile_layout(fixture/'layout/preview.xml',[fixture]),
+                   (fixtures/'motion_stateful_trigger.rs').read_text())
+  scene=(fixture/'xml/scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/scene.xml').write_text(scene.replace('app:viewTransitionMode="noState" app:duration="1000" app:setsTag="@+id/empty_done"',
+                                                  'app:viewTransitionMode="currentState" app:duration="1000" app:setsTag="@+id/empty_done"'))
+   with self.assertRaisesRegex(ValueError, 'Invalid MotionLayout ViewTransition KeyFrameSet'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_stateful_nested_target_requires_no_constraint_override(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_nested_collision_res'
+  scene=(fixture/'xml/scene.xml').read_text()
+  result=mod.compile_layout(fixture/'layout/preview.xml',[fixture])
+  self.assertIn('id: "nested_stateful"',result)
+  self.assertIn('id: "root_stateful"',result)
+  marker='<ViewTransition android:id="@+id/nested_stateful" app:motionTarget="@id/nested_target" app:duration="1000" app:setsTag="@+id/nested_stateful_done">'
+  self.assertIn(marker,scene)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/scene.xml').write_text(scene.replace(marker,marker+'<ConstraintOverride android:layout_width="50dp" />',1))
+   with self.assertRaisesRegex(ValueError,'ViewTransition needs a supported ID target'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_view_transition_java_named_pattern(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('app:motionTarget="review_.*" app:onStateTransition="actionDown"',
+                      r'app:motionTarget="review_(?&lt;part&gt;marker)_\k&lt;part&gt;" app:onStateTransition="actionDown"')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn(r'state.set_motion_view_target_pattern("motion", "pattern_resize", "review_(?<part>marker)_\\k<part>");',result)
+  self.assertTrue(mod.motion_java_pattern(r'(?<part>item)_\k<part>').fullmatch('item_item'))
+  self.assertTrue(mod.motion_java_pattern(r'\(\?<name>').fullmatch('(?<name>'))
+  self.assertTrue(mod.motion_java_pattern(r'\Qitem.+\E[\Q-]\E]').fullmatch('item.+]'))
+  self.assertTrue(mod.motion_java_pattern(r'\Qitem.+').fullmatch('item.+'))
+  self.assertFalse(mod.motion_java_pattern(r'\Qitem.+').fullmatch('itemXX'))
+  for expression in [r'(?im-s)k', r'(?i-s:k)']:
+   self.assertTrue(mod.motion_java_pattern(expression).fullmatch('K'))
+   self.assertFalse(mod.motion_java_pattern(expression).fullmatch('K'))
+  self.assertTrue(mod.motion_java_pattern(r'(?im-s)k|word').fullmatch('WORD'))
+  self.assertFalse(mod.motion_java_pattern(r'(?i-i)k').fullmatch('K'))
+  self.assertTrue(mod.motion_java_pattern(r'(?ix-s)k # trailing comment').fullmatch('K'))
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   quoted=scene.replace(r'review_(?&lt;part&gt;marker)_\k&lt;part&gt;', r'\Qreview_marker\E')
+   (res/'xml/preview_scene.xml').write_text(quoted)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn(r'state.set_motion_view_target_pattern("motion", "pattern_resize", "\\Qreview_marker\\E");',result)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   flags=scene.replace(r'review_(?&lt;part&gt;marker)_\k&lt;part&gt;', r'(?im-s)review_marker')
+   (res/'xml/preview_scene.xml').write_text(flags)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.set_motion_view_target_pattern("motion", "pattern_resize", "(?im-s)review_marker");',result)
+
+ def test_motion_transition_first_draw_and_numeric_flags(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  original=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   def compile_with(value):
+    scene=original.replace('app:autoTransition="animateToEnd"', f'app:transitionFlags="{value}" app:autoTransition="animateToEnd"',1)
+    path.write_text(scene)
+    return mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   named=compile_with('beginOnFirstDraw|disableIntraAutoTransition')
+   self.assertEqual(named,compile_with('3'))
+   self.assertEqual(named,compile_with('0x3'))
+   self.assertIn('disable_intra_auto: true',named)
+   intercept=compile_with('beginOnFirstDraw|disableIntraAutoTransition|onInterceptTouchReturnSwipe')
+   self.assertIn('state.set_motion_intercept_touch_return_swipe("motion", 0, true);',intercept)
+   self.assertEqual(intercept,compile_with('7'))
+   self.assertEqual(intercept,compile_with('0x7'))
+   with self.assertRaisesRegex(ValueError,'Unsupported MotionLayout transitionFlags'):
+    compile_with('8')
+
+ def test_motion_key_attributes_allow_endpoint_frames(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  keys=(''.join(f'<KeyAttribute app:motionTarget="@id/moving" app:framePosition="{frame}" android:alpha="{alpha}">'
+                f'<CustomAttribute app:attributeName="endpointFloat" app:customFloatValue="{alpha}" /></KeyAttribute>'
+                for frame,alpha in [(0,'0.2'),(100,'0.8')]))
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace('<KeyFrameSet>', '<KeyFrameSet>'+keys, 1))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('(0.0, MotionCustomValue::Float(0.2))',result)
+   self.assertIn('(1.0, MotionCustomValue::Float(0.8))',result)
+
+ def test_motion_position_pattern_emits_candidates_for_future_tag_matches(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  original=(fixture/'xml/preview_scene.xml').read_text()
+  source=original.replace('<KeyPosition app:motionTarget="@id/moving"',
+                          '<KeyPosition app:motionTarget="new_target"',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(source)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_position_key_pattern(',result)
+   self.assertIn('"new_target", false)',result)
+   self.assertIn('MotionPositionTrack { target: "moving"',result)
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures'
+  res=fixture/'motion_position_pattern_res'
+  self.assertEqual(mod.compile_layout(res/'layout/preview.xml',[res]),
+                   (fixture/'motion_position_pattern.rs').read_text())
+
+ def test_motion_cycles_accept_negative_periods(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_position_pattern_res'
+  original=(fixture/'xml/scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/scene.xml').write_text(original.replace('app:wavePeriod="1"','app:wavePeriod="-1"'))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('install_motion_cycle_key_candidate(',result)
+   self.assertIn('install_motion_time_cycle_key_candidate(',result)
+   self.assertIn('period: -1.0',result)
+
+ def test_motion_schlick_accepts_androidx_parameter_ranges(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  original=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); scene=res/'xml/preview_scene.xml'
+   for value, expected in [('Schlick(-1,2,0)','Schlick(-1.0,2.0)'),
+                           ('Schlick(0,-0.5,0)','Schlick(0.0,-0.5)')]:
+    scene.write_text(original.replace('app:motionInterpolator="linear"',
+                                      'app:motionInterpolator="'+value+'"',1))
+    self.assertIn(expected,mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]))
+   scene.write_text(original.replace('app:motionInterpolator="linear"',
+                                     'app:motionInterpolator="Schlick(NaN,0.5,0)"',1))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout motionInterpolator'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_layout_honor_request_policy_is_accepted(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  layout=fixture/'layout/preview.xml'
+  source=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene=res/'xml/preview_scene.xml'
+   for value, variant in [('honorRequest','HonorRequest'),('1','HonorRequest'),
+                          ('ignoreRequest','IgnoreRequest'),('0','IgnoreRequest'),
+                          ('callMeasure','CallMeasure'),('2','CallMeasure')]:
+    for tag, scope in [('MotionScene','None'),('Transition','Some(0)')]:
+     scene.write_text(source.replace('<'+tag, '<'+tag+' app:layoutDuringTransition="'+value+'"',1))
+     result=mod.compile_layout(layout,[res,fixture])
+     self.assertIn('set_motion_layout_policy("motion", '+scope+', MotionLayoutPolicy::'+variant+')',result)
+   scene.write_text(source.replace('<Transition','<Transition app:layoutDuringTransition="bad"',1))
+   with self.assertRaisesRegex(ValueError,'Unsupported MotionLayout layoutDuringTransition mode'):
+    mod.compile_layout(layout,[res,fixture])
+
+ def test_motion_layout_implicit_edge_uses_androidx_default_policy(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text('''<MotionScene xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" app:layoutDuringTransition="honorRequest">
+    <ConstraintSet android:id="@+id/a"/><ConstraintSet android:id="@+id/b"/><ConstraintSet android:id="@+id/c"/>
+    <Transition app:constraintSetStart="@id/a" app:constraintSetEnd="@id/b"/>
+    </MotionScene>''')
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   edges=[line for line in result.splitlines() if 'MotionTransition { id:' in line]
+   generated=next(index for index,line in enumerate(edges) if 'start_state: "a", end_state: "c"' in line)
+   self.assertIn('set_motion_layout_policy("motion", None, MotionLayoutPolicy::HonorRequest)',result)
+   self.assertIn('set_motion_layout_policy("motion", Some('+str(generated)+'), MotionLayoutPolicy::IgnoreRequest)',result)
+   self.assertNotIn('set_motion_layout_policy("motion", Some(0), MotionLayoutPolicy::IgnoreRequest)',result)
+
+ def test_motion_layout_current_state_is_emitted_and_validated(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  source=(fixture/'layout/preview.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   layout=Path(d)/'preview.xml'
+   layout.write_text(source.replace('app:layoutDescription',
+                                    'app:currentState="@id/expanded" app:motionProgress="0.4" app:layoutDescription'))
+   self.assertIn('state.set_motion_state("motion", "expanded");',
+                 mod.compile_layout(layout,[fixture]))
+   self.assertIn('state.animate_motion_progress("motion", 0.4);',
+                 mod.compile_layout(layout,[fixture]))
+   valid=layout.read_text()
+   for value in ('-0.25', '1.1'):
+    layout.write_text(valid.replace('motionProgress="0.4"', f'motionProgress="{value}"'))
+    self.assertIn(f'state.animate_motion_progress("motion", {value});', mod.compile_layout(layout,[fixture]))
+   layout.write_text(valid.replace('motionProgress="0.4"', 'motionProgress="NaN"'))
+   with self.assertRaisesRegex(ValueError, 'Invalid MotionLayout motionProgress'):
+    mod.compile_layout(layout,[fixture])
+   layout.write_text(valid.replace('@id/expanded', '@id/missing'))
+   with self.assertRaisesRegex(ValueError, 'Unknown MotionLayout currentState'):
+    mod.compile_layout(layout,[fixture])
+
+ def test_motion_scene_without_concrete_transition_uses_explicit_state(self):
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   layout=res/'preview.xml'
+   namespaces=('xmlns:android="http://schemas.android.com/apk/res/android" '
+               'xmlns:app="http://schemas.android.com/apk/res-auto"')
+   layout.write_text(f'<MotionLayout {namespaces} android:id="@+id/motion" '
+                     'android:layout_width="match_parent" android:layout_height="match_parent" '
+                     'app:layoutDescription="@xml/scene" app:currentState="@id/ready" />')
+   scene=res/'xml/scene.xml'
+   scene.write_text(f'<MotionScene {namespaces}><ConstraintSet android:id="@+id/ready" /></MotionScene>')
+   result=mod.compile_layout(layout,[res])
+   self.assertIn('start_state: "ready", end_state: "ready"',result)
+   self.assertIn('state.set_motion_state("motion", "ready");',result)
+   scene.write_text(f'<MotionScene {namespaces}><ConstraintSet android:id="@+id/other" />'
+                    '<ConstraintSet android:id="@+id/ready" />'
+                    '<Transition app:constraintSetEnd="@id/other" app:duration="200" /></MotionScene>')
+   result=mod.compile_layout(layout,[res])
+   self.assertIn('start_state: "ready", end_state: "other"',result)
+   self.assertIn('duration: 0.2',result)
+
+ def test_motion_constraint_set_inheritance(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  layout=fixture/'layout/preview.xml'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   scene_path.write_text(scene)
+   result=mod.compile_layout(layout,[res,fixture])
+   captions=[line for line in result.splitlines() if 'id:"caption"' in line]
+   self.assertGreaterEqual(len(captions),4)
+   for caption in captions[:4]:
+    self.assertIn('width:Size::Dp(144.0),height:Size::Dp(36.0)',caption)
+    self.assertIn('kind:201, anchor:"moving"',caption)
+   self.assertIn('visibility:Visibility::Invisible',captions[0])
+   self.assertIn('visibility:Visibility::Visible',captions[1])
+
+   original='<PropertySet android:visibility="visible" />'
+   override='<Layout android:layout_width="80dp" android:layout_height="30dp" />'
+   scene_path.write_text(scene.replace(original,override))
+   result=mod.compile_layout(layout,[res,fixture])
+   end_caption=[line for line in result.splitlines() if 'id:"caption"' in line][1]
+   self.assertIn('width:Size::Dp(80.0),height:Size::Dp(30.0)',end_caption)
+   self.assertNotIn('anchor:"moving"',end_caption)
+
+   scene_path.write_text(scene.replace('deriveConstraintsFrom="@id/caption_base"','deriveConstraintsFrom="@id/expanded"'))
+   with self.assertRaisesRegex(ValueError,'inheritance cycle'):
+    mod.compile_layout(layout,[res,fixture])
+   scene_path.write_text(scene.replace('deriveConstraintsFrom="@id/caption_base"','deriveConstraintsFrom="@id/missing"'))
+   with self.assertRaisesRegex(ValueError,'unknown parent'):
+    mod.compile_layout(layout,[res,fixture])
+
+ def test_motion_declared_anonymous_transition_is_registered(self):
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); (res/'layout').mkdir()
+   ns=('xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"')
+   root=res/'layout/root.xml'
+   root.write_text(f'''<androidx.constraintlayout.motion.widget.MotionLayout {ns} android:id="@+id/motion"
+    android:layout_width="match_parent" android:layout_height="match_parent" app:layoutDescription="@xml/scene">
+    <View android:id="@+id/item" android:layout_width="20dp" android:layout_height="20dp" />
+   </androidx.constraintlayout.motion.widget.MotionLayout>''')
+   (res/'xml/scene.xml').write_text(f'''<MotionScene {ns}>
+    <Transition app:constraintSetStart="@id/start" app:constraintSetEnd="@id/end" />
+    <ConstraintSet android:id="@+id/start" /><ConstraintSet android:id="@+id/end" />
+   </MotionScene>''')
+   result=mod.compile_layout(root,[res])
+   self.assertIn('install_motion_declared_transition_indices("motion", &[0])', result)
+   self.assertGreater(result.count('MotionTransition {'),1)
+
+ def test_motion_constraint_set_inherits_and_overrides_custom_values(self):
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); (res/'layout').mkdir()
+   ns=('xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"')
+   root=res/'layout/root.xml'
+   root.write_text(f'''<androidx.constraintlayout.motion.widget.MotionLayout {ns} android:id="@+id/motion"
+    android:layout_width="match_parent" android:layout_height="match_parent" app:layoutDescription="@xml/scene">
+    <View android:id="@+id/item" android:layout_width="20dp" android:layout_height="20dp" />
+   </androidx.constraintlayout.motion.widget.MotionLayout>''')
+   (res/'xml/scene.xml').write_text(f'''<MotionScene {ns}>
+    <Transition app:constraintSetStart="@id/base" app:constraintSetEnd="@id/derived" />
+    <ConstraintSet android:id="@+id/base"><Constraint android:id="@id/item">
+     <CustomAttribute app:attributeName="first" app:customFloatValue="2" />
+     <CustomAttribute app:attributeName="second" app:customFloatValue="3" />
+    </Constraint></ConstraintSet>
+    <ConstraintSet android:id="@+id/derived" app:deriveConstraintsFrom="@id/base"><Constraint android:id="@id/item">
+     <CustomAttribute app:attributeName="second" app:customFloatValue="7" />
+    </Constraint></ConstraintSet>
+   </MotionScene>''')
+   result=mod.compile_layout(root,[res])
+   base=next(line for line in result.splitlines() if 'install_motion_constraint_set_custom("motion", "base"' in line)
+   derived=next(line for line in result.splitlines() if 'install_motion_constraint_set_custom("motion", "derived"' in line)
+   self.assertIn('"first",MotionCustomValue::Float(2.0)',base)
+   self.assertIn('"second",MotionCustomValue::Float(3.0)',base)
+   self.assertIn('"first",MotionCustomValue::Float(2.0)',derived)
+   self.assertIn('"second",MotionCustomValue::Float(7.0)',derived)
+
+ def test_motion_constraint_override_preserves_inherited_fields(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   marker_override='<ConstraintOverride app:motionTarget="review_marker" android:layout_width="77dp" />'
+   scene=scene.replace('<ConstraintOverride app:motionTarget="@id/moving" android:layout_marginStart="64dp" app:pathMotionArc="startVertical" />',
+                       marker_override)
+   scene_path.write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   markers=[line for line in result.splitlines() if 'id:"marker"' in line]
+   self.assertTrue(any('width:Size::Dp(77.0),height:Size::Dp(23.0)' in line for line in markers))
+   self.assertTrue(any('width:Size::Dp(26.0),height:Size::Dp(23.0)' in line for line in markers))
+   scene_path.write_text(scene.replace('app:motionTarget="review_marker"', 'app:motionTarget="@id/missing"'))
+   with self.assertRaisesRegex(ValueError,'ConstraintOverride needs a direct child'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_constraint_override_uses_inherited_constraint_tag(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('<Constraint android:id="@id/marker"><Motion',
+                      '<Constraint android:id="@id/marker"><Layout android:layout_width="26dp" android:layout_height="23dp" app:layout_constraintTag="selected_.*" /><Motion')
+  scene=scene.replace('<ConstraintOverride app:motionTarget="@id/moving" android:layout_marginStart="64dp" app:pathMotionArc="startVertical" />',
+                      '<ConstraintOverride app:motionTarget="selected_marker" android:layout_width="77dp" />')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   markers=[line for line in result.splitlines() if 'id:"marker"' in line]
+   self.assertTrue(any('width:Size::Dp(77.0),height:Size::Dp(23.0)' in line for line in markers))
+   self.assertTrue(any('width:Size::Dp(26.0),height:Size::Dp(23.0)' in line for line in markers))
+   self.assertRegex(result, r'install_motion_constraint_set_tags\("motion", "wide", &\[[^\]]*\("marker","selected_\.\*"\)')
+
+ def test_motion_external_layout_and_xml_endpoints(self):
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   (res/'layout').mkdir()
+   namespaces=('xmlns:android="http://schemas.android.com/apk/res/android" '
+               'xmlns:app="http://schemas.android.com/apk/res-auto"')
+   root=res/'layout/root.xml'
+   root.write_text(f"""<androidx.constraintlayout.motion.widget.MotionLayout {namespaces}
+    android:id="@+id/motion" android:layout_width="match_parent" android:layout_height="match_parent"
+    app:layoutDescription="@xml/scene">
+    <Button android:id="@+id/item" android:layout_width="8dp" android:layout_height="8dp"
+        android:text="Keep this label" />
+   </androidx.constraintlayout.motion.widget.MotionLayout>""")
+   (res/'layout/compact.xml').write_text(f"""<androidx.constraintlayout.widget.ConstraintLayout {namespaces}
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <View android:id="@id/item" android:layout_width="41dp" android:layout_height="15dp"
+        app:layout_constraintStart_toStartOf="parent" />
+   </androidx.constraintlayout.widget.ConstraintLayout>""")
+   (res/'xml/expanded.xml').write_text(f"""<ConstraintSet {namespaces}
+    android:id="@+id/expanded" app:deriveConstraintsFrom="@layout/compact">
+    <ConstraintOverride app:motionTarget="@id/item" android:layout_width="81dp" />
+   </ConstraintSet>""")
+   (res/'xml/scene.xml').write_text(f"""<MotionScene {namespaces}>
+    <Transition app:constraintSetStart="@layout/compact" app:constraintSetEnd="@xml/expanded" />
+   </MotionScene>""")
+   result=mod.compile_layout(root,[res])
+   items=[line for line in result.splitlines() if 'id:"item"' in line]
+   self.assertEqual(len(items),6) # Includes the interrupted-destination template edge.
+   self.assertIn('width:Size::Dp(41.0),height:Size::Dp(15.0)',items[0])
+   self.assertIn('width:Size::Dp(81.0),height:Size::Dp(15.0)',items[1])
+   for item in items:
+    self.assertIn('text:"Keep this label"',item)
+   self.assertIn('start_state: "@layout/compact", end_state: "expanded"',result)
+   self.assertIn('start_state: "expanded", end_state: "@layout/compact"',result)
+   self.assertIn('duration: 0.4, easing: MotionEasing::EaseInOut',result)
+   (res/'xml/scene.xml').write_text(f"""<MotionScene {namespaces}>
+    <include app:constraintSet="@xml/expanded" />
+    <Transition app:constraintSetStart="@layout/compact" app:constraintSetEnd="@id/expanded" />
+   </MotionScene>""")
+   self.assertEqual(mod.compile_layout(root,[res]), result)
+   (res/'interpolator').mkdir()
+   (res/'interpolator/curve.xml').write_text(f"""<pathInterpolator {namespaces}
+    android:controlX1="0.5" android:controlY1="0" />""")
+   scene_path=res/'xml/scene.xml'
+   scene_path.write_text(scene_path.read_text().replace('app:constraintSetEnd="@id/expanded"',
+       'app:constraintSetEnd="@id/expanded" app:motionInterpolator="@interpolator/curve"'))
+   self.assertIn('MotionEasing::Cubic([0.3333333333333333,0.0,0.6666666666666666,0.3333333333333333])',
+                 mod.compile_layout(root,[res]))
+   (res/'interpolator/curve.xml').write_text(f"""<pathInterpolator {namespaces}
+    android:pathData="M0,0 L0.5,0.2 L0.5,0.8 L1,1" />""")
+   self.assertIn('MotionEasing::Path(&[(0.0,0.0),(0.5,0.2),(0.5,0.8),(1.0,1.0)])',
+                 mod.compile_layout(root,[res]))
+   (res/'interpolator/curve.xml').write_text(f"""<pathInterpolator {namespaces}
+    android:pathData="M0,0 L0.6,0.2 L0.4,0.8 L1,1" />""")
+   with self.assertRaisesRegex(ValueError, 'X-monotone'):
+    mod.compile_layout(root,[res])
+   scene_path.write_text(scene_path.read_text().replace('@interpolator/curve', '@android:interpolator/accelerate_quint'))
+   self.assertIn('MotionEasing::AccelerateFactor(2.5)', mod.compile_layout(root,[res]))
+   scene_path.write_text(scene_path.read_text().replace('accelerate_quint', 'fast_out_extra_slow_in'))
+   self.assertIn('MotionEasing::Path(', mod.compile_layout(root,[res]))
+
+ def test_motion_external_endpoint_resolves_inherited_styles(self):
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); (res/'layout').mkdir(); (res/'values').mkdir()
+   ns=('xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"')
+   (res/'values/styles.xml').write_text("""<resources>
+    <style name="BaseMotion"><item name="android:layout_width">41dp</item><item name="android:layout_height">15dp</item>
+     <item name="layout_constraintStart_toStartOf">parent</item><item name="android:alpha">0.5</item></style>
+    <style name="ChildMotion" parent="@style/BaseMotion"><item name="android:layout_width">51dp</item>
+     <item name="layout_constraintWidth_max">75dp</item></style></resources>""")
+   root=res/'layout/root.xml'
+   root.write_text(f'<MotionLayout {ns} android:id="@+id/motion" android:layout_width="match_parent" android:layout_height="match_parent" app:layoutDescription="@xml/scene">'
+                   '<Button android:id="@+id/item" android:layout_width="8dp" android:layout_height="8dp" android:text="Label"/></MotionLayout>')
+   (res/'layout/compact.xml').write_text(f'<ConstraintLayout {ns}><View android:id="@id/item" style="@style/ChildMotion" android:layout_width="61dp" /></ConstraintLayout>')
+   (res/'xml/scene.xml').write_text(f'<MotionScene {ns}><Transition app:constraintSetStart="@layout/compact" app:constraintSetEnd="@id/end" />'
+                                  '<ConstraintSet android:id="@+id/end" app:deriveConstraintsFrom="@layout/compact"><ConstraintOverride app:motionTarget="@id/item" android:layout_width="81dp" /></ConstraintSet></MotionScene>')
+   output=mod.compile_layout(root,[res])
+   items=[line for line in output.splitlines() if 'id:"item"' in line]
+   self.assertIn('width:Size::Dp(61.0),height:Size::Dp(15.0)',items[0])
+   self.assertIn('width:Size::Dp(81.0),height:Size::Dp(15.0)',items[1])
+   self.assertIn('kind:196, anchor:"parent"',items[0])
+   self.assertIn('kind:280, anchor:"0,0|0,75,0,0"',items[0])
+   self.assertIn('view_alpha:0.5',items[0])
+   self.assertIn('text:"Label"',items[0])
+
+ def test_motion_swipe_region_can_name_nested_scroll_view(self):
+  ns='xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'layout').mkdir(); (res/'xml').mkdir()
+   root=res/'layout/root.xml'
+   root.write_text(f'<MotionLayout {ns} android:id="@+id/motion" android:layout_width="match_parent" android:layout_height="match_parent" app:layoutDescription="@xml/scene">'
+       '<FrameLayout android:id="@+id/wrapper" android:layout_width="100dp" android:layout_height="100dp">'
+       '<ScrollView android:id="@+id/scroll" android:layout_width="match_parent" android:layout_height="match_parent">'
+       '<View android:layout_width="match_parent" android:layout_height="200dp"/></ScrollView></FrameLayout></MotionLayout>')
+   scene=(f'<MotionScene {ns}><Transition app:constraintSetStart="@id/start" app:constraintSetEnd="@id/end">'
+       '<OnSwipe app:dragDirection="dragDown" app:touchRegionId="@id/scroll" app:limitBoundsTo="@id/scroll" />'
+       '</Transition><ConstraintSet android:id="@+id/start"/><ConstraintSet android:id="@+id/end"/></MotionScene>')
+   path=res/'xml/scene.xml'; path.write_text(scene)
+   output=mod.compile_layout(root,[res])
+   self.assertIn('region: Some("scroll")',output)
+   self.assertIn('bounds: Some("scroll")',output)
+   path.write_text(scene.replace('app:dragDirection="dragDown"', 'app:dragDirection="dragClockwise" app:rotationCenterId="@id/scroll"'))
+   self.assertIn('rotation_center: Some("scroll")', mod.compile_layout(root,[res]))
+   path.write_text(scene.replace('app:dragDirection="dragDown"', 'app:dragDirection="dragClockwise" app:rotationCenterId="@id/motion"'))
+   self.assertIn('rotation_center: Some("motion")', mod.compile_layout(root,[res]))
+   path.write_text(scene.replace('app:dragDirection="dragDown"', 'app:dragDirection="dragDown" app:touchAnchorId="@id/scroll"'))
+   self.assertIn('anchor: Some("scroll")', mod.compile_layout(root,[res]))
+   path.write_text(scene.replace('app:dragDirection="dragDown"', 'app:dragDirection="dragDown" app:touchAnchorId="@id/motion"'))
+   self.assertIn('anchor: Some("motion")', mod.compile_layout(root,[res]))
+   path.write_text(scene.replace('@id/scroll" app:limitBoundsTo="@id/scroll', '@id/motion" app:limitBoundsTo="@id/motion'))
+   output=mod.compile_layout(root,[res])
+   self.assertIn('region: Some("motion")',output)
+   self.assertIn('bounds: Some("motion")',output)
+   path.write_text(scene.replace('app:touchRegionId="@id/scroll"','app:touchRegionId="@id/unknown"'))
+   with self.assertRaisesRegex(ValueError,'MotionLayout OnSwipe touchRegionId needs a valid child ID'):
+    mod.compile_layout(root,[res])
+
+ def test_motion_baseline_to_edge_constraints(self):
+  xml='<ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"><View android:id="@+id/anchor"/><TextView android:id="@+id/top" app:layout_marginBaseline="10px" app:layout_constraintBaseline_toTopOf="@id/anchor"/><TextView android:id="@+id/bottom" app:layout_constraintBaseline_toBottomOf="@id/anchor"/></ConstraintLayout>'
+  output=self.run_layout(xml)
+  self.assertIn('kind:312, anchor:"anchor"',output)
+  self.assertIn('kind:313, anchor:"anchor"',output)
+  self.assertIn('kind:314, anchor:"10.0px"',output)
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text().replace('app:layout_constraintStart_toStartOf="parent"',
+      'app:layout_constraintStart_toStartOf="parent" app:layout_marginBaseline="15sp" app:layout_constraintBaseline_toTopOf="@id/marker"',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'; path.write_text(scene)
+   generated=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('kind:312, anchor:"marker"',generated)
+   self.assertIn('kind:314, anchor:"15.0sp"',generated)
+   path.write_text(scene.replace('app:layout_constraintBaseline_toTopOf="@id/marker"','app:layout_constraintBaseline_toBottomOf="@id/missing"'))
+   with self.assertRaisesRegex(ValueError,'MotionLayout anchor must target'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_view_transition_circle_delta(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text().replace(
+      '<ConstraintOverride android:layout_width="76dp" />',
+      '<ConstraintOverride app:layout_constraintCircleRadius="40px" app:layout_constraintCircleAngle="90" />',1)
+  scene=scene.replace('app:layout_constraintCircleRadius="50.5dp"','app:layout_constraintCircleRadius="50.5px"',1)
+  scene=scene.replace('app:layout_constraintCircleRadius="50.5dp"','app:layout_constraintCircleRadius="50.5sp"',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'; path.write_text(scene)
+   output=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('MotionSizeBound::CircleRadius,MotionSizeValue::Dimension(MotionNativeValue::Px(40.0))',output)
+   self.assertIn('MotionSizeBound::CircleAngle,MotionSizeValue::Angle(90.0)',output)
+   self.assertIn('kind:233, anchor:"marker,50.5px,180.0"',output)
+   self.assertIn('kind:233, anchor:"marker,50.5sp,0.0"',output)
+   path.write_text(scene.replace('app:layout_constraintCircleAngle="90"', 'app:layout_constraintCircleAngle="NaN"'))
+   with self.assertRaisesRegex(ValueError,'Invalid MotionLayout ViewTransition circle angle'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_mixed_horizontal_anchor_sources(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  scene=scene.replace('app:layout_constraintStart_toStartOf="parent"',
+                      'app:layout_constraintStart_toStartOf="parent" app:layout_constraintLeft_toLeftOf="@id/marker"',1)
+  scene=scene.replace('<ConstraintOverride android:layout_width="76dp" />',
+                      '<ConstraintOverride app:layout_constraintStart_toStartOf="@null" />',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); (res/'xml/preview_scene.xml').write_text(scene)
+   output=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('kind:311, anchor:"parent,~,~,~,marker,~,~,~"',output)
+   self.assertIn('MotionSizeBound::Anchor(196),MotionSizeValue::Anchor(None)',output)
+
+ def test_motion_constraint_override_layout_dimension_rules(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  extra=('<ConstraintOverride app:motionTarget="@id/moving" android:layout_width="0dp" '
+         'app:layout_constraintWidth_percent="0.4" app:layout_constraintWidth_max="120dp" '
+         'app:layout_constraintDimensionRatio="W,2:1" app:layout_constraintHorizontal_chainStyle="packed" '
+         'app:layout_constraintHorizontal_weight="2" app:layout_goneMarginStart="13dp" />')
+  scene=scene.replace('<ConstraintSet android:id="@+id/compact" app:deriveConstraintsFrom="@id/shared">',
+                      '<ConstraintSet android:id="@+id/compact" app:deriveConstraintsFrom="@id/shared">'+extra,1)
+  scene=scene.replace('<Layout android:layout_width="12dp"', '<Layout app:layout_constraintHeight_min="8dp" android:layout_width="12dp"',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'; path.write_text(scene)
+   output=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('kind:280, anchor:"0,0|0,0,8,0"',output)
+   for rule in ('kind:219, anchor:"W,2:1"', 'kind:220, anchor:"0.4"',
+                'kind:280, anchor:"0,0|0,120,0,0"', 'kind:214, anchor:"packed"',
+                'kind:216, anchor:"2.0"', 'kind:223, anchor:"-1,-1,-1,-1,13.0,-1"'):
+    self.assertIn(rule,output)
+   path.write_text(scene.replace('app:layout_constraintWidth_max="120dp"', 'app:layout_constraintWidth_max="120px" app:layout_constraintHeight_min="24sp"'))
+   unit_output=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('kind:280, anchor:"0,0|0,120px,24sp,0"',unit_output)
+   path.write_text(scene.replace('app:layout_goneMarginStart="13dp"', 'app:layout_goneMarginStart="120px" app:layout_goneMarginTop="30sp"'))
+   unit_gone=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('kind:223, anchor:"-1,30.0sp,-1,-1,120.0px,-1"',unit_gone)
+   path.write_text(scene.replace('app:layout_goneMarginStart="13dp"', 'app:layout_goneMarginStart="-10dp"'))
+   negative_gone=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('kind:223, anchor:"-1,-1,-1,-1,-10.0dp,-1"',negative_gone)
+   path.write_text(scene.replace('app:layout_constraintHorizontal_weight="2"', 'app:layout_constraintHorizontal_weight="0"'))
+   zero_weight=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('kind:216, anchor:"0.0"',zero_weight)
+   path.write_text(scene.replace('app:layout_constraintWidth_percent="0.4"', 'app:layout_constraintBaseline_toBaselineOf="@id/missing"'))
+   with self.assertRaisesRegex(ValueError,'MotionLayout override anchor must target'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   path.write_text(scene.replace('app:layout_constraintWidth_percent="0.4"','app:layout_constraintWidth_percent="1.5"'))
+   with self.assertRaisesRegex(ValueError,'Invalid layout_constraintWidth_percent'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_state_set_variant_preserves_dimension_units(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text().replace('app:region_widthMoreThan="400dp"', 'app:region_widthMoreThan="400px" app:region_heightLessThan="300sp"')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'; path.write_text(scene)
+   output=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_variant_units("motion", "responsive", &[[MotionDimensionUnit::Px,MotionDimensionUnit::Dp,MotionDimensionUnit::Dp,MotionDimensionUnit::Sp]]);',output)
+   self.assertIn('Some(400.0),None,None,Some(300.0)',output)
+
+ def test_motion_state_set_variant_accepts_negative_and_reversed_bounds(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   for attrs, expected in [
+     ('app:region_widthMoreThan="-10dp"', 'Some(-10.0),None,None,None'),
+     ('app:region_widthMoreThan="500dp" app:region_widthLessThan="300dp"', 'Some(500.0),None,Some(300.0),None')]:
+    path.write_text(scene.replace('app:region_widthMoreThan="400dp"', attrs))
+    output=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+    self.assertIn(expected, output)
+
+ def test_motion_quantizer_interpolator_resources(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  template=(fixture/'xml/preview_scene.xml').read_text().replace(
+      'app:quantizeMotionSteps="4"',
+      'app:quantizeMotionSteps="4" app:quantizeMotionInterpolator="CURVE"',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); (res/'interpolator').mkdir()
+   path=res/'xml/preview_scene.xml'; layout=fixture/'layout/preview.xml'
+   (res/'interpolator/linear.xml').write_text('<linearInterpolator/>')
+   (res/'interpolator/square.xml').write_text('<accelerateInterpolator xmlns:android="http://schemas.android.com/apk/res/android" android:factor="1"/>')
+   path.write_text(template.replace('CURVE','@interpolator/linear'))
+   linear=mod.compile_layout(layout,[res,fixture])
+   self.assertRegex(linear, r'MotionQuantizer \{ target: "marker", steps: 4, phase: 0\.0, easing: Some\(MotionEasing::Linear\)')
+   path.write_text(template.replace('CURVE','linear'))
+   builtin=mod.compile_layout(layout,[res,fixture])
+   self.assertRegex(builtin, r'MotionQuantizer \{ target: "marker", steps: 4, phase: 0\.0, easing: None')
+   path.write_text(template.replace('CURVE','@interpolator/square'))
+   square=mod.compile_layout(layout,[res,fixture])
+   self.assertIn('easing: Some(MotionEasing::AccelerateFactor(1.0))',square)
+   path.write_text(template.replace('CURVE','@interpolator/missing'))
+   with self.assertRaisesRegex(ValueError,'MotionLayout interpolator resource not found'):
+    mod.compile_layout(layout,[res,fixture])
+
+ def test_motion_numeric_interpolator_enums_match_named_values(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   layout=fixture/'layout/preview.xml'
+   names=('easeInOut', 'easeIn', 'easeOut', 'linear', 'bounce', 'overshoot', 'anticipate')
+   for number, name in enumerate(names):
+    with self.subTest(interpolator=name):
+     quantize_number=str(min(number, 5))
+     quantize_name=names[min(number, 5)]
+     template=scene.replace('app:motionInterpolator="linear"', 'app:motionInterpolator="VALUE"')
+     template=template.replace('app:quantizeMotionSteps="4"',
+                               'app:quantizeMotionSteps="4" app:quantizeMotionInterpolator="QUANTIZE"')
+     scene_path.write_text(template.replace('VALUE', name).replace('QUANTIZE', quantize_name))
+     expected=mod.compile_layout(layout,[res,fixture])
+     scene_path.write_text(template.replace('VALUE', str(number)).replace('QUANTIZE', quantize_number))
+     self.assertEqual(mod.compile_layout(layout,[res,fixture]), expected)
+
+ def test_motion_numeric_path_arcs_and_position_modes_match_named_values(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   layout=fixture/'layout/preview.xml'
+   scene_path.write_text(scene)
+   expected=mod.compile_layout(layout,[res,fixture])
+   for attr, names in [
+       ('pathMotionArc', ('none','startVertical','startHorizontal','flip','below','above')),
+       ('keyPositionType', ('deltaRelative','pathRelative','parentRelative','axisRelative')),
+   ]:
+    for number, name in enumerate(names):
+     scene=scene.replace(f'app:{attr}="{name}"', f'app:{attr}="{number}"')
+   scene_path.write_text(scene)
+   self.assertEqual(mod.compile_layout(layout,[res,fixture]), expected)
+   scene_path.write_text(scene.replace('app:pathMotionArc="1"', 'app:pathMotionArc="99"'))
+   with self.assertRaisesRegex(ValueError, 'pathMotionArc'):
+    mod.compile_layout(layout,[res,fixture])
+
+ def test_motion_numeric_swipe_and_auto_transition_match_named_values(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   layout=fixture/'layout/preview.xml'
+   scene_path.write_text(scene)
+   expected=mod.compile_layout(layout,[res,fixture])
+   for attr, mapping in {
+       'autoTransition': {'animateToEnd': 4},
+       'dragDirection': {'dragDown': 1, 'dragLeft': 2, 'dragRight': 3, 'dragClockwise': 6},
+       'onTouchUp': {'autoCompleteToEnd': 2, 'stop': 3, 'decelerate': 4},
+       'autoCompleteMode': {'spring': 1},
+       'springBoundary': {'bounceEnd': 2},
+       'nestedScrollFlags': {'disablePostScroll': 1},
+   }.items():
+    for name, number in mapping.items():
+     scene=scene.replace(f'app:{attr}="{name}"', f'app:{attr}="{number}"')
+   scene_path.write_text(scene)
+   self.assertEqual(mod.compile_layout(layout,[res,fixture]), expected)
+
+ def test_motion_spring_accepts_nonpositive_damping_and_stop_threshold(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'
+   zero=scene.replace('app:springDamping="5"', 'app:springDamping="0"').replace('app:springStopThreshold="0.001"', 'app:springStopThreshold="0"')
+   path.write_text(zero)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('damping: 0.0, threshold: 0.0', result)
+   path.write_text(zero.replace('app:springDamping="0"', 'app:springDamping="-1"').replace('app:springStopThreshold="0"', 'app:springStopThreshold="-1"'))
+   self.assertIn('damping: -1.0, threshold: -1.0', mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]))
+   for attr, value, generated in [('springStiffness', '100', 'stiffness: f64::NAN'),
+                                   ('springStopThreshold', '0', 'threshold: f64::NAN')]:
+    path.write_text(zero.replace(f' app:{attr}="{value}"', ''))
+    self.assertIn(generated, mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]))
+   for attr in ('springMass', 'springStiffness'):
+    value = '1' if attr == 'springMass' else '100'
+    invalid = zero.replace('app:autoCompleteMode="spring"', 'app:autoCompleteMode="spring" app:springMass="1"') if attr == 'springMass' else zero
+    path.write_text(invalid.replace(f'app:{attr}="{value}"', f'app:{attr}="-1"'))
+    with self.assertRaisesRegex(ValueError, 'positive finite mass and stiffness'):
+     mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_continuous_swipe_preserves_spring_configuration(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text().replace('app:autoCompleteMode="spring"', 'app:autoCompleteMode="continuousVelocity"')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/preview_scene.xml'; path.write_text(scene)
+   output=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertRegex(output, r'set_motion_spring_config\("motion", \d+, MotionSpringConfig \{ mass: 1.0, stiffness: 100.0, damping: 5.0, threshold: 0.001')
+   self.assertIn('spring: None', output)
+   path.write_text(scene.replace('app:springStiffness="100"', 'app:springStiffness="-1"'))
+   with self.assertRaisesRegex(ValueError, 'positive finite mass and stiffness'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+
+ def test_motion_destination_template_click_builds_a_separate_forward_listener(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   template=('<Transition app:constraintSetEnd="@id/expanded" app:duration="150">'
+             '<OnClick app:targetId="@id/marker" app:clickAction="jumpToStart" />'
+             '<OnClick app:clickAction="transitionToEnd" />'
+             '</Transition>')
+   scene_path.write_text(scene.replace('</MotionScene>',template+'</MotionScene>'))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   edges=[line for line in result.splitlines()
+          if 'start_state: "compact", end_state: "expanded"' in line]
+   self.assertTrue(any('id: "expand"' in line and 'duration: 0.7' in line for line in edges))
+   self.assertTrue(any('id: ""' in line and 'duration: 0.15' in line
+      and 'target: "marker", action: MotionClickAction::AnimateToEnd' in line for line in edges))
+   self.assertIn('state.install_motion_abstract_click("motion", "marker", "expanded");', result)
+   self.assertIn('state.install_motion_abstract_click("motion", "motion", "expanded");', result)
+
+ def test_motion_global_template_click_is_accepted_but_not_installed(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   path=res/'xml/preview_scene.xml'
+   template='<Transition app:duration="250">{}</Transition>'
+   path.write_text(scene.replace('</MotionScene>',template.format('')+'</MotionScene>'))
+   expected=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('install_motion_transition_template("motion", None,', expected)
+   click='<OnClick app:targetId="@id/marker" app:clickAction="transitionToEnd" />'
+   path.write_text(scene.replace('</MotionScene>',template.format(click)+'</MotionScene>'))
+   self.assertEqual(mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]),expected)
+
+ def test_motion_abstract_template_swipe_is_not_copied(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  swipe='<OnSwipe app:touchAnchorId="@id/moving" app:dragDirection="dragRight" />'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   path=res/'xml/preview_scene.xml'
+   for destination in ('', ' app:constraintSetEnd="@id/expanded"'):
+    template='<Transition'+destination+' app:duration="250">{}</Transition>'
+    path.write_text(scene.replace('</MotionScene>',template.format('')+'</MotionScene>'))
+    expected=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+    path.write_text(scene.replace('</MotionScene>',template.format(swipe)+'</MotionScene>'))
+    self.assertEqual(mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]),expected)
+
+ def test_motion_threshold_trigger_accepts_extended_slack_and_post_layout_flag(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   path=res/'xml/preview_scene.xml'
+   for slack in ('-0.25', '1.5'):
+    path.write_text(scene.replace('app:triggerSlack="0.1"',
+       f'app:triggerSlack="{slack}" app:motion_postLayoutCollision="true"'))
+    result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+    self.assertRegex(result, rf'id: "caption_midpoint"[^}}]*slack: {slack}[^}}]*collision: None[^}}]*post_layout: true')
+
+ def test_motion_trigger_accepts_out_of_range_or_missing_frame(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  old='app:framePosition="50" app:triggerId="@+id/caption_midpoint"'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   path=res/'xml/preview_scene.xml'
+   for frame, threshold in [('-20', '-0.195'), ('150', '1.505'), (None, 'f32::NAN')]:
+    attr='' if frame is None else f'app:framePosition="{frame}" '
+    path.write_text(scene.replace(old, attr+'app:triggerId="@+id/caption_midpoint"'))
+    result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+    self.assertIn(f'id: "caption_midpoint", threshold: {threshold},', result)
+
+ def test_motion_collision_trigger_can_target_itself(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace(
+       'app:motion_triggerOnCollision="@id/marker"', 'app:motion_triggerOnCollision="@id/moving"'))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertRegex(result, r'target: "moving", receiver: "first_row", id: "marker_collision"[^}]*collision: Some\("moving"\)')
+
+ def test_motion_collision_trigger_can_target_nested_view(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace(
+       'app:motion_triggerOnCollision="@id/marker"', 'app:motion_triggerOnCollision="@id/first_row"'))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertRegex(result, r'target: "moving", receiver: "first_row", id: "marker_collision"[^}]*collision: Some\("first_row"\)')
+
+ def test_motion_trigger_view_transition_can_target_nested_receiver(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace(
+       'app:triggerReceiver="@id/orbit" app:viewTransitionOnPositiveCross="@id/nudge"',
+       'app:triggerReceiver="@id/first_row" app:viewTransitionOnPositiveCross="@id/nudge"'))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertRegex(result, r'target: "orbit", receiver: "first_row"[^}]*view_transitions: \[None,Some\("nudge"\),None\]')
+   (res/'xml/preview_scene.xml').write_text(scene.replace(
+       'app:triggerReceiver="@id/orbit" app:viewTransitionOnPositiveCross="@id/nudge"',
+       'app:triggerReceiver="@id/motion" app:viewTransitionOnPositiveCross="@id/nudge"'))
+   self.assertRegex(mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]),
+                    r'target: "orbit", receiver: "motion"[^}]*view_transitions: \[None,Some\("nudge"\),None\]')
+   stateful=scene.replace('app:triggerReceiver="@id/orbit" app:viewTransitionOnPositiveCross="@id/nudge"',
+                          'app:triggerReceiver="@id/first_row" app:viewTransitionOnPositiveCross="@id/shrink_all"')
+   (res/'xml/preview_scene.xml').write_text(stateful)
+   with self.assertRaisesRegex(ValueError,'supported receiver'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   stateful_no_override=stateful.replace('</MotionScene>',
+       '<ViewTransition android:id="@+id/no_override" app:motionTarget="@id/first_row" app:duration="1000" /></MotionScene>')
+   for receiver in ('first_row', 'motion'):
+    candidate=stateful_no_override.replace('app:viewTransitionOnPositiveCross="@id/shrink_all"', 'app:viewTransitionOnPositiveCross="@id/no_override"').replace(
+        'app:triggerReceiver="@id/first_row" app:viewTransitionOnPositiveCross="@id/no_override"',
+        f'app:triggerReceiver="@id/{receiver}" app:viewTransitionOnPositiveCross="@id/no_override"')
+    (res/'xml/preview_scene.xml').write_text(candidate)
+    self.assertRegex(mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]),
+                     rf'target: "orbit", receiver: "{receiver}"[^}}]*view_transitions: \[None,Some\("no_override"\),None\]')
+
+ def test_motion_independent_view_transition_can_name_nested_target(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   path=res/'xml/preview_scene.xml'
+   path.write_text(scene.replace('android:id="@+id/nudge" app:motionTarget="@id/marker"',
+                                 'android:id="@+id/nudge" app:motionTarget="@id/first_row"'))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertRegex(result, r'id: "nudge"[^}]*targets: &\["first_row"\], target: "first_row"')
+   path.write_text(scene.replace('android:id="@+id/nudge" app:motionTarget="@id/marker"',
+                                 'android:id="@+id/nudge" app:motionTarget="@id/motion"'))
+   self.assertRegex(mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]),
+                    r'id: "nudge"[^}]*targets: &\["motion"\], target: "motion"')
+   path.write_text(scene.replace('android:id="@+id/shrink_all" app:motionTarget="@id/moving"',
+                                 'android:id="@+id/shrink_all" app:motionTarget="@id/first_row"'))
+   with self.assertRaisesRegex(ValueError,'supported.*target'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+  fixtures=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures'
+  nested=fixtures/'motion_nested_view_res'
+  self.assertEqual(mod.compile_layout(nested/'layout/preview.xml',[nested]),
+                   (fixtures/'motion_nested_view.rs').read_text())
+
+ def test_motion_collision_trigger_can_target_root(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace(
+       'app:motion_triggerOnCollision="@id/marker"', 'app:motion_triggerOnCollision="@id/motion"'))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertRegex(result, r'target: "moving", receiver: "first_row", id: "marker_collision"[^}]*collision: Some\("motion"\)')
+
+ def test_motion_pattern_trigger_expansions_share_a_key_group(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  trigger='<KeyTrigger app:motionTarget="review_.*" app:framePosition="50" app:triggerId="@+id/pattern_cross" />'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace('</KeyFrameSet>',trigger+'</KeyFrameSet>',1))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertRegex(result, r'install_motion_trigger_key_group\("motion", 0, 0, (\d+), (\d+)\)')
+   self.assertRegex(result, r'install_motion_trigger_key_order\("motion", 0, 0, \d+, \d+, true\)')
+   self.assertRegex(result, r'install_motion_trigger_key_order\("motion", 0, 0, \d+, \d+, false\)')
+   self.assertRegex(result, r'install_motion_trigger_key_pattern\("motion", 0, 0, \d+, "review_\.\*", true\)')
+   self.assertRegex(result, r'install_motion_trigger_key_pattern\("motion", 0, 0, \d+, "review_\.\*", false\)')
+   identities={int(index):int(identity) for index,identity in re.findall(
+       r'install_motion_trigger_key_identity\("motion", 0, 0, (\d+), (\d+)\)',result)}
+   grouped=re.search(r'install_motion_trigger_key_group\("motion", 0, 0, (\d+), (\d+)\)',result)
+   self.assertEqual(identities[int(grouped.group(1))], identities[int(grouped.group(2))])
+   line=next(line for line in result.splitlines() if 'MotionTransition { id: "expand"' in line)
+   self.assertRegex(line, r'target: "caption"[^}]*id: "pattern_cross"')
+   self.assertRegex(line, r'target: "marker"[^}]*id: "pattern_cross"')
+
+ def test_motion_pattern_runtime_fixture_is_current(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures'
+  res=fixture/'motion_pattern_res'
+  self.assertEqual(mod.compile_layout(res/'layout/preview.xml',[res]),
+                   (fixture/'motion_pattern.rs').read_text())
+
+ def test_motion_trigger_custom_values_seed_attribute_spline(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  result=mod.compile_layout(fixture/'layout/preview.xml',[fixture])
+  line=next(line for line in result.splitlines() if 'MotionTransition { id: "move"' in line)
+  self.assertRegex(line, r'MotionCustomTrack \{ target: "moving", name: "glow"[^}]*keys: &\[\(0.25, MotionCustomValue::Float\(20.0\)\),\(0.5, MotionCustomValue::Float\(8.0\)\)\]')
+
+ def test_motion_custom_time_cycle_duplicate_uses_last_value_and_highest_wave(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  result=mod.compile_layout(fixture/'layout/preview.xml',[fixture])
+  line=next(line for line in result.splitlines() if 'MotionTransition { id: "move"' in line)
+  self.assertRegex(line, r'MotionCycleTrack \{ target: "moving", property: MotionProperty::Custom\("pulse"\), wave: MotionWave::WithOffsetUnits\(&MotionWave::Cos[^}]*amplitude: MotionCustomValue::Float\(8.0\)')
+
+ def test_motion_custom_time_cycle_duplicate_respects_pattern_order(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  scene=(fixture/'xml/scene.xml').read_text()
+  def key(target, value):
+   return (f'<KeyTimeCycle app:motionTarget="{target}" app:framePosition="50" app:wavePeriod="1">'
+           f'<CustomAttribute app:attributeName="glint" app:customFloatValue="{value}" />'
+           '</KeyTimeCycle>')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); (res/'layout').mkdir()
+   (res/'xml/scene.xml').write_text(scene.replace('</KeyFrameSet>', key('selected',8)+key('@id/moving',2)+'</KeyFrameSet>',1))
+   layout=(fixture/'layout/preview.xml').read_text().replace(
+       'app:layout_constraintTag="cycle_target"', 'app:layout_constraintTag="selected"')
+   (res/'layout/preview.xml').write_text(layout)
+   result=mod.compile_layout(res/'layout/preview.xml',[res,fixture])
+   line=next(line for line in result.splitlines() if 'MotionTransition { id: "move"' in line)
+   self.assertRegex(line, r'MotionCycleTrack \{ target: "moving", property: MotionProperty::Custom\("glint"\)[^}]*amplitude: MotionCustomValue::Float\(8.0\)')
+
+ def test_motion_native_time_cycle_duplicates_follow_androidx_sort(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  scene=(fixture/'xml/scene.xml').read_text()
+  def key(frame, value):
+   return (f'<KeyTimeCycle app:motionTarget="@id/moving" app:framePosition="{frame}" '
+           f'app:wavePeriod="1" android:translationZ="{value}dp" />')
+  cases=[([(50,2),(50,8)],2), ([(50,2),(20,4),(50,8)],2),
+         ([(50,2),(80,4),(50,8),(20,6)],8)]
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/scene.xml'
+   for points, expected in cases:
+    path.write_text(scene.replace('</KeyFrameSet>', ''.join(key(*point) for point in points)+'</KeyFrameSet>',1))
+    result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+    line=next(line for line in result.splitlines() if 'MotionTransition { id: "move"' in line)
+    self.assertRegex(line, r'MotionCycleTrack \{ target: "moving", property: MotionProperty::TranslationZ.*?'
+                     r'progress: 0.5, amplitude: MotionCustomValue::DimensionDp\('+str(float(expected))+r'\)')
+
+ def test_motion_progress_cycle_wave_uses_controller_order(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  result=mod.compile_layout(fixture/'layout/preview.xml',[fixture])
+  line=next(line for line in result.splitlines() if 'MotionTransition { id: "move"' in line)
+  self.assertRegex(line, r'cycles: &\[MotionCycleTrack \{ target: "moving", property: MotionProperty::Rotation, wave: MotionWave::WithOffsetUnits\(&MotionWave::Cos')
+
+ def test_motion_progress_cycle_duplicate_points_are_preserved(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  result=mod.compile_layout(fixture/'layout/preview.xml',[fixture])
+  line=next(line for line in result.splitlines() if 'MotionTransition { id: "move"' in line)
+  track=re.search(r'MotionCycleTrack \{ target: "moving", property: MotionProperty::Custom\("duplicateWave"\).*?\] \}',line)
+  self.assertIsNotNone(track)
+  self.assertIn('progress: 0.5, amplitude: MotionCustomValue::Float(2.0)',track.group(0))
+  self.assertIn('progress: 0.5, amplitude: MotionCustomValue::Float(8.0)',track.group(0))
+
+ def test_motion_view_transition_time_cycle_duplicates_use_native_and_custom_rules(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  result=mod.compile_layout(fixture/'layout/preview.xml',[fixture])
+  line=next(line for line in result.splitlines() if 'id: "overlap"' in line)
+  self.assertRegex(line, r'id: "overlap".*?MotionCycleTrack \{ target: "", property: MotionProperty::TranslationX[^}]*amplitude: MotionCustomValue::DimensionDp\(3.0\)')
+  self.assertRegex(line, r'id: "overlap".*?MotionCycleTrack \{ target: "", property: MotionProperty::Custom\("vtPulse"\)[^}]*amplitude: MotionCustomValue::Float\(8.0\)')
+
+ def test_motion_view_transition_attribute_duplicates_use_native_and_custom_rules(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  result=mod.compile_layout(fixture/'layout/preview.xml',[fixture])
+  line=next(line for line in result.splitlines() if 'id: "overlap"' in line)
+  self.assertRegex(line, r'id: "overlap".*?MotionPropertyTrack \{ target: "", property: MotionProperty::Rotation[^}]*keys: &\[\(0.5,60.0\)\]')
+  self.assertRegex(line, r'id: "overlap".*?MotionCustomTrack \{ target: "", name: "vtGlow"[^}]*keys: &\[\(0.5,MotionCustomValue::Float\(8.0\)\)\]')
+
+ def test_motion_view_transition_uses_unset_key_bucket(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  scene=(fixture/'xml/scene.xml').read_text()
+  id_key='<KeyAttribute app:motionTarget="@id/moving" app:framePosition="50" android:translationY="99dp" />'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/scene.xml'
+   path.write_text(scene)
+   expected=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   path.write_text(scene.replace(id_key,'').replace(' app:motionTarget="never_matches"',''))
+   self.assertEqual(mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]),expected)
+
+ def test_motion_position_custom_children_are_ignored(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  scene=(fixture/'xml/scene.xml').read_text()
+  position='<CustomAttribute app:attributeName="glow" app:customFloatValue="77" />'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/scene.xml').write_text(scene)
+   with_child=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   (res/'xml/scene.xml').write_text(scene.replace(position,''))
+   self.assertEqual(mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]),with_child)
+
+ def test_motion_position_keys_accept_endpoint_frames(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/tests/android/fixtures/motion_pattern_res'
+  scene=(fixture/'xml/scene.xml').read_text()
+  keys=''.join(f'<KeyPosition app:motionTarget="@id/moving" app:framePosition="{frame}" app:percentX="0.2" />'
+               for frame in (0,100))
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); path=res/'xml/scene.xml'
+   path.write_text(scene.replace('</KeyFrameSet>',keys+'</KeyFrameSet>',1))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   line=next(line for line in result.splitlines() if 'MotionTransition { id: "move"' in line)
+   self.assertIn('MotionPositionKey { time: 0.0,',line)
+   self.assertIn('MotionPositionKey { time: 1.0,',line)
+   path.write_text(scene.replace('</KeyFrameSet>',keys.replace('framePosition="100"','framePosition="101"')+'</KeyFrameSet>',1))
+   with self.assertRaisesRegex(ValueError,'KeyPosition'):
+    mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   view_keys=''.join(f'<KeyPosition app:framePosition="{frame}" app:percentX="0.2" />' for frame in (0,100))
+   anchor='<ViewTransition android:id="@+id/overlap" app:motionTarget="@id/moving" app:viewTransitionMode="noState" app:duration="1000">\n        <KeyFrameSet>'
+   path.write_text(scene.replace(anchor,anchor+view_keys,1))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   line=next(line for line in result.splitlines() if 'id: "overlap"' in line)
+   self.assertRegex(line, r'id: "overlap".*?position_tracks: &\[MotionPositionTrack \{[^}]*time: 0.0,')
+   self.assertRegex(line, r'id: "overlap".*?position_tracks: &\[MotionPositionTrack \{.*?time: 1.0,')
+
+ def test_motion_native_duplicate_keyframes_follow_androidx_spline_sort(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  def key(frame, value):
+   return f'<KeyAttribute app:motionTarget="@id/moving" app:framePosition="{frame}" android:alpha="{value}" />'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   for keys in [(key(50,.2),key(50,.8)), (key(50,.2),key(20,.4),key(50,.8))]:
+    (res/'xml/preview_scene.xml').write_text(scene.replace('</KeyFrameSet>', ''.join(keys)+'</KeyFrameSet>', 1))
+    result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+    line=next(line for line in result.splitlines() if 'MotionTransition { id: "expand"' in line)
+    track=re.search(r'MotionPropertyTrack \{ target: "moving", property: MotionProperty::Alpha,.*?keys: &\[([^]]*)\]',line)
+    self.assertIsNotNone(track)
+    self.assertIn('(0.5, 0.8)',track.group(1))
+
+ def test_motion_native_duplicate_pattern_keys_follow_controller_order(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  keys=('<KeyAttribute app:motionTarget="review_.*" app:framePosition="50" android:alpha="0.8" />'
+        '<KeyAttribute app:motionTarget="@id/moving" app:framePosition="50" android:alpha="0.2" />')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); (res/'layout').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace('</KeyFrameSet>',keys+'</KeyFrameSet>',1))
+   layout=(fixture/'layout/preview.xml').read_text().replace(
+       'android:id="@+id/moving"', 'android:id="@+id/moving" app:layout_constraintTag="review_moving"')
+   (res/'layout/preview.xml').write_text(layout)
+   result=mod.compile_layout(res/'layout/preview.xml',[res,fixture])
+   line=next(line for line in result.splitlines() if 'MotionTransition { id: "expand"' in line)
+   self.assertRegex(line, r'MotionPropertyTrack \{ target: "moving", property: MotionProperty::Alpha, linear: true, keys: &\[\(0.5, 0.8\),\(0.75, 0.2\)\]')
+
+ def test_motion_custom_duplicate_pattern_keys_follow_controller_order(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  def key(target, value):
+   return (f'<KeyAttribute app:motionTarget="{target}" app:framePosition="50">'
+           f'<CustomAttribute app:attributeName="glow" app:customFloatValue="{value}" />'
+           '</KeyAttribute>')
+  keys=key('review_.*',8)+key('@id/moving',2)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); (res/'layout').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace('</KeyFrameSet>',keys+'</KeyFrameSet>',1))
+   layout=(fixture/'layout/preview.xml').read_text().replace(
+       'android:id="@+id/moving"', 'android:id="@+id/moving" app:layout_constraintTag="review_moving"')
+   (res/'layout/preview.xml').write_text(layout)
+   result=mod.compile_layout(res/'layout/preview.xml',[res,fixture])
+   line=next(line for line in result.splitlines() if 'MotionTransition { id: "expand"' in line)
+   self.assertRegex(line, r'MotionCustomTrack \{ target: "moving", name: "glow"[^}]*keys: &\[\(0.5, MotionCustomValue::Float\(8.0\)\)\]')
+
+ def test_motion_interrupted_destination_has_template_when_all_pairs_are_concrete(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text('''<MotionScene xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+    <ConstraintSet android:id="@+id/a"/><ConstraintSet android:id="@+id/b"/>
+    <Transition android:id="@+id/ab" app:constraintSetStart="@id/a" app:constraintSetEnd="@id/b" app:duration="300"/>
+    <Transition android:id="@+id/ba" app:constraintSetStart="@id/b" app:constraintSetEnd="@id/a" app:duration="400"/>
+    <Transition app:constraintSetEnd="@id/b" app:duration="900"/>
+    </MotionScene>''')
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   edges=[line for line in result.splitlines() if 'start_state: "a", end_state: "b"' in line]
+   self.assertTrue(any('id: "ab"' in line and 'duration: 0.3' in line for line in edges))
+   self.assertTrue(any('id: ""' in line and 'duration: 0.9' in line for line in edges))
+
+ def test_motion_shadowed_global_template_keeps_runtime_representative(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text('''<MotionScene xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+    <ConstraintSet android:id="@+id/a"/><ConstraintSet android:id="@+id/b"/>
+    <Transition android:id="@+id/ab" app:constraintSetStart="@id/a" app:constraintSetEnd="@id/b"/>
+    <Transition app:constraintSetEnd="@id/a" app:duration="300"/>
+    <Transition app:constraintSetEnd="@id/b" app:duration="400"/>
+    <Transition app:duration="1200"/>
+    </MotionScene>''')
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   edges=[line for line in result.splitlines() if 'MotionTransition { id:' in line]
+   match=re.search(r'install_motion_transition_template\("motion", None, (\d+)\)',result)
+   self.assertIsNotNone(match)
+   self.assertIn('duration: 1.2',edges[int(match.group(1))])
+
+ def test_motion_single_state_keeps_global_template_for_inserted_sets(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); (res/'layout').mkdir()
+   source=(fixture/'layout/preview.xml').read_text().replace('app:layoutDescription=', 'app:currentState="@id/a" app:layoutDescription=')
+   (res/'layout/preview.xml').write_text(source)
+   (res/'xml/preview_scene.xml').write_text('''<MotionScene xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+    <ConstraintSet android:id="@+id/a"/><Transition app:duration="1200"/>
+    </MotionScene>''')
+   result=mod.compile_layout(res/'layout/preview.xml',[res,fixture])
+   edges=[line for line in result.splitlines() if 'MotionTransition { id:' in line]
+   match=re.search(r'install_motion_transition_template\("motion", None, (\d+)\)',result)
+   self.assertIsNotNone(match)
+   self.assertIn('duration: 1.2',edges[int(match.group(1))])
+
+ def test_motion_import_registers_per_set_visibility_modes(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text('''<MotionScene xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+    <ConstraintSet android:id="@+id/a"><Constraint android:id="@id/moving"><PropertySet app:visibilityMode="ignore"/></Constraint></ConstraintSet>
+    <ConstraintSet android:id="@+id/b"/>
+    <Transition app:constraintSetStart="@id/a" app:constraintSetEnd="@id/b"/>
+    </MotionScene>''')
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('install_motion_constraint_set_visibility_modes("motion", "a", &["moving"])', result)
+   self.assertIn('install_motion_constraint_set_visibility_modes("motion", "b", &[])', result)
+
+ def test_motion_multiple_abstract_transitions_keep_each_click_listener(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   extra=('<Transition app:constraintSetEnd="@id/settled" app:duration="150">'
+          '<OnClick app:targetId="@id/marker" app:clickAction="jumpToStart" />'
+          '</Transition>')
+   (res/'xml/preview_scene.xml').write_text(scene.replace('</MotionScene>',extra+'</MotionScene>'))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('state.install_motion_abstract_click("motion", "nested", "settled");',result)
+   self.assertIn('state.install_motion_abstract_click("motion", "marker", "settled");',result)
+   templates=dict(re.findall(r'install_motion_abstract_click_template\("motion", "(nested|marker)", (\d+)\)',result))
+   self.assertEqual(set(templates), {'nested','marker'})
+   self.assertNotEqual(templates['nested'],templates['marker'])
+   edges=[line for line in result.splitlines() if 'start_state: "compact", end_state: "settled"' in line]
+   self.assertTrue(any('duration: 0.9' in line and 'target: "nested"' in line for line in edges))
+   self.assertTrue(any('duration: 0.15' in line and 'target: "marker"' in line for line in edges))
+   generated=[line for line in result.splitlines() if 'MotionTransition { id:' in line]
+   groups={int(edge):int(group) for edge,group in re.findall(
+       r'install_motion_trigger_edge_group\("motion", (\d+), (\d+)\)',result)}
+   old=[index for index,line in enumerate(generated) if 'duration: 0.9' in line and 'id: ""' in line]
+   new=[index for index,line in enumerate(generated) if 'duration: 0.15' in line and 'id: ""' in line]
+   self.assertGreaterEqual(len(old),2)
+   self.assertGreaterEqual(len(new),2)
+   self.assertEqual(len({groups[index] for index in old}),1)
+   self.assertEqual(len({groups[index] for index in new}),1)
+   self.assertNotEqual(groups[old[0]],groups[new[0]])
+
+ def test_motion_on_click_flags_combine_jump_and_animation(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   layout=fixture/'layout/preview.xml'
+   for value in ['transitionToEnd|jumpToStart', '0x1001']:
+    scene_path.write_text(scene.replace('app:clickAction="toggle"', f'app:clickAction="{value}"'))
+    self.assertIn('MotionClickAction::AnimateEndJumpStart', mod.compile_layout(layout,[res,fixture]))
+
+ def test_motion_on_click_zero_mode_matches_android_listener_registration(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   extra=('<OnClick app:targetId="@id/moving" app:clickAction="0" />'
+          '<OnClick app:targetId="@id/marker" app:clickAction="0" />')
+   click='<OnClick app:targetId="@id/moving" app:clickAction="toggle" />'
+   source=scene.replace(click, click+extra, 1)
+   source=source.replace('</MotionScene>', '<Transition app:constraintSetEnd="@id/settled">'
+          '<OnClick app:targetId="@id/marker" app:clickAction="0" /></Transition></MotionScene>')
+   scene_path.write_text(source)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   edges=[line for line in result.splitlines() if 'start_state: "compact", end_state: "expanded"' in line]
+   self.assertTrue(any('target: "moving", action: MotionClickAction::Toggle' in line for line in edges))
+   self.assertTrue(all('target: "marker", action:' not in line for line in edges))
+   self.assertIn('state.install_motion_abstract_click("motion", "marker", "settled");', result)
+
+ def test_motion_on_click_preserves_declarations_for_endpoint_eligibility(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  old='<OnClick app:targetId="@id/moving" app:clickAction="toggle" />'
+  replacement=('<OnClick app:targetId="@id/moving" app:clickAction="jumpToEnd" />'
+               '<OnClick app:targetId="@id/moving" app:clickAction="jumpToStart" />')
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir()
+   (res/'xml/preview_scene.xml').write_text(scene.replace(old,replacement,1))
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   edge=next(line for line in result.splitlines() if 'start_state: "compact", end_state: "expanded"' in line)
+   forward='target: "moving", action: MotionClickAction::JumpToEnd'
+   backward='target: "moving", action: MotionClickAction::JumpToStart'
+   self.assertIn(forward,edge)
+   self.assertIn(backward,edge)
+   self.assertLess(edge.index(forward),edge.index(backward))
+
+ def test_motion_xml_duration_clamps_stateful_transitions(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   layout=fixture/'layout/preview.xml'
+   scene=scene.replace('<MotionScene ', '<MotionScene app:defaultDuration="5" ', 1)
+   scene=scene.replace('app:duration="700"', 'app:duration="0"', 1)
+   scene=scene.replace('app:onStateTransition="actionDown" app:duration="1000">', 'app:onStateTransition="actionDown" app:duration="2">')
+   scene_path.write_text(scene)
+   result=mod.compile_layout(layout,[res,fixture])
+   self.assertIn('set_motion_scene_default_duration("motion", 8)', result)
+   for name in ['expand', 'spring', 'pattern_resize']:
+    matching=[line for line in result.splitlines() if f'id: "{name}"' in line]
+    self.assertTrue(any('duration: 0.008' in line for line in matching), name)
+
+ def test_motion_view_transition_mode_specific_options(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   layout=fixture/'layout/preview.xml'
+   scene_path.write_text(scene)
+   expected=mod.compile_layout(layout,[res,fixture])
+   scene=scene.replace('app:motionTarget="review_.*" app:onStateTransition="actionDown"',
+                       'app:motionTarget="review_.*" app:onStateTransition="actionDownUp" app:upDuration="75"')
+   scene=scene.replace('android:id="@+id/nudge"', 'android:id="@+id/nudge" app:pathMotionArc="startVertical"')
+   scene_path.write_text(scene)
+   self.assertEqual(mod.compile_layout(layout,[res,fixture]), expected)
+
+ def test_motion_elevation_endpoints_and_keys_are_emitted(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene=scene.replace('<Transform android:translationX="20dp"', '<Transform android:elevation="4dp" android:translationX="20dp"')
+   scene=scene.replace('android:alpha="0.9"', 'android:alpha="0.9" android:elevation="6dp"', 1)
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('kind:193, anchor:"4.0"', result)
+   (res/'xml/preview_scene.xml').write_text(scene.replace('android:elevation="4dp"', 'android:elevation="0dp"'))
+   self.assertIn('kind:193, anchor:"0.0"', mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]))
+   self.assertIn('property: MotionProperty::Elevation, linear: true, keys: &[(0.5, 6.0)]', result)
+
+ def test_motion_inherited_zero_elevation_survives_endpoint_generation(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene=scene.replace('<Constraint android:id="@id/orbit">',
+       '<Constraint android:id="@id/orbit"><Transform android:elevation="0dp" />', 1)
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   # The inherited settled and swiped sets occur in several generated edges.
+   self.assertGreater(result.count('kind:193, anchor:"0.0"'), 1)
+
+ def test_motion_translation_z_endpoints_and_keys_are_emitted(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene=scene.replace('<Transform android:translationX="20dp"', '<Transform android:translationZ="4dp" android:translationX="20dp"')
+   scene=scene.replace('android:alpha="0.9"', 'android:alpha="0.9" android:translationZ="6dp"', 1)
+   (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('kind:310, anchor:"4.0"', result)
+   (res/'xml/preview_scene.xml').write_text(scene.replace('android:translationZ="4dp"', 'android:translationZ="-4dp"'))
+   self.assertIn('kind:310, anchor:"-4.0"', mod.compile_layout(fixture/'layout/preview.xml',[res,fixture]))
+   self.assertIn('property: MotionProperty::TranslationZ, linear: true, keys: &[(0.5, 6.0)]', result)
+   (res/'xml/preview_scene.xml').write_text(scene.replace('android:translationZ="6dp"', 'android:translationZ="-6dp"'))
+   signed=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   self.assertIn('property: MotionProperty::TranslationZ, linear: true, keys: &[(0.5, -6.0)]', signed)
+
+ def test_motion_numeric_curve_fits_match_named_values(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   layout=fixture/'layout/preview.xml'
+   for number, name in [('0', 'spline'), ('1', 'linear')]:
+    with self.subTest(curve_fit=name):
+     scene_path.write_text(scene.replace('app:curveFit="linear"', f'app:curveFit="{name}"'))
+     expected=mod.compile_layout(layout,[res,fixture])
+     scene_path.write_text(scene.replace('app:curveFit="linear"', f'app:curveFit="{number}"'))
+     self.assertEqual(mod.compile_layout(layout,[res,fixture]), expected)
+
+ def test_motion_key_patterns_match_full_constraint_tags(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   layout=res/'preview.xml'
+   layout.write_text((fixture/'layout/preview.xml').read_text().replace(
+       'android:text="Tap me"', 'android:text="Tap me" app:layout_constraintTag="prefix_review_button"'))
+   scene_path=res/'xml/preview_scene.xml'
+   scene_path.write_text(scene)
+   result=mod.compile_layout(layout,[res,fixture])
+   self.assertIn('target: "caption", property: MotionProperty::Alpha, linear: true, keys: &[(0.5, 0.9),(0.75, 0.2)]',result)
+   self.assertIn('target: "marker", property: MotionProperty::Alpha, linear: true, keys: &[(0.75, 0.2)]',result)
+   self.assertIn('target: "moving", property: MotionProperty::Alpha, linear: false, keys: &[]',result)
+   self.assertRegex(result, r'install_motion_property_key_candidate\("motion", \d+, \d+, "moving", MotionProperty::Alpha, 75, 0\.2, \d+, \d+, Some\(true\), Some\("review_\.\*"\), false\)')
+   scene_path.write_text(scene.replace('review_.*','['))
+   with self.assertRaisesRegex(ValueError,'motionTarget regex'):
+    mod.compile_layout(layout,[res,fixture])
+
+ def test_motion_circular_endpoint_preserves_explicit_angle(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d)
+   (res/'xml').mkdir()
+   scene_path=res/'xml/preview_scene.xml'
+   scene_path.write_text(scene)
+   layout=fixture/'layout/preview.xml'
+   result=mod.compile_layout(layout,[res,fixture])
+   self.assertIn('kind:233, anchor:"marker,50.5,270.0"',result)
+   scene_path.write_text(scene.replace('layout_constraintCircle="@id/marker"',
+                                             'layout_constraintCircle="@id/missing"'))
+   with self.assertRaisesRegex(ValueError,'circle must target'):
+    mod.compile_layout(layout,[res,fixture])
+
+ def test_motion_custom_view_setter_methods_keep_exact_names(self):
+  fixture=Path(__file__).resolve().parents[1]/'codes/apps/bhoo-web/android-motion/res'
+  scene=(fixture/'xml/preview_scene.xml').read_text()
+  float_names=['setAlpha','setRotation','setRotationX','setRotationY','setScaleX','setScaleY',
+               'setTranslationX','setTranslationY','setTranslationZ','setElevation','setPivotX','setPivotY']
+  color_names=['setBackgroundColor','setTextColor']
+  methods=''.join(f'<CustomMethod app:methodName="{name}" app:customFloatValue="0.5" />'
+                  for name in float_names)
+  methods+=''.join(f'<CustomMethod app:methodName="{name}" app:customColorValue="#ff123456" />'
+                   for name in color_names)
+  key='<KeyAttribute app:motionTarget="@id/moving" app:framePosition="35">'+methods+'</KeyAttribute>'
+  scene=scene.replace('</KeyFrameSet>',key+'</KeyFrameSet>',1)
+  with tempfile.TemporaryDirectory() as d:
+   res=Path(d); (res/'xml').mkdir(); (res/'xml/preview_scene.xml').write_text(scene)
+   result=mod.compile_layout(fixture/'layout/preview.xml',[res,fixture])
+   for name in float_names+color_names:
+    self.assertIn('"'+name+'"',result)
+
 if __name__=='__main__':unittest.main()

@@ -1,0 +1,12 @@
+[package]
+name = "spectre-boot-rescue"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Clean-room USB Mass Storage boot-rescue, diagnostic collector, and stage watchdog for SpectreOS debug builds"
+
+[features]
+default = []
+debug-hooks = []
+
+[dependencies]

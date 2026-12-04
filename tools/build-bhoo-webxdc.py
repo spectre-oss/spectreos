@@ -13,7 +13,7 @@ SITE = ROOT / "codes/apps/bhoo-web/site"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-build", action="store_true", help="Reuse the built site")
-    parser.add_argument("--output", type=Path, default=ROOT / "context/dist/bhoo-demo.xdc")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist/bhoo/webxdc/bhoo-demo.xdc")
     parser.add_argument("--plain", action="store_true", help="Show only the selected Bhoo canvas, without comparison panels")
     parser.add_argument("--component", help="Restrict the packaged UI to this component slug")
     parser.add_argument("--description", default="", help="Describe the fix in the package")
@@ -40,37 +40,37 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     files = sorted(p for p in SITE.rglob("*") if p.is_file() and p.suffix != ".xdc")
     if args.plain:
-        allowed={"playground.html","app.js","live-status.js","dialog-accessibility.js","carousel-accessibility.js","time-picker-accessibility.js","style.css","mark.svg","icon.png","bhoo.wasm","catalog.json","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md","beercss/LICENSE.txt"}
+        allowed={"playground.html","app.js","projective-mesh.mjs","live-status.js","dialog-accessibility.js","carousel-accessibility.js","time-picker-accessibility.js","style.css","mark.svg","icon.png","bhoo.wasm","catalog.json","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md","beercss/LICENSE.txt"}
         if args.component == "android-video-view": allowed.update({"video-bridge.js","bhoo-test-video.webm"})
         files=[p for p in files if p.relative_to(SITE).as_posix() in allowed]
     if args.gallery:
-        gallery_files = {"gallery.html", "gallery.css", "gallery.js", "playground.html", "app.js", "video-bridge.js", "bhoo-test-video.webm", "live-status.js", "dialog-accessibility.js", "carousel-accessibility.js", "time-picker-accessibility.js", "style.css", "mark.svg","icon.png", "bhoo.wasm", "catalog.json", "source.zip", "licenses/GPL-3.0.txt", "licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt", "licenses/NOTICES.md", "beercss/LICENSE.txt"}
+        gallery_files = {"gallery.html", "gallery.css", "gallery.js", "playground.html", "app.js", "projective-mesh.mjs", "video-bridge.js", "bhoo-test-video.webm", "live-status.js", "dialog-accessibility.js", "carousel-accessibility.js", "time-picker-accessibility.js", "style.css", "mark.svg","icon.png", "bhoo.wasm", "catalog.json", "source.zip", "licenses/GPL-3.0.txt", "licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt", "licenses/NOTICES.md", "beercss/LICENSE.txt"}
         files = [p for p in files if p.relative_to(SITE).as_posix() in gallery_files]
         missing = gallery_files - {p.relative_to(SITE).as_posix() for p in files}
         if missing:
             raise SystemExit(f"Missing gallery files: {sorted(missing)}")
     if args.canvas_gallery:
-        allowed={"canvas.html","single-canvas.js","canvas-runtime.js","live-status.js","dialog-accessibility.js","carousel-accessibility.js", "time-picker-accessibility.js","canvas-worker.js","canvas-painter.js","showcase-data.js","mark.svg","icon.png","bhoo.wasm","catalog.json","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md","beercss/LICENSE.txt"}
+        allowed={"canvas.html","single-canvas.js","canvas-runtime.js","live-status.js","dialog-accessibility.js","carousel-accessibility.js", "time-picker-accessibility.js","canvas-worker.js","canvas-painter.js","projective-mesh.mjs","showcase-data.js","mark.svg","icon.png","bhoo.wasm","catalog.json","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md","beercss/LICENSE.txt"}
         files=[p for p in files if p.relative_to(SITE).as_posix() in allowed]
         missing=allowed-{p.relative_to(SITE).as_posix() for p in files}
         if missing:raise SystemExit(f"Missing canvas gallery files: {sorted(missing)}")
     if args.android_demo:
-        allowed={"chat.html","chat.js","canvas-painter.js","mark.svg","icon.png","bhoo.wasm","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md"}
+        allowed={"chat.html","chat.js","canvas-painter.js","projective-mesh.mjs","mark.svg","icon.png","bhoo.wasm","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md"}
         files=[p for p in files if p.relative_to(SITE).as_posix() in allowed]
         missing=allowed-{p.relative_to(SITE).as_posix() for p in files}
         if missing:raise SystemExit(f"Missing Android demo files: {sorted(missing)}")
     if args.gmail_demo:
-        allowed={"gmail.html","gmail.js","canvas-painter.js","mark.svg","icon.png","bhoo.wasm","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md"}
+        allowed={"gmail.html","gmail.js","canvas-painter.js","projective-mesh.mjs","mark.svg","icon.png","bhoo.wasm","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md"}
         files=[p for p in files if p.relative_to(SITE).as_posix() in allowed]
         missing=allowed-{p.relative_to(SITE).as_posix() for p in files}
         if missing:raise SystemExit(f"Missing Gmail demo files: {sorted(missing)}")
     if args.contacts_demo:
-        allowed={"contacts.html","contacts.js","canvas-painter.js","mark.svg","icon.png","bhoo.wasm","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md"}
+        allowed={"contacts.html","contacts.js","canvas-painter.js","projective-mesh.mjs","mark.svg","icon.png","bhoo.wasm","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md"}
         files=[p for p in files if p.relative_to(SITE).as_posix() in allowed]
         missing=allowed-{p.relative_to(SITE).as_posix() for p in files}
         if missing:raise SystemExit(f"Missing Contacts demo files: {sorted(missing)}")
     if args.launcher_demo:
-        allowed={"launcher.html","launcher.js","canvas-painter.js","mark.svg","icon.png","bhoo.wasm","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md"}
+        allowed={"launcher.html","launcher.js","canvas-painter.js","projective-mesh.mjs","mark.svg","icon.png","bhoo.wasm","source.zip","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md"}
         files=[p for p in files if p.relative_to(SITE).as_posix() in allowed]
         missing=allowed-{p.relative_to(SITE).as_posix() for p in files}
         if missing:raise SystemExit(f"Missing Launcher demo files: {sorted(missing)}")

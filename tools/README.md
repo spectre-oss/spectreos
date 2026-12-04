@@ -40,7 +40,7 @@ Developer, build, asset-generation, and verification tooling for the SpectreOS m
 
 ## Icon, Shape & Spec Generators
 
-- [`msdf-icon-gen/`](msdf-icon-gen/Cargo.toml) — Rust multi-channel signed distance field (MSDF) generator producing `codes/libs/ui/libbhoo/assets/material-system/icons.msdf`.
+- [`msdf-icon-gen/`](msdf-icon-gen/Cargo.toml) — Rust multi-channel signed distance field (MSDF) generator producing `codes/libs/libbhoo/assets/material-system/icons.msdf`.
 - [`freedesktop_specs/`](freedesktop_specs/README.md) — Mirrors and converts Freedesktop.org specifications into `docs/freedesktop/`.
 - [`BhooShapes.java`](BhooShapes.java) & [`generate-bhoo-loading.py`](generate-bhoo-loading.py) — Generates Material 3 loading indicator polygon morph shapes (`loading_shapes.rs`).
 - [`generate-beercss-shapes.py`](generate-beercss-shapes.py) — Generates BeerCSS decorative shapes (`beercss_shapes.rs`).
@@ -52,12 +52,12 @@ Developer, build, asset-generation, and verification tooling for the SpectreOS m
 
 ## Verification & Component Review Workflow
 
-- [`test-bhoo-wayland.py`](test-bhoo-wayland.py) — Headless Weston + Mesa GLES pixel verification suite (`make -C codes/libs/ui/libbhoo test-wayland`).
+- [`test-bhoo-wayland.py`](test-bhoo-wayland.py) — Headless Weston + Mesa GLES pixel verification suite (`make -C codes/libs/libbhoo test-wayland`).
 - [`test-bhoo-web.mjs`](test-bhoo-web.mjs) — Core Bhoo WebAssembly playground verification.
 - [`test-bhoo-comparison.mjs`](test-bhoo-comparison.mjs) — Bhoo vs. Angular Material visual comparison check.
 - [`test-bhoo-app-tests.mjs`](test-bhoo-app-tests.mjs) — Android XML app-test WebXDC verification.
 - [`bhoo-png-diff.mjs`](bhoo-png-diff.mjs) — Pixel-wise PNG diff helper.
-- [`bhoo-review.py`](bhoo-review.py), [`bhoo-review-hook.py`](bhoo-review-hook.py), [`bhoo_review/`](bhoo_review/), [`test_bhoo_review.py`](test_bhoo_review.py) — Human-in-the-loop WebXDC component review packaging and ledger workflow (see [`codes/libs/ui/libbhoo/docs/review-loop.md`](../codes/libs/ui/libbhoo/docs/review-loop.md)).
+- [`bhoo-review.py`](bhoo-review.py), [`bhoo-review-hook.py`](bhoo-review-hook.py), [`bhoo_review/`](bhoo_review/), [`test_bhoo_review.py`](test_bhoo_review.py) — Human-in-the-loop WebXDC component review packaging and ledger workflow (see [`codes/libs/libbhoo/docs/review-loop.md`](../codes/libs/libbhoo/docs/review-loop.md)).
 
 ---
 

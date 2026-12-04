@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'context/build/svgpath'))
 from svg.path import parse_path
 from svg.path.path import Move,Line,Close
-source=ROOT/'codes/libs/ui/libbhoo/assets/android-analog-clock'
+source=ROOT/'codes/libs/libbhoo/assets/android-analog-clock'
 shapes=[]
 for name in ('clock_dial','clock_hand_hour','clock_hand_minute'):
     root=ET.parse(source/(name+'.xml')).getroot()
@@ -42,5 +42,5 @@ for shape in shapes:
     points=shape['contours'][0]
     out.append('ShapeData { name:'+json.dumps(shape['name'])+', points:&['+','.join('['+number(x)+','+number(y)+']' for x,y in points)+'], contours:&[0,'+str(len(points))+'], triangles:&['+','.join(map(str,shape['triangles']))+'] },')
 out.append('];')
-(ROOT/'codes/libs/ui/libbhoo/src/shapes/android_clock_shapes.rs').write_text('\n'.join(out)+'\n')
+(ROOT/'codes/libs/libbhoo/src/shapes/android_clock_shapes.rs').write_text('\n'.join(out)+'\n')
 print('Generated',len(shapes),'AOSP clock meshes')

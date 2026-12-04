@@ -83,6 +83,16 @@ const APPS: &[AppSpec] = &[
         test_args: &["--lib"],
         run_args: Some(&["--features", "wayland"]),
     },
+    AppSpec {
+        name: "wallpaper",
+        dir: "codes/apps/wallpaper",
+        web_slug: "wallpaper",
+        dev_args: &["--features", "wayland"],
+        release_args: &["--release", "--features", "wayland"],
+        check_args: &["--all-targets", "--features", "wayland"],
+        test_args: &["--lib"],
+        run_args: Some(&["--features", "wayland"]),
+    },
 ];
 
 fn repo_root() -> PathBuf {
@@ -135,7 +145,7 @@ Debug-Only Browser WASM Workbench:
   cargo test-web-watch [app|all] Same as `test-web` with live Rust auto-rebuild and a Reload WASM button
   cargo test-web-check [app|all] Headless debug WASM build + canvas-painter + test/web-tests.json check
 
-Apps: files, settings, calendar, keyboard, wisp (notifications), updater, all
+Apps: files, settings, calendar, keyboard, wisp (notifications), updater, wallpaper, all
 Extra flags (e.g. --port 8770, --offline, --release-wasm, --target-dir PATH) are forwarded."#
     );
 }
@@ -152,12 +162,13 @@ fn run_status(cmd: &mut Command) -> Result<(), i32> {
     }
 }
 
-fn resolve_target_dir_override() -> Option<String> {
+fn resolve_target_dir_override(root: &Path) -> PathBuf {
     env::var("SPECTRE_TARGET_DIR")
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| env::var("CARGO_TARGET_DIR").ok().filter(|s| !s.is_empty()))
-        .or_else(|| Some("/tmp/spectre-apps-target".into()))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("dist/cargo/apps"))
 }
 
 fn run_cargo_for_app(
@@ -175,10 +186,8 @@ fn run_cargo_for_app(
         .arg(subcmd)
         .arg("--manifest-path")
         .arg(&manifest);
-    if let Some(td) = resolve_target_dir_override()
-        && !extra.iter().any(|a| a == "--target-dir" || a.starts_with("--target-dir="))
-    {
-        cmd.arg("--target-dir").arg(td);
+    if !extra.iter().any(|a| a == "--target-dir" || a.starts_with("--target-dir=")) {
+        cmd.arg("--target-dir").arg(resolve_target_dir_override(root));
     }
     cmd.args(base_args);
     cmd.args(extra);
@@ -278,7 +287,7 @@ fn main() -> ExitCode {
                 }
                 None => {
                     eprintln!(
-                        "spectre-xtask: unknown app '{trimmed}'. Supported: files, settings, calendar, keyboard, wisp, notifications, updater, all"
+                        "spectre-xtask: unknown app '{trimmed}'. Supported: files, settings, calendar, keyboard, wisp, notifications, updater, wallpaper, all"
                     );
                     return ExitCode::from(2);
                 }
@@ -325,7 +334,7 @@ fn main() -> ExitCode {
             if r.is_ok() && is_all {
                 let debug_target = env::var("BHOO_DEBUG_TARGET_DIR")
                     .map(PathBuf::from)
-                    .unwrap_or_else(|_| PathBuf::from("/tmp/bhoo-web-debug-target"));
+                    .unwrap_or_else(|_| root.join("dist/web-debug/target"));
                 if debug_target.is_dir() {
                     println!("[spectre] cleaning debug WASM target {}", debug_target.display());
                     let _ = std::fs::remove_dir_all(&debug_target);
@@ -336,7 +345,7 @@ fn main() -> ExitCode {
                 let debug_manifest = root.join("tools/bhoo-web-debug/Cargo.toml");
                 let debug_target = env::var("BHOO_DEBUG_TARGET_DIR")
                     .map(PathBuf::from)
-                    .unwrap_or_else(|_| PathBuf::from("/tmp/bhoo-web-debug-target"));
+                    .unwrap_or_else(|_| root.join("dist/web-debug/target"));
                 if debug_target.is_dir() {
                     println!("[spectre] cleaning bhoo-web-debug artifacts for {}", targets[0].name);
                     let mut cmd = Command::new(cargo);

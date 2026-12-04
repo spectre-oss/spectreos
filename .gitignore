@@ -6,7 +6,7 @@
 !/docs/freedesktop/
 
 # Local private review state (contains per-review tokens and message IDs)
-codes/libs/ui/libbhoo/docs/reviews/state.json
+codes/libs/libbhoo/docs/reviews/state.json
 .review.lock
 
 # Local device/build validation evidence (recordings, screenshots, compiler logs, host env dumps)
@@ -27,6 +27,7 @@ target/
 # Native / JVM / Android / Nix build outputs & packages
 build/
 dist/
+codes/os/nix-store/
 result
 result-*
 .direnv/
@@ -68,6 +69,8 @@ tools/bhoo-web-debug/web/*.wasm
 tools/bhoo-web-debug/pkg/
 tools/bhoo_review/*.json
 tools/freedesktop_specs/*.html
+tools/nix-cache/environment.yml
+tools/nix-cache/dist/
 
 # Python
 __pycache__/

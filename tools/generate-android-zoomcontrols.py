@@ -2,7 +2,7 @@
 """Strip the 1px nine-patch metadata border into RGBA image assets."""
 from pathlib import Path
 from android_png import decode_png
-root=Path(__file__).resolve().parents[1]/'codes/libs/ui/libbhoo/assets/android-zoomcontrols'
+root=Path(__file__).resolve().parents[1]/'codes/libs/libbhoo/assets/android-zoomcontrols'
 for direction in ('down','up'):
     for state in ('normal','pressed','disabled','selected','disabled_focused'):
         source=root/f'btn_zoom_{direction}_{state}.9.png'

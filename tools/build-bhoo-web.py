@@ -11,7 +11,7 @@ import zipfile
 ROOT=Path(__file__).resolve().parents[1]
 APP=ROOT/'codes/apps/bhoo-web'
 SITE=APP/'site'
-TDD=ROOT/'codes/libs/ui/libbhoo/docs'
+TDD=ROOT/'codes/libs/libbhoo/docs'
 SCENES={'button':1,'icon-button':2,'checkbox':3,'switch':4,'radio-group':5,'slider':6,'range-slider':7,'tabs':8,'chip':9,'list-and-list-item':10,'virtualized-list':11,'progress-indicator':12,'tooltip':13,'badge':14,'divider':15,'focus-ring':16,'typography-text':17,'scroll-area-viewport':18}
 SCENES.update({slug:19+i for i,slug in enumerate((APP/'src/families.txt').read_text().splitlines())})
 SNIPPETS={
@@ -57,8 +57,8 @@ def main():
     subprocess.run(['python3',str(ROOT/'tools/import-android-app-tests.py')],check=True)
     targets=subprocess.check_output(['rustup','target','list','--installed'],text=True)
     if 'wasm32-unknown-unknown' not in targets:raise SystemExit('Install the small WASM standard library first: rustup target add wasm32-unknown-unknown')
-    subprocess.run(['cargo','build','--locked','--manifest-path',str(APP/'Cargo.toml'),'--release','--target','wasm32-unknown-unknown','--target-dir',str(ROOT/'context/build/bhoo-web')],cwd=ROOT,check=True)
-    wasm=ROOT/'context/build/bhoo-web/wasm32-unknown-unknown/release/bhoo_web_demo.wasm'
+    subprocess.run(['cargo','build','--locked','--manifest-path',str(APP/'Cargo.toml'),'--release','--target','wasm32-unknown-unknown','--target-dir',str(ROOT/'dist/bhoo/build/bhoo-web')],cwd=ROOT,check=True)
+    wasm=ROOT/'dist/bhoo/build/bhoo-web/wasm32-unknown-unknown/release/bhoo_web_demo.wasm'
     shutil.copy2(wasm,SITE/'bhoo.wasm')
     coverage=json.loads((APP/'demo-coverage.json').read_text())
     components=[]
@@ -104,7 +104,7 @@ def main():
     for name in ['generate-android-zoomcontrols.py','generate-bhoo-test-video.py','generate-android-clock-shapes.py','import-android-app-tests.py','build-bhoo-app-tests.py','test-bhoo-app-tests.mjs','import-android-layout.py','import-android-menu.py','android_vector.py','android_png.py','test-android-layout.py','test-bhoo-comparison.mjs','generate-bhoo-media.mjs','bhoo-png-diff.mjs','build-bhoo-webxdc.py']:
         path=ROOT/'tools'/name
         if path.exists():source_files.append(path)
-    for folder in [APP,ROOT/'codes/apps/wisp',ROOT/'codes/libs/ui/libbhoo',TDD]:
+    for folder in [APP,ROOT/'codes/apps/wisp',ROOT/'codes/libs/libbhoo',TDD]:
         for path in folder.rglob('*'):
             relative=path.relative_to(folder)
             if not path.is_file() or any(part in {'target','upstream'} for part in relative.parts):continue
