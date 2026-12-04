@@ -1,4 +1,5 @@
 use crate::operations as fs_ops;
+use bhoo::{ListState, OverlayKind, OverlayState};
 use std::collections::{BTreeSet, HashMap};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, OpenOptions};
@@ -133,7 +134,8 @@ pub struct Browser {
     pub(crate) grid: bool,
     pub(crate) hidden: bool,
     pub(crate) nav_open: bool,
-    pub(crate) menu_open: bool,
+    pub(crate) menu_sheet: OverlayState,
+    pub(crate) menu_list: ListState,
     pub(crate) select_mode: bool,
     pub(crate) search_open: bool,
     pub(crate) search: String,
@@ -181,7 +183,13 @@ impl Browser {
             grid: false,
             hidden: false,
             nav_open: false,
-            menu_open: false,
+            menu_sheet: {
+                let mut sheet = OverlayState::default();
+                sheet.kind = OverlayKind::BottomSheet;
+                sheet.drag_to_dismiss = true;
+                sheet
+            },
+            menu_list: ListState::default(),
             select_mode: false,
             search_open: false,
             search: String::new(),
@@ -291,7 +299,7 @@ impl Browser {
             self.search_open,
             esc(&self.search),
             self.nav_open,
-            self.menu_open,
+            self.menu_sheet.open,
             self.select_mode,
             modal,
             self.scroll,
@@ -335,8 +343,8 @@ impl Browser {
         if self.modal.take().is_some() {
             return true;
         }
-        if self.menu_open {
-            self.menu_open = false;
+        if self.menu_sheet.open {
+            self.menu_sheet.open = false;
             return true;
         }
         if self.nav_open {
@@ -380,7 +388,7 @@ impl Browser {
         self.search.clear();
         self.search_open = false;
         self.nav_open = false;
-        self.menu_open = false;
+        self.menu_sheet.open = false;
         self.scroll = 0.0;
         if matches!(self.location, Location::Recent) {
             self.order = Order::Modified;
@@ -606,7 +614,7 @@ impl Browser {
             _ => String::new(),
         };
         self.modal = Some(modal);
-        self.menu_open = false;
+        self.menu_sheet.open = false;
     }
 
     pub(crate) fn finish_modal(&mut self) {

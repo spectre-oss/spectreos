@@ -11,7 +11,7 @@ default = []
 wayland = ["bhoo/wayland"]
 
 [dependencies]
-bhoo = { package = "libbhoo", path = "../../libs/ui/libbhoo", default-features = false }
+bhoo = { package = "libbhoo", version = "0.2.0", default-features = false }
 image = { version = "=0.25.6", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 libc = "0.2"
@@ -20,3 +20,5 @@ libc = "0.2"
 name = "spectre-files"
 path = "src/main.rs"
 required-features = ["wayland"]
+[patch.crates-io]
+libbhoo = { path = "../../libs/libbhoo" }

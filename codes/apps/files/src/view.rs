@@ -7,6 +7,7 @@ use std::path::Path;
 pub const SEARCH_FIELD_ID: u64 = 0x4649_4c45_0000_0001;
 pub const EDIT_FIELD_ID: u64 = 0x4649_4c45_0000_0002;
 const BASE: u64 = 0x4649_4c45_1000_0000;
+const LOCATIONS_MOTION_ID: u64 = BASE + 51;
 
 #[derive(Clone, Copy)]
 pub struct Appearance {
@@ -212,15 +213,14 @@ impl Browser {
         let mut action = Action::None;
         f.within(outer, |f| {
             f.paint_rect(outer, 0.0, appearance.background);
-            let blocked = self.nav_open || self.menu_open || self.modal.is_some();
+            let blocked = self.nav_open || self.menu_sheet.open || self.modal.is_some();
             f.without_input(blocked, |f| {
                 action = self.paint_body(f, outer, appearance);
             });
-            if self.nav_open {
-                self.paint_places(f, outer, appearance);
-            }
-            if self.menu_open {
-                action = self.paint_menu(f, outer, appearance);
+            self.paint_places_overlay(f, outer, appearance);
+            let menu_action = self.paint_menu(f, outer);
+            if menu_action != Action::None {
+                action = menu_action;
             }
             if let Some(modal) = self.modal.clone() {
                 action = self.paint_modal(f, outer, appearance, modal);
@@ -323,44 +323,55 @@ impl Browser {
             width: 42.0,
             height: 42.0,
         };
-        if icon_button(
-            f,
-            BASE + 11,
-            action_button(50.0),
-            "More options",
-            MaterialIcon::MoreVert,
-            p,
-        ) {
-            self.menu_open = true;
-        }
-        if icon_button(
-            f,
-            BASE + 12,
-            action_button(94.0),
-            "Search",
-            MaterialIcon::Search,
-            p,
-        ) {
-            self.search_open = !self.search_open;
-            if !self.search_open {
-                self.set_edit_text(SEARCH_FIELD_ID, "");
+        if selection > 0 && !is_picker {
+            if icon_button(f, BASE + 11, action_button(50.0), "Deselect all", MaterialIcon::Close, p) {
+                self.selection.clear();
+                self.select_mode = false;
             }
-        }
-        let view = action_button(138.0);
-        if icon_button(
-            f,
-            BASE + 13,
-            view,
-            if self.grid { "List view" } else { "Grid view" },
-            if self.grid {
-                MaterialIcon::Menu
-            } else {
-                MaterialIcon::Widgets
-            },
-            p,
-        ) {
-            self.grid = !self.grid;
-            self.scroll = 0.0;
+            if icon_button(f, BASE + 12, action_button(94.0), "Delete selected", MaterialIcon::Delete, p) {
+                self.begin_modal(Modal::Delete(self.selected()));
+            }
+        } else {
+            if icon_button(
+                f,
+                BASE + 11,
+                action_button(50.0),
+                "More options",
+                MaterialIcon::MoreVert,
+                p,
+            ) {
+                self.menu_list = Default::default();
+                self.menu_sheet.open = true;
+            }
+            if icon_button(
+                f,
+                BASE + 12,
+                action_button(94.0),
+                "Search",
+                MaterialIcon::Search,
+                p,
+            ) {
+                self.search_open = !self.search_open;
+                if !self.search_open {
+                    self.set_edit_text(SEARCH_FIELD_ID, "");
+                }
+            }
+            let view = action_button(138.0);
+            if icon_button(
+                f,
+                BASE + 13,
+                view,
+                if self.grid { "List view" } else { "Grid view" },
+                if self.grid {
+                    MaterialIcon::Menu
+                } else {
+                    MaterialIcon::Widgets
+                },
+                p,
+            ) {
+                self.grid = !self.grid;
+                self.scroll = 0.0;
+            }
         }
 
         let mut action = Action::None;
@@ -710,22 +721,40 @@ impl Browser {
         selected
     }
 
-    fn paint_places(&mut self, f: &mut Frame<'_>, b: Rect, p: Appearance) {
-        f.paint_rect(b, 0.0, Color(0, 0, 0, 100));
+    fn paint_places_overlay(&mut self, f: &mut Frame<'_>, b: Rect, p: Appearance) {
+        let open = self.nav_open;
+        let progress = f
+            .spatial(LOCATIONS_MOTION_ID, 0, f32::from(open), 0.0)
+            .clamp(0.0, 1.0);
+        if progress == 0.0 {
+            return;
+        }
+
+        f.paint_rect(b, 0.0, Color(0, 0, 0, 100).opacity(progress));
+        let width = (b.width - 40.0).clamp(0.0, 312.0);
         let sheet = Rect {
-            width: (b.width - 40.0).min(312.0),
+            x: b.x - width * (1.0 - progress),
+            width,
             ..b
         };
+        let edge = b.x + width * progress;
         let dismiss = Rect {
-            x: sheet.x + sheet.width,
-            width: b.width - sheet.width,
+            x: edge,
+            width: b.x + b.width - edge,
             ..b
         };
-        if f.target(BASE + 50, dismiss, "Close locations", true, Role::Button)
-            .clicked
+        if open
+            && f.target(BASE + 50, dismiss, "Close locations", true, Role::Button)
+                .clicked
         {
             self.nav_open = false;
         }
+        f.without_input(!self.nav_open, |f| {
+            f.within(sheet, |f| self.paint_places(f, sheet, p));
+        });
+    }
+
+    fn paint_places(&mut self, f: &mut Frame<'_>, sheet: Rect, p: Appearance) {
         f.paint_rect(sheet, 18.0, p.surface);
         label(
             f,
@@ -800,7 +829,7 @@ impl Browser {
         }
     }
 
-    fn paint_menu(&mut self, f: &mut Frame<'_>, b: Rect, p: Appearance) -> Action {
+    fn paint_menu(&mut self, f: &mut Frame<'_>, b: Rect) -> Action {
         let selected = self.selected();
         let mut options = Vec::new();
         if selected.is_empty() {
@@ -872,48 +901,44 @@ impl Browser {
             }
             options.push(("Select all", MenuAction::SelectAll));
         }
-        let mut choice = None;
-        let panel = Rect {
-            x: b.x + b.width - 249.0,
-            y: b.y + 48.0,
-            width: 237.0,
-            height: 12.0 + options.len() as f32 * 43.0,
+        const ROW_HEIGHT: f32 = 48.0;
+        const HANDLE_HEIGHT: f32 = 28.0;
+        const BOTTOM_PADDING: f32 = 8.0;
+        let rows_height = (options.len() as f32 * ROW_HEIGHT)
+            .min((b.height * 0.85 - HANDLE_HEIGHT - BOTTOM_PADDING).max(0.0));
+        let height = rows_height + HANDLE_HEIGHT + BOTTOM_PADDING;
+        let width = b.width.min(640.0);
+        let sheet = Rect {
+            x: b.x + (b.width - width) / 2.0,
+            y: b.y + b.height - height,
+            width,
+            height,
         };
-        f.paint_rect(panel, 16.0, p.surface);
-        for (index, (text, item)) in options.into_iter().enumerate() {
-            let rect = Rect {
-                x: panel.x + 5.0,
-                y: panel.y + 6.0 + index as f32 * 43.0,
-                width: panel.width - 10.0,
-                height: 42.0,
-            };
-            let response = f.target(BASE + 190 + index as u64, rect, text, true, Role::Button);
-            f.state_layer(response, 10.0, p.primary);
-            label(
-                f,
-                Rect {
-                    x: rect.x + 12.0,
-                    width: rect.width - 24.0,
-                    ..rect
-                },
-                text,
-                p.text,
-                14.0,
-                500,
-            );
-            if response.clicked {
-                choice = Some(item);
-            }
-        }
-        if f.target(BASE + 220, b, "Close menu", true, Role::Button)
-            .clicked
-        {
-            self.menu_open = false;
-        }
+        let mut choice = None;
+        f.overlay(BASE + 220, &mut self.menu_sheet, sheet, true, |f, open| {
+            f.with_gap(0.0, |f| {
+                f.bottom_sheet_drag_handle();
+                f.virtual_list_rows(
+                    BASE + 221,
+                    rows_height,
+                    options.len(),
+                    &mut self.menu_list,
+                    ROW_HEIGHT,
+                    |f, index, _| {
+                        let (text, item) = options[index];
+                        let response = f.menu_item(BASE + 190 + index as u64, text, true);
+                        if response.clicked {
+                            choice = Some(item);
+                            *open = false;
+                        }
+                        response
+                    },
+                );
+            });
+        });
         let Some(choice) = choice else {
             return Action::None;
         };
-        self.menu_open = false;
         match choice {
             MenuAction::NewFolder => self.begin_modal(Modal::NewFolder),
             MenuAction::NewWindow => {
