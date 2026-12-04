@@ -209,7 +209,7 @@ class SyncGitRepoTests(unittest.TestCase):
     def test_retries_when_origin_main_advances_concurrently(self):
         # Advance origin/main from a separate clone before sync pushes.
         other = Path(self.tmp.name) / "other"
-        self._git(self.tmp.name, "clone", str(self.remote), str(other))
+        self._git(self.tmp.name, "clone", "-b", "main", str(self.remote), str(other))
         self._git(other, "config", "user.name", "Other")
         self._git(other, "config", "user.email", "other@example.com")
         (other / "README.md").write_text("concurrent commit\n", encoding="utf-8")
