@@ -2,6 +2,12 @@
 
 All notable changes to SpectreOS Updater (`spectre-updater`) are documented in this file.
 
+## [0.3.0](https://github.com/spectre-oss/spectreos/compare/updater-v0.2.0...updater-v0.3.0) (2026-12-04)
+
+### Features
+
+* **updater:** list bundled apps and installed versions ([a6ffad3](https://github.com/spectre-oss/spectreos/commit/a6ffad32373d4d15e58fd0c97ca2fae1b14f7b16))
+
 ## [0.2.0](https://github.com/spectre-oss/spectreos/releases/tag/updater-v0.2.0) (2026-12-04)
 
 ### Features
