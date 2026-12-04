@@ -24,6 +24,8 @@ DEPS = {
     "calendar": ["libbhoo", "files"],
     "wisp": ["libbhoo", "settings", "files", "calendar"],
     "keyboard": ["libbhoo"],
+    "updater": ["libbhoo"],
+    "wallpaper": ["libbhoo", "files"],
 }
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -106,11 +108,11 @@ class Repo:
             self.crate(component.directory, component.package, deps)
             self.write(component.version_file, "0.1.0\n")
             self.write(component.changelog, "# Changelog\n")
-        self.write("codes/os/specrte-nix-f1/VERSION", "0.12.1\n")
-        self.write("codes/os/specrte-nix-f1/CHANGELOG.md", "# Changelog\n")
+        self.write("codes/os/spectre-nix/VERSION", "0.12.1\n")
+        self.write("codes/os/spectre-nix/CHANGELOG.md", "# Changelog\n")
         self.crate("codes/apps/bhoo-web", "bhoo-web-demo", ["libbhoo", "wisp"])
         self.crate("codes/utils/wisp_remote_viewer", "wisp_remote_viewer", [])
-        self.crate("tools/bhoo-web-debug", "bhoo-web-debug", ["libbhoo", "files", "settings", "calendar", "keyboard", "wisp"])
+        self.crate("tools/bhoo-web-debug", "bhoo-web-debug", ["libbhoo", "files", "settings", "calendar", "keyboard", "wisp", "updater", "wallpaper"])
         # A foreign project that must never be touched.
         self.crate("codes/shiraz-core", "shiraz-core", [])
         lock = self.root / "codes/shiraz-core/Cargo.lock"
@@ -190,7 +192,7 @@ class Engine(unittest.TestCase):
     def test_independent_versions(self):
         self.repo.touch("feat(wisp): shell", "codes/apps/wisp/src/lib.rs")
         self.repo.touch("fix: radio", "codes/apps/keyboard/src/lib.rs")
-        self.repo.touch("feat(os): kernel", "codes/os/specrte-nix-f1/kernel.cfg")
+        self.repo.touch("feat(os): kernel", "codes/os/spectre-nix/kernel.cfg")
         self.repo.touch("docs: only", "codes/apps/files/README.md")
         self.repo.touch("feat: foreign", "codes/shiraz-core/src/lib.rs")
         self.repo.touch("feat: unrelated root", "scripts/other.py")
@@ -207,7 +209,7 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.names(self.run_release(allow_major=True)), {"files": "1.0.0"})
 
     def test_write_single_commit_tags_and_locks(self):
-        self.repo.touch("feat(ui): widgets", "codes/libs/ui/libbhoo/src/lib.rs")
+        self.repo.touch("feat(ui): widgets", "codes/libs/libbhoo/src/lib.rs")
         self.repo.touch("fix(files): bug", "codes/apps/files/src/lib.rs")
         before = self.repo.git("rev-parse", "HEAD")
         result = self.run_release(write=True)
@@ -219,9 +221,9 @@ class Engine(unittest.TestCase):
         for tag in ("libbhoo-v0.2.0", "files-v0.1.1"):
             self.assertEqual(self.repo.git("rev-parse", f"{tag}^{{commit}}"), after)
             self.assertEqual(self.repo.git("cat-file", "-t", tag), "tag")
-        self.assertEqual(self.repo.read("codes/libs/ui/libbhoo/.version"), "0.2.0\n")
+        self.assertEqual(self.repo.read("codes/libs/libbhoo/.version"), "0.2.0\n")
         self.assertEqual(self.repo.read("codes/apps/files/.version"), "0.1.1\n")
-        self.assertIn('version = "0.2.0"', self.repo.read("codes/libs/ui/libbhoo/Cargo.toml"))
+        self.assertIn('version = "0.2.0"', self.repo.read("codes/libs/libbhoo/Cargo.toml"))
         for lock in ("wisp", "calendar", "files", "settings", "keyboard", "bhoo-web"):
             self.assertEqual(self.repo.lock_version(f"codes/apps/{lock}", "libbhoo"), "0.2.0")
         self.assertEqual(self.repo.lock_version("tools/bhoo-web-debug", "libbhoo"), "0.2.0")
@@ -229,12 +231,12 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.repo.lock_version("codes/apps/calendar", "spectre-files"), "0.1.1")
         self.assertEqual(self.repo.lock_version("codes/shiraz-core", "libbhoo"), "0.1.0")
         self.assertEqual(self.repo.git("status", "--porcelain"), "")
-        self.assertIn("[0.2.0]", self.repo.read("codes/libs/ui/libbhoo/CHANGELOG.md"))
+        self.assertIn("[0.2.0]", self.repo.read("codes/libs/libbhoo/CHANGELOG.md"))
         # Everything still resolves with --locked, and the next run has nothing to do.
         self.assertEqual(self.run_release(check=True)["versions"]["libbhoo"], "0.2.0")
         self.assertEqual(self.run_release()["released"], [])
         # Subsequent fix bumps from the tag, not from scratch.
-        self.repo.touch("fix: again", "codes/libs/ui/libbhoo/src/lib.rs")
+        self.repo.touch("fix: again", "codes/libs/libbhoo/src/lib.rs")
         self.assertEqual(self.names(self.run_release(write=True)), {"libbhoo": "0.2.1"})
         self.assertEqual(self.repo.lock_version("codes/apps/wisp", "libbhoo"), "0.2.1")
 
@@ -396,10 +398,10 @@ class Engine(unittest.TestCase):
             self.run_release(before="--evil")
 
     def test_outputs(self):
-        self.repo.touch("feat: a", "codes/libs/ui/libbhoo/src/lib.rs")
+        self.repo.touch("feat: a", "codes/libs/libbhoo/src/lib.rs")
         self.repo.touch("feat: b", "codes/apps/files/src/lib.rs")
         self.repo.touch("fix: c", "codes/apps/calendar/src/lib.rs")
-        self.repo.touch("feat: d", "codes/os/specrte-nix-f1/x")
+        self.repo.touch("feat: d", "codes/os/spectre-nix/x")
         out = release.release_outputs(self.run_release(write=True))
         self.assertEqual(out["sha"], self.repo.git("rev-parse", "HEAD"))
         self.assertEqual(out["any_released"], "true")
@@ -455,19 +457,19 @@ class Engine(unittest.TestCase):
         self.assertEqual(out["check_libbhoo"], "false")
         out = detect("codes/apps/files/src/lib.rs")
         self.assertEqual([a["name"] for a in json.loads(out["check_apps_matrix"])],
-                         ["wisp", "keyboard", "files", "calendar", "bhoo-web"])
-        out = detect("codes/os/specrte-nix-f1/x", "scripts/y.py", "docs/z.md")
+                         ["wisp", "keyboard", "files", "calendar", "wallpaper", "bhoo-web"])
+        out = detect("codes/os/spectre-nix/x", "scripts/y.py", "docs/z.md")
         self.assertEqual((out["check_spectref1"], out["check_scripts"], out["check_landing"]),
                          ("true", "true", "true"))
-        out = detect("codes/libs/ui/libbhoo/src/lib.rs")
+        out = detect("codes/libs/libbhoo/src/lib.rs")
         self.assertEqual(out["check_libbhoo"], "true")
-        self.assertEqual(len(json.loads(out["check_apps_matrix"])), 7)
+        self.assertEqual(len(json.loads(out["check_apps_matrix"])), 9)
         self.assertEqual(json.loads(out["check_apps_matrix"])[0]["manifest"], "codes/apps/wisp/Cargo.toml")
         # read-only: no refs, tags or files changed
         self.assertEqual(self.repo.git("tag", "--list"), "")
         self.assertEqual(self.repo.git("status", "--porcelain"), "")
         out = detect(".github/workflows/x.yml")
-        self.assertEqual(len(json.loads(out["check_apps_matrix"])), 7)
+        self.assertEqual(len(json.loads(out["check_apps_matrix"])), 9)
         with self.assertRaises(release.ReleaseError):
             release.detect_pr(self.repo.root, "--bad", "HEAD")
 
@@ -487,7 +489,7 @@ class Engine(unittest.TestCase):
 class RegistrySanity(unittest.TestCase):
     def test_registry(self):
         self.assertEqual([c.name for c in components.COMPONENTS],
-                         ["libbhoo", "wisp", "keyboard", "settings", "files", "calendar", "spectref1"])
+                         ["libbhoo", "wisp", "keyboard", "settings", "files", "calendar", "updater", "wallpaper", "spectref1"])
         self.assertTrue(all("shiraz-core" not in c.directory for c in components.COMPONENTS))
         self.assertTrue(components.is_landing_path("docs/x.md"))
         self.assertTrue(components.is_landing_path("codes/apps/wisp/README.md"))
@@ -496,10 +498,10 @@ class RegistrySanity(unittest.TestCase):
 
     def test_real_repo_is_consistent(self):
         root = Path(__file__).resolve().parents[1]
-        if not shutil.which("cargo") or not (root / "codes/libs/ui/libbhoo/.version").exists():
+        if not shutil.which("cargo") or not (root / "codes/libs/libbhoo/.version").exists():
             self.skipTest("not a SpectreOS checkout")
         versions, _ = release.verify_versions(root)
-        self.assertEqual(versions["spectref1"], (root / "codes/os/specrte-nix-f1/VERSION").read_text().strip())
+        self.assertEqual(versions["spectref1"], (root / "codes/os/spectre-nix/VERSION").read_text().strip())
 
 
 if __name__ == "__main__":

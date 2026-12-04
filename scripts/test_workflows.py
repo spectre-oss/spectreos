@@ -435,11 +435,19 @@ class ReleaseWorkflowTests(WorkflowFixture):
 
     def test_job_set_and_stage_ordering(self) -> None:
         jobs = self.release["jobs"]
-        self.assertEqual(set(jobs), {"plan-and-version", *STAGE2_JOBS, "deploy-landing"})
+        self.assertEqual(
+            set(jobs),
+            {"plan-and-version", *STAGE2_JOBS, "sync-libbhoo-consumers", "deploy-landing"},
+        )
         self.assertNotIn("needs", jobs["plan-and-version"])
         for name in STAGE2_JOBS:
             self.assertEqual(needs_of(jobs[name]), ["plan-and-version"], name)
             self.assertIn("needs.plan-and-version.outputs.", jobs[name]["if"], name)
+        self.assertEqual(needs_of(jobs["sync-libbhoo-consumers"]), ["plan-and-version", "publish-libbhoo"])
+        self.assertEqual(
+            jobs["sync-libbhoo-consumers"]["if"],
+            "needs.plan-and-version.outputs.publish_libbhoo == 'true'",
+        )
         self.assertEqual(needs_of(jobs["deploy-landing"]), ["plan-and-version", "build-landing"])
         self.assertEqual(
             jobs["deploy-landing"]["if"], "needs.plan-and-version.outputs.deploy_landing == 'true'"
@@ -524,7 +532,14 @@ class ReleaseWorkflowTests(WorkflowFixture):
         }
         self.assertEqual(
             writers,
-            {"plan-and-version", "publish-libbhoo", "release-apps", "release-calendar", "release-spectref1"},
+            {
+                "plan-and-version",
+                "publish-libbhoo",
+                "sync-libbhoo-consumers",
+                "release-apps",
+                "release-calendar",
+                "release-spectref1",
+            },
         )
         for name in STAGE2_JOBS:
             self.assertIn("permissions", self.release["jobs"][name], name)
@@ -551,11 +566,32 @@ class ReleaseWorkflowTests(WorkflowFixture):
         self.assertIn("https://crates.io/api/v1/crates/libbhoo/", publish["run"])  # idempotency check
         self.assertIn("200)", publish["run"])
         self.assertIn("working-directory", publish)
-        self.assertEqual(publish["working-directory"], "codes/libs/ui/libbhoo")
+        self.assertEqual(publish["working-directory"], "codes/libs/libbhoo")
         release_script = scripts[index["publish_release.py"]]
         self.assertIn("--write", release_script)
-        self.assertIn("--changelog codes/libs/ui/libbhoo/CHANGELOG.md", release_script)
+        self.assertIn("--changelog codes/libs/libbhoo/CHANGELOG.md", release_script)
         self.assertNotIn("--asset", release_script)
+
+    def test_sync_libbhoo_consumers(self) -> None:
+        job = self.release["jobs"]["sync-libbhoo-consumers"]
+        self.assertEqual(needs_of(job), ["plan-and-version", "publish-libbhoo"])
+        self.assertEqual(job["if"], "needs.plan-and-version.outputs.publish_libbhoo == 'true'")
+        self.assertEqual(job["concurrency"], {"group": "release-main", "cancel-in-progress": False})
+        self.assertEqual(job["permissions"], {"contents": "write"})
+        self.assertEqual(
+            job["env"]["LIBBHOO_VERSION"],
+            "${{ needs.plan-and-version.outputs.libbhoo_version }}",
+        )
+        (checkout,) = checkout_steps(job)
+        self.assertEqual(checkout["with"]["ref"], "main")
+        self.assertEqual(checkout["with"]["fetch-depth"], "0")
+        self.assertIs(checkout["with"]["submodules"], False)
+        scripts = "\n".join(s.get("run", "") for s in iter_steps(job))
+        self.assertIn("python3 scripts/sync_libbhoo.py", scripts)
+        self.assertIn('--version "$LIBBHOO_VERSION"', scripts)
+        self.assertIn("--write --push", scripts)
+        self.assertNotIn("CARGO_REGISTRY_TOKEN", scripts)
+        self.assertNotIn("cargo publish", scripts)
 
     def test_cargo_token_is_scoped_to_the_crates_publish_step(self) -> None:
         code = strip_yaml_comments(self.release_text)
@@ -607,9 +643,9 @@ class ReleaseWorkflowTests(WorkflowFixture):
         spectref1 = self.release["jobs"]["release-spectref1"]
         self.assertEqual(spectref1["if"], "needs.plan-and-version.outputs.release_spectref1 == 'true'")
         text = "\n".join(s.get("run", "") for s in iter_steps(spectref1))
-        self.assertIn("make -C codes/os/specrte-nix-f1 test", text)
+        self.assertIn("make -C codes/os/spectre-nix test", text)
         self.assertIn("publish_release.py --write", text)
-        self.assertIn("--changelog codes/os/specrte-nix-f1/CHANGELOG.md", text)
+        self.assertIn("--changelog codes/os/spectre-nix/CHANGELOG.md", text)
 
     def test_deploy_landing(self) -> None:
         build_job = self.release["jobs"]["build-landing"]
@@ -619,7 +655,7 @@ class ReleaseWorkflowTests(WorkflowFixture):
         build_uses = [s.get("uses", "") for s in build_steps]
         self.assertIn("actions/upload-pages-artifact@v3", build_uses)
         upload = next(s for s in build_steps if s.get("uses") == "actions/upload-pages-artifact@v3")
-        self.assertEqual(upload["with"]["path"], "landing/dist")
+        self.assertEqual(upload["with"]["path"], "dist/landing")
         scripts = [s.get("run", "") for s in build_steps]
         test_i = next(i for i, s in enumerate(scripts) if s == "npm test")
         build_i = next(i for i, s in enumerate(scripts) if s == "npm run build")
@@ -746,7 +782,7 @@ class PullRequestWorkflowTests(WorkflowFixture):
         ):
             self.assertIn(command, libbhoo)
         self.assertIn("cargo clippy", libbhoo)
-        self.assertIn("make -C codes/os/specrte-nix-f1 test", scripts("spectref1"))
+        self.assertIn("make -C codes/os/spectre-nix test", scripts("spectref1"))
         landing = scripts("landing")
         self.assertIn("npm test", landing)
         self.assertIn("npm run build", landing)

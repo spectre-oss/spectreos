@@ -10,7 +10,7 @@ default-run = "spectre-installer-wayland"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-bhoo = { package = "libbhoo", path = "../../libs/ui/libbhoo", default-features = false }
+bhoo = { package = "libbhoo", path = "../../libs/libbhoo", default-features = false }
 
 [features]
 embedded-ui = []

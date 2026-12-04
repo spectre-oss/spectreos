@@ -5,3 +5,6 @@
 	path = codes/u-boot
 	url = https://github.com/spectre-oss/spectre-uboot.git
 	branch = tauchgang
+[submodule "codes/kernel"]
+	path = codes/kernel
+	url = https://github.com/spectre-oss/spectre-kernel.git

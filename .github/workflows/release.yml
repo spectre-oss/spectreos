@@ -2,10 +2,12 @@ name: Release
 
 # Push-to-main release pipeline.
 #
-# Stage 1 (`plan-and-version`) is the ONLY job that writes to the repository: it detects
-# which components changed, bumps their versions from Conventional Commits, creates ONE
-# release commit plus one tag per component and pushes them atomically.
-# Stage 2 jobs only read the resulting release commit and publish artifacts.
+# Stage 1 (`plan-and-version`) detects which components changed, bumps their versions from
+# Conventional Commits, creates ONE release commit plus one tag per component and pushes
+# them atomically.
+# Stage 2 jobs read the resulting release commit and publish artifacts.
+# Stage 3 (`sync-libbhoo-consumers`) runs after `publish-libbhoo` succeeds to bump the
+# crates.io `libbhoo` dependency and lockfiles across all consumer apps and harnesses.
 #
 # Never add a pull_request trigger here: PR validation lives in pr-checks.yml, which is
 # read-only. codes/shiraz-core is a private-scope submodule and is never checked out.
@@ -151,19 +153,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: codes/libs/ui/libbhoo
+          workspaces: codes/libs/libbhoo
           key: publish-libbhoo
 
       - name: Test libbhoo
-        working-directory: codes/libs/ui/libbhoo
+        working-directory: codes/libs/libbhoo
         run: cargo test --locked --lib
 
       - name: Package libbhoo
-        working-directory: codes/libs/ui/libbhoo
+        working-directory: codes/libs/libbhoo
         run: cargo package --locked
 
       - name: Publish to crates.io (idempotent)
-        working-directory: codes/libs/ui/libbhoo
+        working-directory: codes/libs/libbhoo
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
@@ -193,7 +195,38 @@ jobs:
             --tag "$LIBBHOO_TAG" \
             --version "$LIBBHOO_VERSION" \
             --sha "$RELEASE_SHA" \
-            --changelog codes/libs/ui/libbhoo/CHANGELOG.md
+            --changelog codes/libs/libbhoo/CHANGELOG.md
+
+  sync-libbhoo-consumers:
+    name: Sync libbhoo version in consumers
+    runs-on: ubuntu-latest
+    needs: [plan-and-version, publish-libbhoo]
+    if: needs.plan-and-version.outputs.publish_libbhoo == 'true'
+    concurrency:
+      group: release-main
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      LIBBHOO_VERSION: ${{ needs.plan-and-version.outputs.libbhoo_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          submodules: false
+
+      - name: Require Python 3.11+
+        run: python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Update libbhoo dependency in apps and harnesses
+        run: |
+          python3 scripts/sync_libbhoo.py \
+            --version "$LIBBHOO_VERSION" \
+            --write --push \
+            --name "SpectreOS-CI" --email "ci@spectreos.dev"
 
   release-apps:
     name: Release ${{ matrix.name }}
@@ -339,7 +372,7 @@ jobs:
           submodules: false
 
       - name: Test spectref1
-        run: make -C codes/os/specrte-nix-f1 test
+        run: make -C codes/os/spectre-nix test
 
       - name: Create GitHub Release
         env:
@@ -350,7 +383,7 @@ jobs:
             --tag "$SPECTREF1_TAG" \
             --version "$SPECTREF1_VERSION" \
             --sha "$RELEASE_SHA" \
-            --changelog codes/os/specrte-nix-f1/CHANGELOG.md
+            --changelog codes/os/spectre-nix/CHANGELOG.md
 
   build-landing:
     name: Build landing site
@@ -369,8 +402,8 @@ jobs:
         with:
           node-version: 20
 
-      # `npm test` rebuilds landing/dist (with several base paths), so it must run
-      # BEFORE the final production build that is uploaded.
+      # `npm test` validates temporary builds; run it BEFORE the final production
+      # build that writes `dist/landing` and gets uploaded.
       - name: Test landing site
         working-directory: landing
         run: npm test
@@ -383,7 +416,7 @@ jobs:
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: landing/dist
+          path: dist/landing
 
   deploy-landing:
     name: Deploy landing to GitHub Pages

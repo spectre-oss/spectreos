@@ -4,7 +4,7 @@ on:
     paths:
       - codes/utils/spectre-installer/**
       - codes/libs/libbhoo/**
-      - codes/libs/ui/libbhoo/**
+      - codes/libs/libbhoo/**
       - .github/workflows/installer-release.yml
   workflow_dispatch:
     inputs:

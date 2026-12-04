@@ -74,7 +74,7 @@ jobs:
     if: needs.detect-changes.outputs.check_libbhoo == 'true'
     defaults:
       run:
-        working-directory: codes/libs/ui/libbhoo
+        working-directory: codes/libs/libbhoo
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,7 +86,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: codes/libs/ui/libbhoo
+          workspaces: codes/libs/libbhoo
           key: pr-libbhoo
 
       - name: cargo check
@@ -163,7 +163,7 @@ jobs:
               cargo clippy --locked --manifest-path "$APP_MANIFEST" --features osk
               cargo test --locked --lib --manifest-path "$APP_MANIFEST" --features osk
               ;;
-            settings|files)
+            settings|files|updater|wallpaper)
               cargo check --locked --manifest-path "$APP_MANIFEST" --features wayland
               cargo clippy --locked --manifest-path "$APP_MANIFEST" --features wayland
               cargo test --locked --lib --manifest-path "$APP_MANIFEST" --features wayland
@@ -197,7 +197,7 @@ jobs:
           submodules: false
 
       - name: Test spectref1
-        run: make -C codes/os/specrte-nix-f1 test
+        run: make -C codes/os/spectre-nix test
 
   landing:
     name: Landing site
