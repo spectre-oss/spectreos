@@ -4,6 +4,13 @@ mod usb;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let mode = args.next();
+    if matches!(
+        mode.as_deref().and_then(|s| s.to_str()),
+        Some("--version" | "-V")
+    ) {
+        println!("spectre-installer-wayland v{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if mode.as_deref() == Some(std::ffi::OsStr::new("--extract-sunfish-firmware")) {
         let paths = args.map(std::path::PathBuf::from).collect::<Vec<_>>();
         let [archive, output] = paths.as_slice() else {

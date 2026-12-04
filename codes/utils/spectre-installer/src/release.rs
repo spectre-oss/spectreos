@@ -23,6 +23,8 @@ pub(crate) struct Release {
     pub tag_name: String,
     draft: bool,
     pub(crate) prerelease: bool,
+    #[serde(default)]
+    published_at: String,
     assets: Vec<Asset>,
 }
 
@@ -168,7 +170,7 @@ pub(crate) fn list(include_prereleases: bool) -> Result<Vec<Release>, Error> {
         .call()?;
     let releases: Vec<Release> =
         serde_json::from_reader(response.into_body().into_reader().take(16 * 1024 * 1024))?;
-    Ok(releases
+    let mut filtered: Vec<Release> = releases
         .into_iter()
         .filter(|r| {
             !r.draft
@@ -179,8 +181,10 @@ pub(crate) fn list(include_prereleases: bool) -> Result<Vec<Release>, Error> {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
                 && r.assets.iter().any(|asset| asset.name == "sunfish.json")
         })
-        .take(4)
-        .collect())
+        .collect();
+    filtered.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+    filtered.truncate(4);
+    Ok(filtered)
 }
 
 fn asset(agent: &ureq::Agent, tag: &str, name: &str) -> Result<impl Read + use<>, Error> {

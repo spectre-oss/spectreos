@@ -445,7 +445,7 @@ export function buildPages(env) {
       pb.md(content('releases.md'));
       pb.html(`<section id="spectreos-installer">
         <h2>SpectreOS Installer</h2>
-        <p>Native Linux x86-64 Wayland installer for Pixel 4a. Connect an unlocked phone with compatible U-Boot installed over USB.</p>
+        <p>Native Linux x86-64 Wayland installer for Pixel 4a. Supports keeping your existing U-Boot or optionally installing the verified SpectreOS U-Boot over Fastboot.</p>
         <a id="download-spectre-installer" class="btn" href="${REPO_URL}/releases?q=spectre-installer-&amp;expanded=true">Download the installer from GitHub</a>
         <a class="btn" href="${REPO_URL}/releases?q=sunfish-v&amp;expanded=true">Find Pixel 4a images</a>
       </section>`);

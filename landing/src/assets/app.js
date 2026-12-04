@@ -189,7 +189,7 @@
   if (dataEl) {
     var data = JSON.parse(dataEl.textContent);
     var comps = data.components;
-    var CACHE_KEY = 'spectreos-releases-v1';
+    var CACHE_KEY = 'spectreos-releases-v2';
     var fmtDate = function (s) { try { return new Date(s).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); } catch (e) { return ''; } };
     var fmtSize = function (n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; };
     var compOf = function (tag) {
@@ -208,6 +208,8 @@
         var slim = d.filter(function (r) { return !r.draft; }).map(function (r) {
           return { tag: r.tag_name, name: r.name, url: r.html_url, date: r.published_at || r.created_at, pre: r.prerelease,
             assets: (r.assets || []).map(function (a) { return { name: a.name, url: a.browser_download_url, size: a.size }; }) };
+        }).sort(function (a, b) {
+          return (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0);
         });
         try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), d: slim })); } catch (e) { /* ignore */ }
         return slim;
@@ -229,7 +231,11 @@
             return asset.name === 'spectre-installer-wayland-linux-x86_64';
           });
           installerDownload.href = installerAsset.url;
-          installerDownload.textContent = 'Download Linux x86-64 installer';
+          var verMatch = installerRelease.tag.match(/^spectre-installer-(v[0-9]+\.[0-9]+\.[0-9]+)/);
+          installerDownload.textContent = verMatch
+            ? 'Download Linux x86-64 installer (' + verMatch[1] + ')'
+            : 'Download Linux x86-64 installer';
+          installerDownload.title = installerRelease.tag;
         }
       }
       var latest = {};

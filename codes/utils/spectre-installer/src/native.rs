@@ -85,7 +85,7 @@ pub fn run(
     let mut next_aurora = 0.0_f64;
     window::run_with_background(
         WindowOptions {
-            title: "SpectreOS Installer".into(),
+            title: format!("SpectreOS Installer v{}", env!("CARGO_PKG_VERSION")),
             app_id: Some("org.spectreos.Installer".into()),
             size: [1120, 690],
             font: Some(font),
@@ -578,6 +578,16 @@ impl View {
                 WHITE,
                 TextStyle {
                     align: 1,
+                    ..TextStyle::default()
+                },
+            );
+            f.styled_text(
+                rect(w - 112.0, 19.0, 92.0, 24.0),
+                &format!("v{}", env!("CARGO_PKG_VERSION")),
+                Color(168, 172, 184, 210),
+                TextStyle {
+                    size: 12.0,
+                    align: 2,
                     ..TextStyle::default()
                 },
             );

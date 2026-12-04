@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "spectre-installer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "android-sparse-image",
  "crc32fast",

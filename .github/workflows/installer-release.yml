@@ -20,6 +20,8 @@ permissions:
 
 jobs:
   build:
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     if: >-
       github.event_name == 'pull_request' ||
       (github.ref_name == github.event.repository.default_branch &&
@@ -58,6 +60,13 @@ jobs:
           runtime="$store$package/bin/nix"
           echo "0b47e5f737b6571c9a05c0be5894e03d7a5828ba226d31f49c426b6e3f26755a  $runtime" | sha256sum -c -
           echo "SPECTRE_BUNDLED_NIX=$runtime" >> "$GITHUB_ENV"
+      - name: Read installer version
+        id: version
+        working-directory: codes/utils/spectre-installer
+        run: |
+          ver=$(python3 -c 'import re; text = open("Cargo.toml").read().split("\n[")[0]; print(re.search(r"^version\s*=\s*\"([^\"]+)\"", text, re.M).group(1))')
+          test -n "$ver"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
       - name: Build the installer
         working-directory: codes/utils/spectre-installer
         env:
@@ -105,7 +114,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          INSTALLER_VERSION: ${{ needs.build.outputs.version }}
         run: |
-          tag="spectre-installer-${GITHUB_SHA:0:12}"
+          short_sha="${GITHUB_SHA:0:12}"
+          tag="spectre-installer-v${INSTALLER_VERSION}-${short_sha}"
           if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
-          gh release create "$tag" release/* --target "$GITHUB_SHA" --title "SpectreOS Installer" --notes "Native Wayland installer for Linux x86-64." --latest=false
+          gh release create "$tag" release/* \
+            --target "$GITHUB_SHA" \
+            --title "SpectreOS Installer v${INSTALLER_VERSION} (${short_sha})" \
+            --notes "Native Wayland installer v${INSTALLER_VERSION} (${short_sha}) for Linux x86-64. Includes optional verified Pixel 4a U-Boot installation (built from codes/u-boot), experimental software consent screen, and live timestamped installation logs." \
+            --latest=true
