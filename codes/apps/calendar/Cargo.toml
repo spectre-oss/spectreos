@@ -7,7 +7,7 @@ publish = false
 description = "SpectreOS calendar and event scheduler"
 
 [dependencies]
-bhoo = { package = "libbhoo", path = "../../libs/ui/libbhoo", default-features = false }
+bhoo = { package = "libbhoo", version = "0.2.0", default-features = false }
 spectre-files = { path = "../files" }
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std", "serde"] }
 chrono-tz = { version = "0.10", features = ["serde"] }
@@ -19,3 +19,5 @@ libc = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 iana-time-zone = "0.1"
+[patch.crates-io]
+libbhoo = { path = "../../libs/libbhoo" }
