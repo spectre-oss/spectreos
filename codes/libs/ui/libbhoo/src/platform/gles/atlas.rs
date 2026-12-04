@@ -1,6 +1,6 @@
 use super::{
     GLYPH_ATLAS, IMAGE_ATLAS, Renderer, Result,
-    fonts::{ShapedLine, text_glyph_params},
+    fonts::{ShapedLine, quantize_subpixel_x, text_glyph_params},
 };
 use crate::{DrawCommand, Rect};
 use std::sync::Arc;
@@ -199,11 +199,7 @@ impl Renderer {
                     };
                     for sg in &shaped.glyphs {
                         let px_x = (x + sg.x_offset / scale * draw_factor) * scale;
-                        let sub_bin = if px_size <= 48 {
-                            ((px_x - px_x.floor()) * 4.0).floor().clamp(0.0, 3.0) as u8
-                        } else {
-                            0
-                        };
+                        let (_, sub_bin) = quantize_subpixel_x(px_x, px_size);
                         let key = GlyphKey {
                             font_id: sg.font_id,
                             glyph_id: sg.glyph_id,

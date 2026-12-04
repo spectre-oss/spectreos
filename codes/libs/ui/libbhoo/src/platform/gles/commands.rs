@@ -1,7 +1,7 @@
 use super::{
     ActiveLayer, ITALIC_SHEAR, MAX_LAYER_DEPTH, Renderer, Result,
     atlas::{GlyphKey, clip_glyph},
-    fonts::text_glyph_params,
+    fonts::{quantize_subpixel_x, text_glyph_params},
     geometry::Affine2D,
 };
 use crate::{DrawCommand, Rect};
@@ -510,11 +510,7 @@ impl Renderer {
                         let pen_x = x + sg.x_offset / scale * draw_factor;
                         let pen_y = baseline - sg.y_offset / scale * draw_factor;
                         let px_x = pen_x * scale;
-                        let sub_bin = if px_size <= 48 {
-                            ((px_x - px_x.floor()) * 4.0).floor().clamp(0.0, 3.0) as u8
-                        } else {
-                            0
-                        };
+                        let (ix, sub_bin) = quantize_subpixel_x(px_x, px_size);
                         let key = GlyphKey {
                             font_id: sg.font_id,
                             glyph_id: sg.glyph_id,
@@ -531,12 +527,8 @@ impl Renderer {
                             } else {
                                 0.0
                             };
+                            let sub_x = sub_bin as f32 * 0.25;
                             let (gx, gy) = if snap_1to1 {
-                                let ix = if px_size <= 48 {
-                                    px_x.floor()
-                                } else {
-                                    px_x.round()
-                                };
                                 let iy = (pen_y * scale).round();
                                 (
                                     (ix + glyph.left as f32) / scale,
@@ -544,7 +536,7 @@ impl Renderer {
                                 )
                             } else {
                                 (
-                                    pen_x + glyph.left as f32 / scale * draw_factor,
+                                    pen_x + (glyph.left as f32 - sub_x) / scale * draw_factor,
                                     pen_y + glyph.top as f32 / scale * draw_factor,
                                 )
                             };

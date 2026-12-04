@@ -149,9 +149,11 @@ impl FontFace {
         }
 
         let sub_x = (sub_bin & 3) as f32 * 0.25;
+        let sub_offset = Vector::new(sub_x, 0.0);
         let (bitmap, placement) = Mask::with_scratch(&pen.cmds, scratch)
             .origin(Origin::TopLeft)
-            .offset(Vector::new(sub_x, 0.0))
+            .offset(sub_offset)
+            .render_offset(sub_offset)
             .render();
 
         let (width, height, bitmap) = if synthetic_bold && placement.width > 0 && placement.height > 0 {
@@ -845,6 +847,15 @@ pub(super) fn text_glyph_params(style: TextStyle, scale: f32) -> (u8, u8, bool, 
     )
 }
 
+pub(super) fn quantize_subpixel_x(px_x: f32, px_size: u16) -> (f32, u8) {
+    if px_size <= 48 {
+        let q = (px_x * 4.0).round() as i32;
+        (q.div_euclid(4) as f32, q.rem_euclid(4) as u8)
+    } else {
+        (px_x.round(), 0)
+    }
+}
+
 pub(super) fn is_visible_text_char(c: char) -> bool {
     !c.is_control() && !matches!(c, '\u{00ad}' | '\u{200b}' | '\u{2060}' | '\u{feff}')
 }
@@ -939,5 +950,73 @@ mod tests {
         let bidi = fonts.shape_line("12:30 سلام دنیا", 0, 1, false, 36, &mut buf);
         assert!(!bidi.glyphs.is_empty());
         assert!(bidi.total_advance_px > 20.0);
+    }
+
+    #[test]
+    fn subpixel_phases_preserve_ink_mass_and_advance_centroid() {
+        let Some(font_path) = find_default_primary_font() else {
+            return;
+        };
+        let fonts = FontSet::load(&font_path).expect("load system font");
+        let mut buf = Buffer::new();
+        let shaped = fonts.shape_line("l", 0, 1, false, 16, &mut buf);
+        let sg = &shaped.glyphs[0];
+        let mut scratch = Scratch::new();
+        let mut masses = Vec::new();
+        let mut centroids = Vec::new();
+        for bin in 0..4u8 {
+            let r = fonts
+                .face(sg.font_id)
+                .rasterize_glyph(sg.glyph_id, 16, bin, false, &mut scratch)
+                .expect("rasterize 'l'");
+            let mut mass = 0.0f64;
+            let mut weighted_x = 0.0f64;
+            for y in 0..r.height {
+                for x in 0..r.width {
+                    let a = r.bitmap[y * r.width + x] as f64;
+                    mass += a;
+                    weighted_x += a * (r.left as f64 + x as f64 + 0.5);
+                }
+            }
+            assert!(mass > 0.0);
+            masses.push(mass);
+            centroids.push(weighted_x / mass);
+        }
+        // Every subpixel bin must preserve the glyph's full ink mass (no clipped stems).
+        let base_mass = masses[0];
+        for (bin, &mass) in masses.iter().enumerate() {
+            assert!(
+                (mass - base_mass).abs() / base_mass < 0.08,
+                "bin {bin} ink mass {mass} diverged from bin 0 ({base_mass}): {masses:?}"
+            );
+        }
+        // Subpixel phase must advance the rasterized centroid monotonically by ~0.75 px across
+        // bins 0..3 (individual steps on a ~1px stem vary slightly from discrete pixel centers).
+        for bin in 1..4 {
+            let step = centroids[bin] - centroids[bin - 1];
+            assert!(
+                step > 0.10 && step < 0.42,
+                "bin {bin} centroid step {step:.3} out of range: {centroids:?}"
+            );
+        }
+        let total_shift = centroids[3] - centroids[0];
+        assert!(
+            (total_shift - 0.75).abs() < 0.12,
+            "total centroid shift {total_shift:.3} not ~0.75: {centroids:?}"
+        );
+    }
+
+    #[test]
+    fn quantize_subpixel_x_rounds_to_nearest_quarter_pixel() {
+        assert_eq!(quantize_subpixel_x(10.0, 16), (10.0, 0));
+        assert_eq!(quantize_subpixel_x(10.12, 16), (10.0, 0));
+        assert_eq!(quantize_subpixel_x(10.13, 16), (10.0, 1));
+        assert_eq!(quantize_subpixel_x(10.50, 16), (10.0, 2));
+        assert_eq!(quantize_subpixel_x(10.74, 16), (10.0, 3));
+        assert_eq!(quantize_subpixel_x(10.88, 16), (11.0, 0));
+        assert_eq!(quantize_subpixel_x(-0.25, 16), (-1.0, 3));
+        assert_eq!(quantize_subpixel_x(-0.12, 16), (0.0, 0));
+        assert_eq!(quantize_subpixel_x(10.3, 64), (10.0, 0));
+        assert_eq!(quantize_subpixel_x(10.6, 64), (11.0, 0));
     }
 }
