@@ -339,6 +339,7 @@ struct WaylandAppState {
 
     // Pending actions for main loop
     needs_render: bool,
+    system_font: bhoo::SystemFont,
     needs_sync_visibility: bool,
     needs_resize_surface: bool,
     pending_outputs: Vec<KeyboardOutput>,
@@ -383,6 +384,7 @@ impl WaylandAppState {
             pointer_pos: (0.0, 0.0),
             pointer_down: false,
             needs_render: false,
+            system_font: bhoo::SystemFont::load_session(),
             needs_sync_visibility: start_visible,
             needs_resize_surface: false,
             pending_outputs: Vec::new(),
@@ -488,21 +490,26 @@ impl WaylandAppState {
                     {
                         im.commit_string(text.clone());
                         im.commit(self.im_serial);
-                    } else if text.chars().count() == 1 {
-                        let ch = text.chars().next().unwrap();
-                        if let Some((evdev, need_shift)) = evdev_for_ascii(ch) {
-                            self.send_vk_key(evdev, modifiers, need_shift);
-                        } else {
-                            self.upload_vk_keymap(Some(ch));
-                            self.send_vk_key(UNICODE_FALLBACK_KEYCODE, modifiers, false);
-                        }
                     } else {
-                        for ch in text.chars() {
+                        if !has_ctrl_alt && let Some(srv) = dbus.as_mut() {
+                            srv.emit_commit_text(&text);
+                        }
+                        if text.chars().count() == 1 {
+                            let ch = text.chars().next().unwrap();
                             if let Some((evdev, need_shift)) = evdev_for_ascii(ch) {
                                 self.send_vk_key(evdev, modifiers, need_shift);
                             } else {
                                 self.upload_vk_keymap(Some(ch));
                                 self.send_vk_key(UNICODE_FALLBACK_KEYCODE, modifiers, false);
+                            }
+                        } else {
+                            for ch in text.chars() {
+                                if let Some((evdev, need_shift)) = evdev_for_ascii(ch) {
+                                    self.send_vk_key(evdev, modifiers, need_shift);
+                                } else {
+                                    self.upload_vk_keymap(Some(ch));
+                                    self.send_vk_key(UNICODE_FALLBACK_KEYCODE, modifiers, false);
+                                }
                             }
                         }
                     }
@@ -525,6 +532,19 @@ impl WaylandAppState {
                             im.delete_surrounding_text(byte_len as u32, 0);
                             im.commit(self.im_serial);
                             continue;
+                        }
+                    }
+                    if !self.im_active && let Some(srv) = dbus.as_mut() {
+                        let key_name = match key {
+                            SpecialKey::Backspace => Some("backspace"),
+                            SpecialKey::Enter => Some("enter"),
+                            SpecialKey::Escape => Some("escape"),
+                            SpecialKey::Left => Some("left"),
+                            SpecialKey::Right => Some("right"),
+                            _ => None,
+                        };
+                        if let Some(name) = key_name {
+                            srv.emit_special_key(name);
                         }
                     }
                     let evdev = evdev_for_special(key);
@@ -640,6 +660,13 @@ impl WaylandAppState {
         }
     }
 
+    fn can_render_now(&self) -> bool {
+        self.needs_render
+            && self.surface.as_ref().is_some_and(|s| {
+                s.configured && s.logical_width > 0 && s.logical_height > 0
+            })
+    }
+
     fn render_if_ready(&mut self, egl_rt: &mut EglRuntime) {
         if !self.needs_render {
             return;
@@ -664,6 +691,7 @@ impl WaylandAppState {
             let Ok(win) = WlEglSurface::new(surf.wl_surface.id(), phys_w as i32, phys_h as i32)
             else {
                 eprintln!("spectre-keyboard: WlEglSurface::new failed");
+                self.needs_render = false;
                 return;
             };
             let egl_surf = unsafe {
@@ -678,6 +706,7 @@ impl WaylandAppState {
                 eprintln!("spectre-keyboard: eglCreateWindowSurface failed: 0x{:x}", unsafe {
                     egl::eglGetError()
                 });
+                self.needs_render = false;
                 return;
             }
             surf.egl_window = Some(win);
@@ -703,6 +732,7 @@ impl WaylandAppState {
                 == egl::EGL_FALSE
             {
                 eprintln!("spectre-keyboard: eglMakeCurrent failed: 0x{:x}", egl::eglGetError());
+                self.needs_render = false;
                 return;
             }
             egl::eglSwapInterval(egl_rt.display, 0);
@@ -717,6 +747,7 @@ impl WaylandAppState {
             height: surf.logical_height as f32,
         };
         self.engine.render(bounds, &mut self.commands);
+        self.system_font.resolve_commands(&mut self.commands);
 
         let effective_scale = phys_w as f32 / surf.logical_width as f32;
         if let Err(err) = egl_rt
@@ -1262,6 +1293,7 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
         state.virtual_keyboard.is_some()
     );
 
+    let mut next_font_check = 0.0;
     while !state.should_exit {
         // 1. Drain D-Bus events.
         if let Some(ref mut srv) = dbus {
@@ -1307,6 +1339,14 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
         if state.needs_resize_surface {
             state.apply_resize_if_needed();
         }
+        if state.surface.is_some() && now >= next_font_check {
+            next_font_check = now + 1.0;
+            let font = bhoo::SystemFont::load_session();
+            if state.system_font != font {
+                state.system_font = font;
+                state.needs_render = true;
+            }
+        }
         state.render_if_ready(&mut egl_rt);
 
         // 5. Flush Wayland requests and sleep in poll() until Wayland, D-Bus, or timer wakes us.
@@ -1314,7 +1354,7 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
         event_queue
             .dispatch_pending(&mut state)
             .map_err(|e| format!("Wayland dispatch error: {e}"))?;
-        if state.needs_render || state.needs_sync_visibility || !state.pending_outputs.is_empty() {
+        if state.can_render_now() || state.needs_sync_visibility || !state.pending_outputs.is_empty() {
             continue;
         }
 
@@ -1323,7 +1363,11 @@ pub fn run_daemon(options: DaemonOptions) -> Result<(), String> {
             .as_ref()
             .map(|g| std::os::fd::AsRawFd::as_raw_fd(&g.connection_fd()));
 
-        let timeout_ms: c_int = match state.engine.next_timer_deadline() {
+        let mut deadline = state.engine.next_timer_deadline();
+        if state.surface.is_some() {
+            deadline = Some(deadline.unwrap_or(next_font_check).min(next_font_check));
+        }
+        let timeout_ms: c_int = match deadline {
             Some(deadline) => {
                 let rem = ((deadline - state.now_secs()) * 1000.0).ceil();
                 (rem as c_int).clamp(1, 500)

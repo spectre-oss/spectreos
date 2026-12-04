@@ -20,7 +20,7 @@ osk = [
 preview = ["bhoo/wayland"]
 
 [dependencies]
-bhoo = { package = "libbhoo", path = "../../libs/ui/libbhoo", default-features = false }
+bhoo = { package = "libbhoo", version = "0.2.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wayland-client = { version = "0.31", optional = true }
@@ -33,6 +33,9 @@ libc = { version = "0.2", optional = true }
 [[bin]]
 name = "spectre-keyboard"
 path = "src/main.rs"
+
+[patch.crates-io]
+libbhoo = { path = "../../libs/libbhoo" }
 
 [profile.dev]
 debug = 0

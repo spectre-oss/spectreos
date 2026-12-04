@@ -788,6 +788,42 @@ impl OskDbusServer {
             sd_bus_flush(self.bus);
         }
     }
+
+    /// Emit `org.spectreos.OSK0.CommitText(s)` so compositor-internal text fields
+    /// (e.g. Wisp app drawer search) receive UTF-8 / Farsi input when no Wayland
+    /// `zwp_text_input_v3` client has focus.
+    pub fn emit_commit_text(&mut self, text: &str) {
+        self.emit_str_signal(c"CommitText", text);
+    }
+
+    /// Emit `org.spectreos.OSK0.SpecialKey(s)` (`"backspace"`, `"enter"`, etc.)
+    /// for compositor-internal text fields.
+    pub fn emit_special_key(&mut self, key: &str) {
+        self.emit_str_signal(c"SpecialKey", key);
+    }
+
+    fn emit_str_signal(&mut self, member: &CStr, payload: &str) {
+        let Ok(c_payload) = CString::new(payload) else {
+            return;
+        };
+        let mut msg: *mut SdBusMessage = ptr::null_mut();
+        unsafe {
+            if sd_bus_message_new_signal(
+                self.bus,
+                &mut msg,
+                c"/org/spectreos/OSK0".as_ptr(),
+                c"org.spectreos.OSK0".as_ptr(),
+                member.as_ptr(),
+            ) >= 0
+                && !msg.is_null()
+            {
+                sd_bus_message_append_basic(msg, b's' as c_char, c_payload.as_ptr().cast());
+                sd_bus_send(self.bus, msg, ptr::null_mut());
+                sd_bus_message_unref(msg);
+                sd_bus_flush(self.bus);
+            }
+        }
+    }
 }
 
 impl Drop for OskDbusServer {

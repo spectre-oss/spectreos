@@ -1,6 +1,6 @@
 # SpectreOS Keyboard (`spectre-keyboard`)
 
-Default standalone on-screen keyboard for SpectreOS, written in Rust and rendered with [`libbhoo`](../../libs/ui/libbhoo/README.md).
+Default standalone on-screen keyboard for SpectreOS, written in Rust and rendered with [`libbhoo`](../../libs/libbhoo/README.md).
 
 ## Features
 

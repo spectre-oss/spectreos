@@ -100,7 +100,7 @@ fn text_style(size: f32, weight: u16, align: u8) -> TextStyle {
         padding: 0.0,
         letter_spacing: 0.0,
         italic: false,
-        family: FontFamily::Sans,
+        family: FontFamily::System,
     }
 }
 

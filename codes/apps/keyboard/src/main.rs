@@ -189,7 +189,7 @@ fn run_preview(initial_layout: LayoutId) -> Result<(), Box<dyn std::error::Error
                     padding: 0.0,
                     letter_spacing: 0.0,
                     italic: false,
-                    family: FontFamily::Sans,
+                    family: FontFamily::System,
                 },
             );
 
