@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout key target patterns",
+  "component": "motion-layout",
+  "purpose": "Check that one MotionScene opacity key applies to multiple views with matching constraint tags.",
+  "changes": "A shared regex target gives the caption and orange marker the same opacity key. Their stagger makes each reach it at a different shared progress.",
+  "steps": [
+    "Scrub to about 38%. The caption should be faint while the orange marker is still brighter.",
+    "Scrub to about 63%. The caption should be fully visible and the marker should be faint.",
+    "Scrub to 100%. Both should return to full opacity.",
+    "Choose OK if both views fade in that order. If you choose Reject, describe what you saw."
+  ],
+  "expected": "The same XML key fades both tagged views on their own timelines.",
+  "limits": "This reviews a simple regex with two matching tags. Java-only regex syntax and device rendering are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#keyframe-target-patterns",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/KeyFrames.java", "local": "context/reference-sources/androidx-motionlayout/KeyFrames.java", "license": "Apache-2.0", "scope": "Matching key targets against constraint tags"}
+  ],
+  "validation": [
+    "The importer test verified two matches, no partial match, and invalid-regex handling. Focused Rust MotionLayout tests passed.",
+    "Chromium confirmed both matched views reach 20% opacity at their respective keyed times."
+  ]
+}

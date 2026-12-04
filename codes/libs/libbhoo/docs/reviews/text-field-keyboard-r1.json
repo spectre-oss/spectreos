@@ -1,0 +1,29 @@
+{
+  "title": "Text fields request the keyboard",
+  "component": "text-field",
+  "purpose": "Check that an enabled Bhoo text field requests keyboard input on each completed tap.",
+  "changes": "The shared Bhoo input service reports a field ID and bounds to its host. Wisp uses that request to open the on-screen keyboard.",
+  "steps": [
+    "Tap Name. Check that Keyboard requests increases by one.",
+    "Enter text in Name and check the character count.",
+    "Tap outside Name and check that the request count stays the same.",
+    "Tap Name again and check that the request count increases by one.",
+    "Choose OK if the field behaves as described, or choose Reject and explain what happened."
+  ],
+  "expected": "The counter increases once per completed tap on the field. Typing changes the text without emitting extra requests.",
+  "limits": "This Bhoo-only webxdc shows the request and uses the browser's text input. Wisp's on-screen keyboard was checked separately in Webdebug.",
+  "documentation": "codes/libs/libbhoo/docs/components/text-field.md",
+  "references": [
+    {
+      "url": "https://github.com/material-components/material-components-android/blob/66b0eeb53afeb6025ffbbd37734b08e5bce197ed/lib/java/com/google/android/material/textfield/TextInputEditText.java",
+      "local": "context/reference-sources/material-android/lib/java/com/google/android/material/textfield/TextInputEditText.java",
+      "license": "Apache-2.0",
+      "scope": "Reference for host text input integration. Bhoo implements its own event API."
+    }
+  ],
+  "validation": [
+    "Rust regression covers enabled text fields, disabled fields, buttons and one-shot consumption.",
+    "Chromium Webdebug opened the keyboard from Contacts search and entered a character using a soft key.",
+    "The mock Wi-Fi Webdebug test passed through password entry and connection."
+  ]
+}

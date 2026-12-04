@@ -1,0 +1,37 @@
+[package]
+name = "libbhoo-wayland"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Native SpectreOS Wayland platform runtime for libbhoo (EGL 1.5 + GLES 3.0, xdg_toplevel, zwlr_layer_shell_v1, fractional scale, text-input-v3)"
+repository = "https://github.com/spectre-oss/spectreos"
+homepage = "https://spectre-oss.github.io/spectreos/"
+readme = "README.md"
+keywords = ["wayland", "gui", "gles", "layer-shell", "spectreos"]
+categories = ["gui", "graphics"]
+
+[lib]
+name = "bhoo_wayland"
+
+[features]
+default = ["layer-shell"]
+layer-shell = ["dep:wayland-protocols-wlr"]
+
+[dependencies]
+bhoo = { package = "libbhoo", version = "0.2.0", default-features = false, features = ["gles"] }
+libc = "0.2"
+wayland-client = "0.31"
+wayland-egl = "0.32"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"], optional = true }
+
+[patch.crates-io]
+libbhoo = { path = "../libbhoo" }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

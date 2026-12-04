@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout staggered children",
+  "component": "motion-layout",
+  "purpose": "Check that MotionScene stagger advances two children on different timelines.",
+  "changes": "The caption advances first. The button waits through the first half of the transition.",
+  "steps": [
+    "Set Progress to 25%. The caption should be moving and partly visible while the button stays at the upper left.",
+    "Set Progress to 50%. The caption should be at its final position, while the button still waits.",
+    "Set Progress to 75%. The button should now be partway along its curved path.",
+    "Choose OK if the children move in that order. If you choose Reject, describe the progress and what you saw."
+  ],
+  "expected": "The children use different start times and reach the same final state at 100%.",
+  "limits": "This visual review uses positive coordinate-based stagger. It does not exercise explicit weight ordering or compare device visuals.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#transition-stagger",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/MotionLayout.java", "local": "context/reference-sources/androidx-motionlayout/MotionLayout.java", "license": "Apache-2.0", "scope": "Automatic and explicit stagger ordering"}
+  ],
+  "validation": [
+    "Focused Rust tests passed, including delayed button movement and earlier caption transform.",
+    "Chromium confirmed separate timelines at 0%, 25%, 50%, 75%, and 100%."
+  ]
+}

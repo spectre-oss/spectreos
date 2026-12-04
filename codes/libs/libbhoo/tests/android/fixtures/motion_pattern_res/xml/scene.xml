@@ -1,0 +1,49 @@
+<MotionScene xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
+    <Transition android:id="@+id/move" app:constraintSetStart="@id/start" app:constraintSetEnd="@id/end" app:duration="300" app:motionInterpolator="linear">
+        <KeyFrameSet>
+            <KeyPosition app:motionTarget="@id/moving" app:framePosition="40" app:percentX="0.3"><CustomAttribute app:attributeName="glow" app:customFloatValue="77" /></KeyPosition>
+            <KeyAttribute app:motionTarget="@id/moving" app:framePosition="50" android:alpha="0.2" />
+            <KeyAttribute app:motionTarget="@id/moving" app:framePosition="50" android:alpha="0.8" />
+            <KeyAttribute app:motionTarget="@id/moving" app:framePosition="50"><CustomAttribute app:attributeName="glow" app:customFloatValue="2" /></KeyAttribute>
+            <KeyAttribute app:motionTarget="@id/moving" app:framePosition="50"><CustomAttribute app:attributeName="glow" app:customFloatValue="8" /></KeyAttribute>
+            <KeyTrigger app:motionTarget="@id/moving" app:framePosition="25" app:triggerId="@+id/glow_seed"><CustomAttribute app:attributeName="glow" app:customFloatValue="20" /></KeyTrigger>
+            <KeyTrigger app:motionTarget="@id/moving" app:framePosition="50" app:triggerId="@+id/glow_overlap"><CustomAttribute app:attributeName="glow" app:customFloatValue="99" /></KeyTrigger>
+            <KeyTimeCycle app:motionTarget="@id/moving" app:framePosition="50" app:waveShape="triangle" app:wavePeriod="1"><CustomAttribute app:attributeName="pulse" app:customFloatValue="2" /></KeyTimeCycle>
+            <KeyTimeCycle app:motionTarget="@id/moving" app:framePosition="50" app:waveShape="cos" app:wavePeriod="1"><CustomAttribute app:attributeName="pulse" app:customFloatValue="8" /></KeyTimeCycle>
+            <KeyTimeCycle app:motionTarget="@id/moving" app:framePosition="0" app:curveFit="linear" app:wavePeriod="0" app:waveOffset="0dp" android:translationY="0dp" />
+            <KeyTimeCycle app:motionTarget="@id/moving" app:framePosition="50" app:curveFit="linear" app:wavePeriod="0" app:waveOffset="10dp" android:translationY="0dp" />
+            <KeyTimeCycle app:motionTarget="@id/moving" app:framePosition="100" app:curveFit="linear" app:wavePeriod="0" app:waveOffset="0dp" android:translationY="0dp" />
+            <KeyTimeCycle app:motionTarget="@id/moving" app:framePosition="50" app:waveShape="cos" app:wavePeriod="1" android:translationX="2dp" />
+            <KeyTimeCycle app:motionTarget="@id/moving" app:framePosition="50" app:waveShape="sin" app:wavePeriod="1" android:translationX="8dp" />
+            <KeyCycle app:motionTarget="cycle_target" app:framePosition="25" app:waveShape="cos" app:wavePeriod="1" android:rotation="10" />
+            <KeyCycle app:motionTarget="@id/moving" app:framePosition="75" app:waveShape="sin" app:wavePeriod="1" android:rotation="10" />
+            <KeyCycle app:motionTarget="@id/moving" app:framePosition="50" app:wavePeriod="1"><CustomAttribute app:attributeName="duplicateWave" app:customFloatValue="2" /></KeyCycle>
+            <KeyCycle app:motionTarget="@id/moving" app:framePosition="50" app:wavePeriod="1"><CustomAttribute app:attributeName="duplicateWave" app:customFloatValue="8" /></KeyCycle>
+            <KeyCycle app:motionTarget="@id/moving" app:framePosition="0" app:wavePeriod="1"><CustomAttribute app:attributeName="partialWave" app:customFloatValue="1" /></KeyCycle>
+            <KeyCycle app:motionTarget="@id/moving" app:framePosition="25" app:wavePeriod="1"><CustomAttribute app:attributeName="partialWave" app:customFloatValue="2" /></KeyCycle>
+            <KeyCycle app:motionTarget="@id/moving" app:framePosition="25" app:wavePeriod="1"><CustomAttribute app:attributeName="partialWave" app:customFloatValue="8" /></KeyCycle>
+            <KeyCycle app:motionTarget="@id/moving" app:framePosition="50" app:wavePeriod="1"><CustomAttribute app:attributeName="partialWave" app:customFloatValue="4" /></KeyCycle>
+            <KeyCycle app:motionTarget="@id/moving" app:framePosition="75" app:wavePeriod="1"><CustomAttribute app:attributeName="partialWave" app:customFloatValue="6" /></KeyCycle>
+            <KeyCycle app:motionTarget="@id/moving" app:framePosition="100" app:wavePeriod="1"><CustomAttribute app:attributeName="partialWave" app:customFloatValue="3" /></KeyCycle>
+            <KeyTrigger app:motionTarget="selected" app:framePosition="50" app:triggerId="@+id/dynamic_pattern" />
+        </KeyFrameSet>
+    </Transition>
+    <ViewTransition android:id="@+id/overlap" app:motionTarget="@id/moving" app:viewTransitionMode="noState" app:duration="1000">
+        <KeyFrameSet>
+            <KeyAttribute app:motionTarget="@id/moving" app:framePosition="50" android:translationY="99dp" />
+            <KeyAttribute app:motionTarget="never_matches" app:framePosition="50" android:rotation="30"><CustomAttribute app:attributeName="vtGlow" app:customFloatValue="2" /></KeyAttribute>
+            <KeyAttribute app:framePosition="50" android:rotation="60"><CustomAttribute app:attributeName="vtGlow" app:customFloatValue="8" /></KeyAttribute>
+            <KeyTimeCycle app:framePosition="50" app:waveShape="cos" app:wavePeriod="1" android:translationX="3dp"><CustomAttribute app:attributeName="vtPulse" app:customFloatValue="2" /></KeyTimeCycle>
+            <KeyTimeCycle app:framePosition="50" app:waveShape="cos" app:wavePeriod="1" android:translationX="9dp"><CustomAttribute app:attributeName="vtPulse" app:customFloatValue="8" /></KeyTimeCycle>
+            <KeyCycle app:framePosition="50" app:wavePeriod="1"><CustomAttribute app:attributeName="vtDuplicate" app:customFloatValue="2" /></KeyCycle>
+            <KeyCycle app:framePosition="50" app:wavePeriod="1"><CustomAttribute app:attributeName="vtDuplicate" app:customFloatValue="8" /></KeyCycle>
+        </KeyFrameSet>
+    </ViewTransition>
+    <ConstraintSet android:id="@+id/start">
+        <Constraint android:id="@id/moving" android:layout_width="40dp" android:layout_height="40dp" android:layout_marginStart="10dp" app:layout_constraintStart_toStartOf="parent" app:layout_constraintTop_toTopOf="parent" />
+        <Constraint android:id="@id/other" android:layout_width="30dp" android:layout_height="30dp" app:layout_constraintStart_toStartOf="parent" app:layout_constraintTop_toTopOf="parent" />
+    </ConstraintSet>
+    <ConstraintSet android:id="@+id/end" app:deriveConstraintsFrom="@id/start">
+        <ConstraintOverride app:motionTarget="@id/moving" android:layout_marginStart="100dp" />
+    </ConstraintSet>
+</MotionScene>

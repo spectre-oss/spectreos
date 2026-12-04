@@ -1,0 +1,6 @@
+gone=false goneMargin=-2147483648 targetTop=100 baseline=105
+gone=true goneMargin=-2147483648 targetTop=0 baseline=6
+gone=true goneMargin=7 targetTop=0 baseline=8
+guideline=100 baseline=105
+EXCEPTION : java.lang.NullPointerException: Cannot invoke "androidx.constraintlayout.core.widgets.ConstraintAnchor.isConnected()" because "opposite" is null
+barrier=0 baseline=20

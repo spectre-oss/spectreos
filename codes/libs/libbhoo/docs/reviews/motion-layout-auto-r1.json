@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout automatic playback",
+  "component": "motion-layout",
+  "purpose": "Check that an imported XML autoTransition starts when the scene reaches its starting endpoint.",
+  "changes": "The scene declares animateToEnd. Bhoo starts playback on load and when the scene returns to the start.",
+  "steps": [
+    "Open the preview and watch it expand without tapping.",
+    "Tap Collapse. Wait for 0%. The preview should expand again without a second tap.",
+    "If reduced motion is enabled, the preview should settle at the end immediately.",
+    "Choose OK if this works. If you choose Reject, describe which step failed."
+  ],
+  "expected": "The scene automatically leaves its starting endpoint and stops at the end.",
+  "limits": "This checks animateToEnd in a single transition. Multiple-transition chaining and Android-device visuals are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#automatic-transitions",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/MotionScene.java", "local": "context/reference-sources/androidx-motionlayout/MotionScene.java", "license": "Apache-2.0", "scope": "Automatic transition endpoint rules"}
+  ],
+  "validation": [
+    "Focused Rust tests verified startup, progress advancement, and reduced motion.",
+    "Chromium confirmed playback on load and after Collapse, plus reduced-motion settling."
+  ]
+}

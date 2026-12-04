@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout endpoint visibility",
+  "component": "motion-layout",
+  "purpose": "Check that MotionScene visibility controls when a caption is drawn and tappable.",
+  "changes": "The scene marks the caption invisible at the start and visible at the end. MotionLayout supplies the fade and removes the hidden hit target.",
+  "steps": [
+    "At 0%, look below the button. No caption should be visible.",
+    "Set Progress to 25%. The caption should appear partway through its fade.",
+    "Set Progress to 100%. Tap the visible Expanded caption. It should jump back and disappear.",
+    "Choose OK if these steps work. If you choose Reject, describe the step and what you saw."
+  ],
+  "expected": "The caption is absent at the start, fades in between states and is tappable at the end.",
+  "limits": "This review covers invisible-to-visible in normal visibility mode. Gone layout geometry and Android-device visuals are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#endpoint-visibility",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/MotionController.java", "local": "context/reference-sources/androidx-motionlayout/MotionController.java", "license": "Apache-2.0", "scope": "Endpoint and intermediate visibility"}
+  ],
+  "validation": [
+    "Focused importer and Rust tests passed.",
+    "Chromium confirmed the caption is absent from paint and hit targets at the start, appears during motion, and responds at the end."
+  ]
+}

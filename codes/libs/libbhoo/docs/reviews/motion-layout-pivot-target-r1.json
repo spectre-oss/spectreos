@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout pivot target",
+  "component": "motion-layout",
+  "purpose": "Check that a button can rotate around another view's center.",
+  "changes": "The starting ConstraintSet uses the orange marker as the button's transformPivotTarget.",
+  "steps": [
+    "Scrub from about 63% to 75%. The button should tilt clockwise around the orange marker.",
+    "Scrub toward 88%. The button moves to the right while its rotation still uses the marker as the pivot.",
+    "Return to 75% and verify that the same pose returns.",
+    "Choose OK if the motion matches. If you choose Reject, describe what you saw."
+  ],
+  "expected": "The button's rotation follows the orange marker's center during the transition.",
+  "limits": "This checks a stationary direct-child pivot target. Moving target order and Android-device comparison are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#pivot-targets",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/MotionController.java", "local": "context/reference-sources/androidx-motionlayout/MotionController.java", "license": "Apache-2.0", "scope": "Start-state pivot target and pivot center"}
+  ],
+  "validation": [
+    "Focused importer and Rust tests passed, including marker-centered transform origin and angle.",
+    "Chromium checked the painted pivot at three positions."
+  ]
+}

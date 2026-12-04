@@ -1,0 +1,23 @@
+{
+  "title": "MotionLayout scene easing",
+  "component": "motion-layout",
+  "purpose": "Check that imported MotionScene easing changes both the visible position and the tap target.",
+  "changes": "The importer accepts built-in and cubic easing curves. This preview uses the Android easeIn setting.",
+  "steps": [
+    "Drag Progress to 50%. The button should still be near the upper-left, about one-quarter along its path.",
+    "Drag Progress to 75%. The button should now be a little over halfway along its path.",
+    "Return to 50% and tap the visible button. It should animate to the end.",
+    "Choose OK if the eased motion and tap work. If you choose Reject, describe which step failed."
+  ],
+  "expected": "The button starts moving slowly and travels farther during the second half. Its tap target follows its visible bounds.",
+  "limits": "The visual review exercises easeIn in one scene. Other interpolators received importer checks. Android-device visuals and interpolation resources are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#scene-interpolators",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/core/src/main/java/androidx/constraintlayout/core/motion/utils/Easing.java", "local": "context/reference-sources/androidx-motionlayout/Easing.java", "license": "Apache-2.0", "scope": "Curve presets"}
+  ],
+  "validation": [
+    "Importer accepted 11 curve configurations and rejected three malformed configurations.",
+    "Focused Rust tests verified eased geometry, opacity, click dispatch, reversal, and reduced motion.",
+    "Mobile-width Chromium verified the rendered position at 25%, 50%, and 75% and a tap at the eased position."
+  ]
+}

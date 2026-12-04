@@ -1,0 +1,27 @@
+{
+  "title": "Carousel custom swatch pages",
+  "component": "carousel",
+  "purpose": "Check horizontal paging on a carousel with interactive color swatches.",
+  "changes": "The Bhoo carousel now renders custom viewport-wide pages. Pages follow horizontal dragging and snap on release. The drag cancels swatch activation.",
+  "steps": [
+    "Open Palette pages in the demo and swipe left across the color row. Page 2 should settle into view, and the selected color should stay unchanged.",
+    "Swipe right to return to Page 1. Try a very short drag and release. The page should return to its original position.",
+    "Tap a swatch and check that its name appears below the page indicator. Tap the page indicator to go to the next page.",
+    "Choose OK if those actions work. If you choose Reject, describe the failing gesture and what you saw."
+  ],
+  "expected": "Each deliberate swipe moves one page. The row slides during the drag, the indicator follows the committed page, and taps still activate swatches.",
+  "limits": "This checks left-to-right custom pages using the shared Bhoo carousel. It does not test Android pager physics or Wallpaper app settings persistence.",
+  "documentation": "codes/libs/libbhoo/docs/components/carousel.md",
+  "references": [
+    {
+      "url": "https://android.googlesource.com/platform/packages/apps/ThemePicker/+/01c2f9e3a536c0f6a0f5ec4ba4a491e44a4e5d76/src/com/android/customization/model/color/ColorSectionController.java",
+      "local": "context/reference-repos/aosp-theme-picker/src/com/android/customization/model/color/ColorSectionController.java",
+      "license": "Apache-2.0",
+      "scope": "Reference for swatch pages and the page indicator. Bhoo uses its own drag and snap code."
+    }
+  ],
+  "validation": [
+    "Rust carousel regression verifies that dragging changes pages without triggering a swatch, taps still select, and cancellation and vertical drags preserve the current page.",
+    "Chromium webdebug verified that the Wallpaper & style swatches change from Page 1 to Page 2 and back."
+  ]
+}

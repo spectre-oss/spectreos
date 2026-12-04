@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout per-key arcs",
+  "component": "motion-layout",
+  "purpose": "Check that an XML position key changes how the button leaves the waypoint.",
+  "changes": "The button approaches its key on a vertical-start arc and leaves on a horizontal-start arc.",
+  "steps": [
+    "Scrub from 50% to 75%. Watch the button move mostly downward toward the waypoint.",
+    "Scrub from 75% to 90%. The button should move mostly right with little change in height at first.",
+    "Scrub back through 75% and confirm that the button returns along the same two segments.",
+    "Choose OK if those steps match. If you choose Reject, describe what happened."
+  ],
+  "expected": "The keyed waypoint stays fixed and the two segments follow their own arc directions.",
+  "limits": "This review exercises a vertical-to-horizontal segment override. It does not cover per-key easing or device visuals.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#per-key-path-arcs",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/core/src/main/java/androidx/constraintlayout/core/motion/utils/ArcCurveFit.java", "local": "context/reference-sources/androidx-motionlayout/ArcCurveFit.java", "license": "Apache-2.0", "scope": "Segment mode ordering and sampling"}
+  ],
+  "validation": [
+    "Rust matched compiled AndroidX reference coordinates on both segments.",
+    "Mobile-width Chromium matched both samples and the shared key."
+  ]
+}

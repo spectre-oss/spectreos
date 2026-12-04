@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout spline easing",
+  "component": "motion-layout",
+  "purpose": "Check the slowdown and catch-up from AndroidX spline easing.",
+  "changes": "The start-state Motion section uses spline(0,0.2,0.2,1).",
+  "steps": [
+    "Scrub slowly from 61% to 64%. The button should barely move.",
+    "Continue to 75%. The button should catch up and reach its waypoint.",
+    "Scrub backward to verify that the same progress yields the same position.",
+    "Choose OK if the motion matches. If you choose Reject, describe what you saw."
+  ],
+  "expected": "The button slows near the middle of the incoming arc and still reaches the waypoint.",
+  "limits": "This visual review exercises one start-state spline. Android-device visuals are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#spline-easing",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/core/src/main/java/androidx/constraintlayout/core/motion/utils/StepCurve.java", "local": "context/reference-sources/androidx-motionlayout/StepCurve.java", "license": "Apache-2.0", "scope": "Spline samples and endpoint tangent construction"}
+  ],
+  "validation": [
+    "Rust matched five interior samples from the compiled AndroidX StepCurve.",
+    "Chromium verified the plateau and waypoint."
+  ]
+}

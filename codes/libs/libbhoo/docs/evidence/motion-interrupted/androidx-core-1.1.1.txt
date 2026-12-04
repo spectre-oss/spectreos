@@ -1,0 +1,5 @@
+0.00: 80,30 60x40 rotation=30.00 tx=12.00 scaleX=1.25
+0.25: 110,43 70x45 rotation=45.00 tx=17.00 scaleX=1.13
+0.50: 140,55 80x50 rotation=60.00 tx=22.00 scaleX=1.00
+0.75: 170,68 90x55 rotation=75.00 tx=27.00 scaleX=0.88
+1.00: 200,80 100x60 rotation=90.00 tx=32.00 scaleX=0.75

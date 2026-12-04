@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout start-state easing",
+  "component": "motion-layout",
+  "purpose": "Check that a starting ConstraintSet can shape the motion before a position key.",
+  "changes": "The button's initial Motion section adds a slow start to the first moving segment. The key still owns its outgoing segment.",
+  "steps": [
+    "Scrub to about 63%. The button should have traveled roughly a quarter of the incoming arc.",
+    "Scrub to 75% to locate the waypoint. It should stay in the same place.",
+    "Scrub to about 88%. The outgoing segment should still use its own slow start.",
+    "Choose OK if the motion matches. If you choose Reject, describe what you saw."
+  ],
+  "expected": "The start-state easing controls the incoming segment and hands off at the key.",
+  "limits": "This reviews a cubic start-state curve in one scene. Step and Schlick curves and device visuals are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#per-key-easing",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/MotionPaths.java", "local": "context/reference-sources/androidx-motionlayout/MotionPaths.java", "license": "Apache-2.0", "scope": "Initial ConstraintSet easing"}
+  ],
+  "validation": [
+    "Focused Rust and importer checks passed.",
+    "Chromium matched the incoming sample, fixed waypoint, and unchanged outgoing sample."
+  ]
+}

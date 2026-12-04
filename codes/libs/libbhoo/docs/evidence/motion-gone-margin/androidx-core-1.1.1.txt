@@ -1,0 +1,1 @@
+goneMargin=-20 => gone.x=200 item.x=180 margin=-20

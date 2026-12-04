@@ -1,0 +1,24 @@
+[package]
+name = "spectre-sdk"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Core SpectreOS OS services SDK (XDG paths, Freedesktop Desktop Entries, Notifications, OSK D-Bus control, and Wisp theme/settings sync)"
+repository = "https://github.com/spectre-oss/spectreos"
+homepage = "https://spectre-oss.github.io/spectreos/"
+readme = "README.md"
+keywords = ["spectreos", "freedesktop", "xdg", "dbus", "desktop"]
+categories = ["os::linux-apis"]
+
+[lib]
+name = "spectre_sdk"
+
+[dependencies]
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

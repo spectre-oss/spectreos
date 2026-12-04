@@ -1,0 +1,4 @@
+<androidx.constraintlayout.motion.widget.MotionLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:id="@+id/motion" android:layout_width="match_parent" android:layout_height="match_parent" app:layoutDescription="@xml/scene">
+    <View android:id="@+id/moving" android:layout_width="40dp" android:layout_height="40dp" app:layout_constraintTag="cycle_target" />
+    <View android:id="@+id/other" android:layout_width="30dp" android:layout_height="30dp" />
+</androidx.constraintlayout.motion.widget.MotionLayout>

@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout per-key easing",
+  "component": "motion-layout",
+  "purpose": "Check that a position key can change the speed of its outgoing segment.",
+  "changes": "The position key at 75% shared progress adds a cubic ease that starts slowly.",
+  "steps": [
+    "Scrub to 75% to locate the waypoint.",
+    "Move to about 88%. The button should have traveled only about a quarter of the way from the waypoint to the final position.",
+    "Move to 100% and confirm the button still reaches the same final position.",
+    "Choose OK if those steps match. If you choose Reject, describe what happened."
+  ],
+  "expected": "The outgoing segment accelerates while the waypoint and endpoint stay fixed.",
+  "limits": "This review covers a cubic curve on one position key. It does not validate step curves or Android-device visuals.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#per-key-easing",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/MotionController.java", "local": "context/reference-sources/androidx-motionlayout/MotionController.java", "license": "Apache-2.0", "scope": "Key easing interval selection"}
+  ],
+  "validation": [
+    "Focused Rust checks passed for the incoming arc, waypoint, eased outgoing position and endpoint.",
+    "Mobile-width Chromium confirmed the same samples."
+  ]
+}

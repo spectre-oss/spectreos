@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout path-relative rotation",
+  "component": "motion-layout",
+  "purpose": "Check a button's rotation around the tangent of its curved path.",
+  "changes": "The button follows its tangent with an angular offset from endpoint Motion sections and a KeyAttribute.",
+  "steps": [
+    "Scrub to 63%. The button should tilt clockwise.",
+    "Scrub through 75% to 88%. The button should turn counterclockwise on the outgoing arc.",
+    "Scrub back to 75%. The same tilt should return.",
+    "Choose OK if the poses match. If you choose Reject, describe the position and what you saw."
+  ],
+  "expected": "The angle follows the path tangent plus the sampled XML offset and is consistent during reverse scrubbing.",
+  "limits": "The test covers a two-segment path and keyed offsets. Relative-to-view motion, oscillator-driven rotation, and device rendering are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#path-relative-rotation",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/MotionController.java", "local": "context/reference-sources/androidx-motionlayout/MotionController.java", "license": "Apache-2.0", "scope": "Path rotation and trajectory derivative"}
+  ],
+  "validation": [
+    "Focused Rust tests verified two sampled angles against the compiled AndroidX arc derivative plus the XML angle offsets.",
+    "Chromium matched painted angles and reverse scrubbing."
+  ]
+}

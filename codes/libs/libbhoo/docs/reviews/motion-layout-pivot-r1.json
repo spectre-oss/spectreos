@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout pivot keyframes",
+  "component": "motion-layout",
+  "purpose": "Check that a key can change the caption's rotation and scale origin.",
+  "changes": "At the key, the caption rotates around a point near its upper-left corner. At its visible endpoint it rotates around its center.",
+  "steps": [
+    "Scrub to 25%. The caption should tilt around a point near its upper-left corner.",
+    "Scrub toward 50%. The pivot moves toward the center as the caption turns the other way.",
+    "Scrub back to 25% to restore the keyed pose.",
+    "Choose OK if the pose and pivot match. If you choose Reject, describe what you saw."
+  ],
+  "expected": "The pivot uses the keyed offset and returns to the endpoint center.",
+  "limits": "This checks dimension pivots in one scene. Pivot-by-target and device comparison are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#pivot-keyframes",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/KeyAttributes.java", "local": "context/reference-sources/androidx-motionlayout/KeyAttributes.java", "license": "Apache-2.0", "scope": "Keyed transform pivot dimensions"}
+  ],
+  "validation": [
+    "Rust verified the 12 dp by 8 dp pivot offset in the generated transform command.",
+    "Mobile-width Chromium verified the keyed offset, endpoint center, and reverse seek."
+  ]
+}

@@ -1,0 +1,2 @@
+spline: 6.250
+linear: 5.000

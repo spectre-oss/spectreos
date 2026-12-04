@@ -1,0 +1,24 @@
+{
+  "title": "MotionLayout playback and scrubbing",
+  "component": "motion-layout",
+  "purpose": "Check that Bhoo animates an imported Android MotionScene and keeps the moving button tappable.",
+  "changes": "The Android importer compiles two constraint sets. Bhoo interpolates their solved position, size and opacity and uses those bounds for hit testing.",
+  "steps": [
+    "Tap Expand. The button should move down and toward the right, grow, and reveal the Expanded caption.",
+    "Tap the relocated Tap me button. It should move back and the caption should fade out.",
+    "Tap Expand followed immediately by Collapse. The button should reverse from its current position.",
+    "Drag Progress to 50%. The button and caption should stay halfway between the endpoints.",
+    "Choose OK if the motion and taps work. If you choose Reject, describe the step and what you saw."
+  ],
+  "expected": "Playback and scrubbing show the same layout at a given progress. The button responds where it is drawn.",
+  "limits": "This tests one XML transition with two inline sets. Swipe triggers, keyframes and Android-device visual comparison are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#motionlayout",
+  "references": [
+    {"url": "https://developer.android.com/training/constraint-layout/motionlayout/ref/motionscene", "scope": "MotionScene XML"},
+    {"url": "https://github.com/waos-dev/waft/blob/326fa841190faf3fa39c0d00c323611d12593e7f/crates/waft-animation/src/animation_controller.rs", "local": "context/waft/crates/waft-animation/src/animation_controller.rs", "license": "MIT", "scope": "Seekable playback and reversal design"}
+  ],
+  "validation": [
+    "Focused Rust test passed for imported geometry, opacity, reversal and reduced motion.",
+    "Mobile-width Chromium verified three distinct canvas frames, tap at the moved bounds, reversal and reduced motion."
+  ]
+}

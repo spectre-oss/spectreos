@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout position keyframes",
+  "component": "motion-layout",
+  "purpose": "Check that the button passes through an XML-defined point between two solved layouts.",
+  "changes": "A parent-relative KeyPosition places the button near the left edge partway through its arc.",
+  "steps": [
+    "Scrub Progress to 75%. The button should be lower on the canvas and close to the left edge.",
+    "Scrub toward 100% and watch the button continue to the right.",
+    "Return to 75% and tap the left side of the button to collapse.",
+    "Choose OK if those steps match. If you choose Reject, describe what happened."
+  ],
+  "expected": "The button crosses its keyed position and its tap target follows it.",
+  "limits": "This review exercises parent-relative position and scene arc sampling. It does not cover per-key easing, arc overrides or device rendering.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#position-keyframes",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/MotionPaths.java", "local": "context/reference-sources/androidx-motionlayout/MotionPaths.java", "license": "Apache-2.0", "scope": "Position key coordinate modes"}
+  ],
+  "validation": [
+    "Focused Rust and importer tests passed.",
+    "Mobile Chromium verified keyed bounds and touch activation at the left side of the button."
+  ]
+}

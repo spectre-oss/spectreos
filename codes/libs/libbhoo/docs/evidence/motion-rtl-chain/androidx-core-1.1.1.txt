@@ -1,0 +1,6 @@
+rtl=false styles=2,0 biases=0.20,0.80 => 46,106
+rtl=false styles=0,2 biases=0.20,0.80 => 76,212
+rtl=false styles=2,2 biases=0.20,0.80 => 46,106
+rtl=true styles=2,0 biases=0.20,0.80 => 76,212
+rtl=true styles=0,2 biases=0.20,0.80 => 182,242
+rtl=true styles=2,2 biases=0.20,0.80 => 182,242

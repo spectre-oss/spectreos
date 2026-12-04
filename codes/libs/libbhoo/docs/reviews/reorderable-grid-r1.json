@@ -1,0 +1,29 @@
+{
+  "title": "Smooth neighboring tiles during reorder",
+  "component": "reorderable-grid",
+  "purpose": "Check that displaced tiles move smoothly into the next slots during a drag.",
+  "changes": "Bhoo tracks the presented position of each tile by stable identity and animates toward each new slot.",
+  "steps": [
+    "Drag Wi-Fi over Bluetooth and pause there while keeping the pointer down.",
+    "Watch Bluetooth glide into the space Wi-Fi left. Move Wi-Fi across another row and back before the tiles settle.",
+    "Release and check that the new order remains.",
+    "Choose OK if the other tiles move smoothly. If you choose Reject, explain where a tile jumps or lands in the wrong slot."
+  ],
+  "expected": "Neighboring tiles slide into their new slots during the drag. Changing direction continues from their current positions.",
+  "limits": "This tests two-column placement motion. The sample uses a direct drag and does not exercise Wisp's hold delay, edge scrolling, or movement between active and available sections.",
+  "documentation": "codes/libs/libbhoo/docs/components/reorderable-grid.md",
+  "references": [
+    {
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/android-13.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/customize/TileAdapter.java",
+      "local": "context/reference-repos/aosp-systemui-android13/TileAdapter.java",
+      "license": "Apache-2.0",
+      "scope": "Android Quick Settings uses a 150 ms tile move duration."
+    }
+  ],
+  "validation": [
+    "The libbhoo Rust regression checks intermediate and retargeted placement positions.",
+    "Wisp Webdebug measured intermediate positions for Bluetooth before it settled in the new slot and confirmed the drop committed the new order.",
+    "Wisp's Rust editor test covers commits within and between the tile sections.",
+    "The compiled Bhoo-only browser demo produced nine intermediate frames and both tiles settled at their committed positions."
+  ]
+}

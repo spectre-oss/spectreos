@@ -1,0 +1,23 @@
+{
+  "title": "MotionLayout curved paths",
+  "component": "motion-layout",
+  "purpose": "Check that an imported path arc changes both the button's route and its tap target.",
+  "changes": "The scene uses startVertical with linear timing. The button initially moves downward and then bends right.",
+  "steps": [
+    "Tap Expand and watch the button move down before turning right.",
+    "Drag Progress to 50%. The button should be below and to the left of where a straight diagonal would place it.",
+    "Tap near the bottom of the button at 50%. It should finish traveling along the curve.",
+    "Choose OK if the path and tap match. If you choose Reject, describe what you saw."
+  ],
+  "expected": "The button follows a curve and accepts taps at its visible position.",
+  "limits": "This demo exercises a single startVertical segment. It does not validate keyframes, relative motion, or Android-device rendering.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#scene-path-arcs",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/core/src/main/java/androidx/constraintlayout/core/motion/utils/ArcCurveFit.java", "local": "context/reference-sources/androidx-motionlayout/ArcCurveFit.java", "license": "Apache-2.0", "scope": "Arc direction and distance-based sampling"}
+  ],
+  "validation": [
+    "A Java probe ran AndroidX ArcCurveFit. The Rust test matched its midpoint within 0.02 logical pixels for all six modes.",
+    "Two focused Android XML integration tests passed.",
+    "Mobile-width Chromium verified that a touch below the straight path's midpoint bounds activates the curved button."
+  ]
+}

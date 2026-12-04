@@ -1,0 +1,27 @@
+{
+  "title": "Active apps dialog morph",
+  "component": "dialog-container-transform",
+  "purpose": "Check the shape and content transition from a footer pill to a dialog and back.",
+  "changes": "The shared container transform animates the bounds, corner radius and color, and clips both sets of content to the moving surface.",
+  "steps": [
+    "Tap Active apps and watch the pill grow into the dialog.",
+    "Tap Close and watch the surface contract back to the original pill.",
+    "Choose OK if both directions are continuous. If you choose Reject, explain where the surface or content jumps."
+  ],
+  "expected": "The dialog opens from the pill, fades its content in within the rounded boundary, and returns to the same pill on close.",
+  "limits": "This is a small sample dialog. It does not exercise foreground-service entries, Android window transitions, or Wisp's background-app controls.",
+  "documentation": "codes/libs/libbhoo/docs/components/dialog-container-transform.md",
+  "references": [
+    {
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/android-13.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/FgsManagerController.kt#L248-L283",
+      "local": "context/reference-repos/aosp-systemui-android13/FgsManagerController.kt",
+      "license": "Apache-2.0",
+      "scope": "Android launches its Active apps dialog from the trigger view."
+    }
+  ],
+  "validation": [
+    "The Rust regression checks the intermediate bounds and rounded clip.",
+    "Wisp Webdebug verified the Active apps pill expands to the dialog and Back reverses the motion.",
+    "The focused Chromium demo recorded multiple increasing and decreasing surface heights and returned to the launcher pill."
+  ]
+}

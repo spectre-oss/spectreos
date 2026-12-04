@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout endpoint transforms",
+  "component": "motion-layout",
+  "purpose": "Check that an imported Transform section moves, scales, and rotates the caption.",
+  "changes": "The caption animates to a 20 dp offset, 80% scale, and an 18-degree counterclockwise rotation. Pointer input follows the transformed caption.",
+  "steps": [
+    "Tap Expand and watch the Expanded caption appear and tilt.",
+    "Scrub to 50% to see the intermediate scale and rotation.",
+    "At 100%, tap near the raised right end of the caption. It should jump back.",
+    "Choose OK if the results match. If you choose Reject, describe the step and what you saw."
+  ],
+  "expected": "The caption transforms smoothly and responds at its new position.",
+  "limits": "This covers 2D endpoint transforms. Android-device visuals, 3D transforms, and transformed sibling overlap are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#endpoint-transforms",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/widget/ConstraintSet.java", "local": "context/reference-sources/androidx-motionlayout/ConstraintSet.java", "license": "Apache-2.0", "scope": "Transform attributes and section fallback"}
+  ],
+  "validation": [
+    "Focused Rust tests checked the halfway transform command and activated the rotated caption beyond its original bounds.",
+    "At mobile width Chromium activated the caption beyond its untransformed bounds."
+  ]
+}

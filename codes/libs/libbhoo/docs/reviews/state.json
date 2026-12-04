@@ -1,0 +1,269 @@
+{
+  "schema": 1,
+  "tests": {
+    "carousel-custom-pages-r1": {
+      "title": "Carousel custom swatch pages",
+      "component": "carousel",
+      "purpose": "Check horizontal paging on a carousel with interactive color swatches.",
+      "changes": "The Bhoo carousel now renders custom viewport-wide pages. Pages follow horizontal dragging and snap on release. The drag cancels swatch activation.",
+      "steps": [
+        "Open Palette pages in the demo and swipe left across the color row. Page 2 should settle into view, and the selected color should stay unchanged.",
+        "Swipe right to return to Page 1. Try a very short drag and release. The page should return to its original position.",
+        "Tap a swatch and check that its name appears below the page indicator. Tap the page indicator to go to the next page.",
+        "Choose OK if those actions work. If you choose Reject, describe the failing gesture and what you saw."
+      ],
+      "expected": "Each deliberate swipe moves one page. The row slides during the drag, the indicator follows the committed page, and taps still activate swatches.",
+      "limits": "This checks left-to-right custom pages using the shared Bhoo carousel. It does not test Android pager physics or Wallpaper app settings persistence.",
+      "documentation": "codes/libs/libbhoo/docs/components/carousel.md",
+      "references": [
+        {
+          "url": "https://android.googlesource.com/platform/packages/apps/ThemePicker/+/01c2f9e3a536c0f6a0f5ec4ba4a491e44a4e5d76/src/com/android/customization/model/color/ColorSectionController.java",
+          "local": "context/reference-repos/aosp-theme-picker/src/com/android/customization/model/color/ColorSectionController.java",
+          "license": "Apache-2.0",
+          "scope": "Reference for swatch pages and the page indicator. Bhoo uses its own drag and snap code."
+        }
+      ],
+      "validation": [
+        "Rust carousel regression verifies that dragging changes pages without triggering a swatch, taps still select, and cancellation and vertical drags preserve the current page.",
+        "Chromium webdebug verified that the Wallpaper & style swatches change from Page 1 to Page 2 and back."
+      ],
+      "test_id": "carousel-custom-pages-r1",
+      "token": "4fd8df835e915aaabcf90e29378fb76543b64cc01255411d",
+      "app": "bhoo-review-carousel-custom-pages-r1",
+      "state": "sending",
+      "created_at": "2026-11-28T11:41:09.172405+00:00",
+      "file": "dist/bhoo/webxdc/carousel-custom-pages-review.xdc",
+      "sha256": "6ea83af2b2fec914512038197cd5b81869adad424d49d5cc2cc9e4365323a071",
+      "repairs": [],
+      "source_spec": "codes/libs/libbhoo/docs/reviews/carousel-custom-pages-r1.json"
+    },
+    "circular-reveal-r1": {
+      "title": "Circular reveal from Edit",
+      "component": "circular-reveal",
+      "purpose": "Verify that the editor surface and all of its content enter through the same circle.",
+      "changes": "The circular reveal now clips the full editor rather than painting a circle behind independently visible controls.",
+      "steps": [
+        "Tap Edit at the lower right of the example.",
+        "Watch the circle grow from Edit. Look at the title and rows as the edge passes over them.",
+        "Tap Done and check that the circle contracts back into the same location.",
+        "Choose OK if both directions work. If you choose Reject, describe where content appears outside the circle or what else goes wrong."
+      ],
+      "expected": "The title and rows stay inside the growing or shrinking circle. The editor covers the full example at the end of opening.",
+      "limits": "This demonstrates the Bhoo clip on a sample editor. It does not test the Android tile catalog, rearranging tiles, or Android background transitions.",
+      "documentation": "codes/libs/libbhoo/docs/components/circular-reveal.md",
+      "references": [
+        {
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/android-13.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/QSDetailClipper.java",
+          "local": "context/reference-repos/aosp-systemui-android13/QSDetailClipper.java",
+          "license": "Apache-2.0",
+          "scope": "Quick Settings circular clip geometry and opening and closing behavior."
+        }
+      ],
+      "validation": [
+        "Rust transition regression checks the clip center and the farthest corner radius.",
+        "Wisp Rust test checks that the Edit pencil opens and Back closes the editor.",
+        "Chromium Webdebug sampled growing and shrinking circular clips at the same pencil center, and verified the editor becomes interactive when fully open.",
+        "The standalone compiled Bhoo browser example rendered multiple circular clip frames during both opening and closing."
+      ],
+      "test_id": "circular-reveal-r1",
+      "token": "58501541554b3cce80553d987ee8214bf622f2c199f8fde5",
+      "app": "bhoo-review-circular-reveal-r1",
+      "state": "sending",
+      "created_at": "2026-11-28T13:14:09.440549+00:00",
+      "file": "context/dist/single-component/bhoo-circular-reveal-review.xdc",
+      "sha256": "eddf4ab24ebebe8c22b2453521186917f2f2cb5a5ecf23354d566b993705440b",
+      "repairs": [],
+      "source_spec": "codes/libs/libbhoo/docs/reviews/circular-reveal-r1.json"
+    },
+    "reorderable-grid-r1": {
+      "title": "Smooth neighboring tiles during reorder",
+      "component": "reorderable-grid",
+      "purpose": "Check that displaced tiles move smoothly into the next slots during a drag.",
+      "changes": "Bhoo tracks the presented position of each tile by stable identity and animates toward each new slot.",
+      "steps": [
+        "Drag Wi-Fi over Bluetooth and pause there while keeping the pointer down.",
+        "Watch Bluetooth glide into the space Wi-Fi left. Move Wi-Fi across another row and back before the tiles settle.",
+        "Release and check that the new order remains.",
+        "Choose OK if the other tiles move smoothly. If you choose Reject, explain where a tile jumps or lands in the wrong slot."
+      ],
+      "expected": "Neighboring tiles slide into their new slots during the drag. Changing direction continues from their current positions.",
+      "limits": "This tests two-column placement motion. The sample uses a direct drag and does not exercise Wisp's hold delay, edge scrolling, or movement between active and available sections.",
+      "documentation": "codes/libs/libbhoo/docs/components/reorderable-grid.md",
+      "references": [
+        {
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/android-13.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/customize/TileAdapter.java",
+          "local": "context/reference-repos/aosp-systemui-android13/TileAdapter.java",
+          "license": "Apache-2.0",
+          "scope": "Android Quick Settings uses a 150 ms tile move duration."
+        }
+      ],
+      "validation": [
+        "The libbhoo Rust regression checks intermediate and retargeted placement positions.",
+        "Wisp Webdebug measured intermediate positions for Bluetooth before it settled in the new slot and confirmed the drop committed the new order.",
+        "Wisp's Rust editor test covers commits within and between the tile sections.",
+        "The compiled Bhoo-only browser demo produced nine intermediate frames and both tiles settled at their committed positions."
+      ],
+      "test_id": "reorderable-grid-r1",
+      "token": "1679af46dd2b8476ded17c5f97cc2b0676e964dc3dd401e0",
+      "app": "bhoo-review-reorderable-grid-r1",
+      "state": "sending",
+      "created_at": "2026-11-28T13:21:36.055866+00:00",
+      "file": "context/dist/single-component/bhoo-reorderable-grid-review.xdc",
+      "sha256": "b6f2f4e5424379626f2dcf6a7e23be669acce33aef3c292a0b0d183a7b2b4fa0",
+      "repairs": [],
+      "source_spec": "codes/libs/libbhoo/docs/reviews/reorderable-grid-r1.json"
+    },
+    "dialog-container-transform-r1": {
+      "title": "Active apps dialog morph",
+      "component": "dialog-container-transform",
+      "purpose": "Check the shape and content transition from a footer pill to a dialog and back.",
+      "changes": "The shared container transform animates the bounds, corner radius and color, and clips both sets of content to the moving surface.",
+      "steps": [
+        "Tap Active apps and watch the pill grow into the dialog.",
+        "Tap Close and watch the surface contract back to the original pill.",
+        "Choose OK if both directions are continuous. If you choose Reject, explain where the surface or content jumps."
+      ],
+      "expected": "The dialog opens from the pill, fades its content in within the rounded boundary, and returns to the same pill on close.",
+      "limits": "This is a small sample dialog. It does not exercise foreground-service entries, Android window transitions, or Wisp's background-app controls.",
+      "documentation": "codes/libs/libbhoo/docs/components/dialog-container-transform.md",
+      "references": [
+        {
+          "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/android-13.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/FgsManagerController.kt#L248-L283",
+          "local": "context/reference-repos/aosp-systemui-android13/FgsManagerController.kt",
+          "license": "Apache-2.0",
+          "scope": "Android launches its Active apps dialog from the trigger view."
+        }
+      ],
+      "validation": [
+        "The Rust regression checks the intermediate bounds and rounded clip.",
+        "Wisp Webdebug verified the Active apps pill expands to the dialog and Back reverses the motion.",
+        "The focused Chromium demo recorded multiple increasing and decreasing surface heights and returned to the launcher pill."
+      ],
+      "test_id": "dialog-container-transform-r1",
+      "token": "0c036324b1dc803a98e079681f191e449c294a99507b246c",
+      "app": "bhoo-review-dialog-container-transform-r1",
+      "state": "sending",
+      "created_at": "2026-11-28T13:31:09.648776+00:00",
+      "file": "context/dist/single-component/bhoo-dialog-container-transform-review.xdc",
+      "sha256": "36a827721c6928f9705d577e715e10b7aa8b69827da39f5a66d5c42f4a7b9aa1",
+      "repairs": [],
+      "source_spec": "codes/libs/libbhoo/docs/reviews/dialog-container-transform-r1.json"
+    },
+    "system-font-r1": {
+      "title": "System font across Bhoo apps",
+      "component": "typography-text",
+      "purpose": "Check that one system font selection updates standard text across Bhoo views.",
+      "changes": "Bhoo uses the selected font for ordinary text measurement and drawing. Explicit font samples retain their own face.",
+      "steps": [
+        "Tap Serif, then Monospace. Compare the Settings and Mail sample lines after each tap.",
+        "Tap Compact sans, then Default. Watch the letter spacing on both lines.",
+        "Check that the fixed-width code sample stays monospaced.",
+        "Choose OK if both samples follow the selection. If you choose Reject, describe which choice or line looks wrong."
+      ],
+      "expected": "Both app samples update together. Compact sans tightens letter spacing, Default restores it, and the explicit code sample keeps its monospaced face.",
+      "limits": "This focused demo covers shared text. Native phone rendering and cross-process preference propagation are outside the webxdc.",
+      "documentation": "codes/libs/libbhoo/docs/components/typography-text.md",
+      "references": [
+        {
+          "url": "https://github.com/material-components/material-components-android/blob/66b0eeb53afeb6025ffbbd37734b08e5bce197ed/lib/java/com/google/android/material/textview/MaterialTextView.java",
+          "local": "context/reference-sources/material-android/lib/java/com/google/android/material/textview/MaterialTextView.java",
+          "license": "Apache-2.0",
+          "scope": "Reference for Android shared typography. The Spectre session preference is implemented in Bhoo."
+        }
+      ],
+      "validation": [
+        "The Rust suite passed all 400 tests, including shared font measurement, selection and explicit overrides.",
+        "Chromium verified all four choices on both app samples and confirmed the explicit code sample stayed monospaced.",
+        "Webdebug validated the seven app previews. A browser flow applied Monospace in Wisp and checked the font used by Settings and Files."
+      ],
+      "test_id": "system-font-r1",
+      "token": "4f89de10582a3fbc4ff32598028e041ecb4d71bc9f015434",
+      "app": "bhoo-review-system-font-r1",
+      "state": "sending",
+      "created_at": "2026-11-28T13:47:43.752576+00:00",
+      "file": "context/dist/single-component/bhoo-system-font-review.xdc",
+      "sha256": "07ace577fd58998f23858ef28a08880b6fd2485d14ecea07fc3fc43a8519e752",
+      "repairs": [],
+      "source_spec": "codes/libs/libbhoo/docs/reviews/system-font-r1.json"
+    },
+    "text-field-keyboard-r1": {
+      "title": "Text fields request the keyboard",
+      "component": "text-field",
+      "purpose": "Check that an enabled Bhoo text field requests keyboard input on each completed tap.",
+      "changes": "The shared Bhoo input service reports a field ID and bounds to its host. Wisp uses that request to open the on-screen keyboard.",
+      "steps": [
+        "Tap Name. Check that Keyboard requests increases by one.",
+        "Enter text in Name and check the character count.",
+        "Tap outside Name and check that the request count stays the same.",
+        "Tap Name again and check that the request count increases by one.",
+        "Choose OK if the field behaves as described, or choose Reject and explain what happened."
+      ],
+      "expected": "The counter increases once per completed tap on the field. Typing changes the text without emitting extra requests.",
+      "limits": "This Bhoo-only webxdc shows the request and uses the browser's text input. Wisp's on-screen keyboard was checked separately in Webdebug.",
+      "documentation": "codes/libs/libbhoo/docs/components/text-field.md",
+      "references": [
+        {
+          "url": "https://github.com/material-components/material-components-android/blob/66b0eeb53afeb6025ffbbd37734b08e5bce197ed/lib/java/com/google/android/material/textfield/TextInputEditText.java",
+          "local": "context/reference-sources/material-android/lib/java/com/google/android/material/textfield/TextInputEditText.java",
+          "license": "Apache-2.0",
+          "scope": "Reference for host text input integration. Bhoo implements its own event API."
+        }
+      ],
+      "validation": [
+        "Rust regression covers enabled text fields, disabled fields, buttons and one-shot consumption.",
+        "Chromium Webdebug opened the keyboard from Contacts search and entered a character using a soft key.",
+        "The mock Wi-Fi Webdebug test passed through password entry and connection."
+      ],
+      "test_id": "text-field-keyboard-r1",
+      "token": "6af98451e73e5d899544263b2c686bb39fb64a90ea4f1333",
+      "app": "bhoo-review-text-field-keyboard-r1",
+      "state": "sending",
+      "created_at": "2026-11-28T16:24:36.669186+00:00",
+      "file": "context/dist/single-component/bhoo-text-field-keyboard-review.xdc",
+      "sha256": "578e12683888dc317c7ca549cf707f620dd16c9aeef2a849ffe1174983a4b521",
+      "repairs": [],
+      "source_spec": "codes/libs/libbhoo/docs/reviews/text-field-keyboard-r1.json"
+    },
+    "text-field-keyboard-r2": {
+      "title": "Text fields request the keyboard",
+      "component": "text-field",
+      "purpose": "Check that an enabled Bhoo text field requests keyboard input on each completed tap.",
+      "changes": "The shared Bhoo input service reports a field ID and bounds to its host. Wisp uses that request to open the on-screen keyboard.",
+      "steps": [
+        "Tap Name. Check that Keyboard requests increases by one.",
+        "Enter text in Name and check the character count.",
+        "Tap outside Name and check that the request count stays the same.",
+        "Tap Name again and check that the request count increases by one.",
+        "Choose OK if the field behaves as described, or choose Reject and explain what happened."
+      ],
+      "expected": "The counter increases once per completed tap on the field. Typing changes the text without emitting extra requests.",
+      "limits": "This Bhoo-only webxdc shows the request and uses the browser's text input. Wisp's on-screen keyboard was checked separately in Webdebug.",
+      "documentation": "codes/libs/libbhoo/docs/components/text-field.md",
+      "references": [
+        {
+          "url": "https://github.com/material-components/material-components-android/blob/66b0eeb53afeb6025ffbbd37734b08e5bce197ed/lib/java/com/google/android/material/textfield/TextInputEditText.java",
+          "local": "context/reference-sources/material-android/lib/java/com/google/android/material/textfield/TextInputEditText.java",
+          "license": "Apache-2.0",
+          "scope": "Reference for host text input integration. Bhoo implements its own event API."
+        }
+      ],
+      "validation": [
+        "Rust regression covers enabled text fields, disabled fields, buttons and one-shot consumption.",
+        "Chromium Webdebug opened the keyboard from Contacts search and entered a character using a soft key.",
+        "The mock Wi-Fi Webdebug test passed through password entry and connection.",
+        "Chromium opened the packaged component and observed one request per tap through the browser editor."
+      ],
+      "test_id": "text-field-keyboard-r2",
+      "token": "850e2e82b0c475ccac5256bd7dd68db939d475eae9113325",
+      "app": "bhoo-review-text-field-keyboard-r2",
+      "state": "sending",
+      "created_at": "2026-11-28T16:25:54.935265+00:00",
+      "file": "context/dist/single-component/bhoo-text-field-keyboard-r2-review.xdc",
+      "sha256": "f5eb7c4198cf0a68fa7b7ff4c23525d108e202f271818d4267cfb70aa8484986",
+      "repairs": [],
+      "source_spec": "codes/libs/libbhoo/docs/reviews/text-field-keyboard-r2.json"
+    }
+  },
+  "feedback": [],
+  "issues": {}
+}

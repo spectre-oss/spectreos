@@ -1,0 +1,29 @@
+{
+  "title": "Circular reveal from Edit",
+  "component": "circular-reveal",
+  "purpose": "Verify that the editor surface and all of its content enter through the same circle.",
+  "changes": "The circular reveal now clips the full editor rather than painting a circle behind independently visible controls.",
+  "steps": [
+    "Tap Edit at the lower right of the example.",
+    "Watch the circle grow from Edit. Look at the title and rows as the edge passes over them.",
+    "Tap Done and check that the circle contracts back into the same location.",
+    "Choose OK if both directions work. If you choose Reject, describe where content appears outside the circle or what else goes wrong."
+  ],
+  "expected": "The title and rows stay inside the growing or shrinking circle. The editor covers the full example at the end of opening.",
+  "limits": "This demonstrates the Bhoo clip on a sample editor. It does not test the Android tile catalog, rearranging tiles, or Android background transitions.",
+  "documentation": "codes/libs/libbhoo/docs/components/circular-reveal.md",
+  "references": [
+    {
+      "url": "https://github.com/aosp-mirror/platform_frameworks_base/blob/android-13.0.0_r1/packages/SystemUI/src/com/android/systemui/qs/QSDetailClipper.java",
+      "local": "context/reference-repos/aosp-systemui-android13/QSDetailClipper.java",
+      "license": "Apache-2.0",
+      "scope": "Quick Settings circular clip geometry and opening and closing behavior."
+    }
+  ],
+  "validation": [
+    "Rust transition regression checks the clip center and the farthest corner radius.",
+    "Wisp Rust test checks that the Edit pencil opens and Back closes the editor.",
+    "Chromium Webdebug sampled growing and shrinking circular clips at the same pencil center, and verified the editor becomes interactive when fully open.",
+    "The standalone compiled Bhoo browser example rendered multiple circular clip frames during both opening and closing."
+  ]
+}

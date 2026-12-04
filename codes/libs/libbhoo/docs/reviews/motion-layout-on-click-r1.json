@@ -1,0 +1,27 @@
+{
+  "title": "MotionLayout XML click triggers",
+  "component": "motion-layout",
+  "purpose": "Check that MotionScene XML controls taps on the moving button and the caption.",
+  "changes": "MotionScene OnClick entries now dispatch through Bhoo's XML node input. The demo uses toggle on the button and jumpToStart on the caption.",
+  "steps": [
+    "Tap the Tap me button inside the preview. It should move down and toward the right.",
+    "Tap the moved button. It should animate back to its starting position.",
+    "Tap the button again. Once the Expanded caption appears, tap the caption. The button should return immediately.",
+    "Choose OK if the results match. If you choose Reject, describe the tap and what happened."
+  ],
+  "expected": "The moving button animates in both directions and the caption returns directly to the start.",
+  "limits": "The review exercises two named click actions in a single transition. Swipe gestures and listener switching between transitions are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#xml-click-triggers",
+  "references": [
+    {
+      "url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/MotionScene.java",
+      "local": "context/reference-sources/androidx-motionlayout/MotionScene.java",
+      "license": "Apache-2.0",
+      "scope": "Click dispatch and toggle direction"
+    }
+  ],
+  "validation": [
+    "Two focused Rust Android integration tests passed, including clicking the imported target before and after movement.",
+    "A 380-pixel Chromium touch viewport verified toggle, the relocated hit target, the immediate jump, and reduced motion."
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "title": "MotionLayout inherited constraint sets",
+  "component": "motion-layout",
+  "purpose": "Check that two motion states share a caption's layout through a two-level ConstraintSet parent chain.",
+  "changes": "Both endpoints inherit the caption's size and anchors. The endpoints override its alpha independently.",
+  "steps": [
+    "At 0%, the caption should be hidden.",
+    "Tap Expand. The caption should appear and settle directly below the button with their left edges aligned.",
+    "Scrub halfway. The caption should partly fade while staying aligned below the button.",
+    "At 100%, tap Expanded. It should jump back and disappear.",
+    "Choose OK if those steps match. If you choose Reject, describe what happened."
+  ],
+  "expected": "The caption inherits its size and anchors at both ends while fading independently.",
+  "limits": "This exercises inline inheritance of layout and alpha. External parents, runtime mutation and Android-device rendering are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#constraintset-inheritance",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/widget/ConstraintSet.java", "local": "context/reference-sources/androidx-motionlayout/ConstraintSet.java", "license": "Apache-2.0", "scope": "Section-level inheritance"}
+  ],
+  "validation": [
+    "Focused importer and Rust checks passed.",
+    "Touch-mode Chromium confirmed the inherited caption bounds at both endpoints and tapped the expanded caption."
+  ]
+}

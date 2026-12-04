@@ -1,0 +1,28 @@
+{
+  "title": "System font across Bhoo apps",
+  "component": "typography-text",
+  "purpose": "Check that one system font selection updates standard text across Bhoo views.",
+  "changes": "Bhoo uses the selected font for ordinary text measurement and drawing. Explicit font samples retain their own face.",
+  "steps": [
+    "Tap Serif, then Monospace. Compare the Settings and Mail sample lines after each tap.",
+    "Tap Compact sans, then Default. Watch the letter spacing on both lines.",
+    "Check that the fixed-width code sample stays monospaced.",
+    "Choose OK if both samples follow the selection. If you choose Reject, describe which choice or line looks wrong."
+  ],
+  "expected": "Both app samples update together. Compact sans tightens letter spacing, Default restores it, and the explicit code sample keeps its monospaced face.",
+  "limits": "This focused demo covers shared text. Native phone rendering and cross-process preference propagation are outside the webxdc.",
+  "documentation": "codes/libs/libbhoo/docs/components/typography-text.md",
+  "references": [
+    {
+      "url": "https://github.com/material-components/material-components-android/blob/66b0eeb53afeb6025ffbbd37734b08e5bce197ed/lib/java/com/google/android/material/textview/MaterialTextView.java",
+      "local": "context/reference-sources/material-android/lib/java/com/google/android/material/textview/MaterialTextView.java",
+      "license": "Apache-2.0",
+      "scope": "Reference for Android shared typography. The Spectre session preference is implemented in Bhoo."
+    }
+  ],
+  "validation": [
+    "The Rust suite passed all 400 tests, including shared font measurement, selection and explicit overrides.",
+    "Chromium verified all four choices on both app samples and confirmed the explicit code sample stayed monospaced.",
+    "Webdebug validated the seven app previews. A browser flow applied Monospace in Wisp and checked the font used by Settings and Files."
+  ]
+}

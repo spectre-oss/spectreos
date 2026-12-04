@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout transform keyframes",
+  "component": "motion-layout",
+  "purpose": "Check that Android XML keys can change the caption's rotation, scale, and translation between endpoints.",
+  "changes": "An intermediate key sets 25 degrees clockwise, different X and Y scales, and offsets. The end state rotates the other way.",
+  "steps": [
+    "Scrub Progress to 25%. The caption should tilt clockwise and appear compressed.",
+    "Scrub to 50%. The visible caption should tilt counterclockwise.",
+    "Scrub back to 25% and check that the clockwise pose returns.",
+    "Choose OK if the poses match. If you choose Reject, describe the progress and what you saw."
+  ],
+  "expected": "The caption reproduces the same pose at the same progress in either direction.",
+  "limits": "This reviews 2D attribute keys. It does not cover key position, 3D transforms, or Android-device rendering.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#2d-transform-keyframes",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/KeyAttributes.java", "local": "context/reference-sources/androidx-motionlayout/KeyAttributes.java", "license": "Apache-2.0", "scope": "KeyAttribute property dispatch and interpolation"}
+  ],
+  "validation": [
+    "Focused Rust tests verified both axis scales and translations, angle, and alpha at the keyed position.",
+    "Chromium confirmed opposite rendered angles and the nonuniform keyframe scale."
+  ]
+}

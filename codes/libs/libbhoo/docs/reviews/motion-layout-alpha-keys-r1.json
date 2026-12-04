@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout opacity keyframes",
+  "component": "motion-layout",
+  "purpose": "Check that Android XML opacity keyframes can brighten and dim a caption during one transition.",
+  "changes": "The caption has 90% and 20% opacity keys on its own staggered timeline.",
+  "steps": [
+    "Scrub Progress to 25% and watch the caption become nearly opaque.",
+    "Scrub to 38%. The caption should be much fainter.",
+    "Scrub to 50%. The caption should be fully opaque.",
+    "Choose OK if the opacity follows those stops. If you choose Reject, describe what you saw."
+  ],
+  "expected": "The caption brightens, dims, then brightens again as the shared progress increases.",
+  "limits": "This visual review exercises linear alpha keys. Spline numeric samples were tested separately. Other key properties and device rendering are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#opacity-keyframes",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/core/src/main/java/androidx/constraintlayout/core/motion/utils/MonotonicCurveFit.java", "local": "context/reference-sources/androidx-motionlayout/MonotonicCurveFit.java", "license": "Apache-2.0", "scope": "Spline reference"}
+  ],
+  "validation": [
+    "Rust samples matched compiled AndroidX linear and spline curves at five positions.",
+    "Chromium verified the composited alpha at four shared timeline positions."
+  ]
+}

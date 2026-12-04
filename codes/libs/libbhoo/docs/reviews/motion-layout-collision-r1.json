@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout collision triggers",
+  "component": "motion-layout",
+  "purpose": "Check entry and exit events when the moving button overlaps an orange marker.",
+  "changes": "The XML scene now emits collision key triggers. The preview shows entry and exit counts.",
+  "steps": [
+    "From 0%, scrub directly to 75%. The button should overlap the marker and Entered should read 1.",
+    "Wait at 75%. The count should stay the same.",
+    "Scrub to 100%. Exited should read 1.",
+    "Return to 75%. Entered should read 2. Choose OK or describe the failing step in Reject."
+  ],
+  "expected": "Overlap produces one entry, separation produces one exit, and reverse scrubbing can re-enter.",
+  "limits": "The review checks sibling collisions in one scene. Nested targets, 3D transforms, and device comparison are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#collision-key-triggers",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/KeyTrigger.java", "local": "context/reference-sources/androidx-motionlayout/KeyTrigger.java", "license": "Apache-2.0", "scope": "Collision flags and post-layout bounds"}
+  ],
+  "validation": [
+    "Rust checked entry, held overlap, exit, and the effect of runtime translation with post-layout checks enabled.",
+    "Mobile-width Chromium verified the entry and exit counters."
+  ]
+}

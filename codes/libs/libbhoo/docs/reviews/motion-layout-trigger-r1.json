@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout threshold triggers",
+  "component": "motion-layout",
+  "purpose": "Check direction and slack for a caption's XML KeyTrigger.",
+  "changes": "The demo shows host callback counts below progress. The caption's stagger puts its threshold near 25% shared progress.",
+  "steps": [
+    "From a fresh preview, scrub to 20%, then jump to 27%. Forward should read 1.",
+    "Jump back to 24%. Backward should read 1.",
+    "Jump directly to 27%. Forward should stay at 1 because progress is still within the slack range.",
+    "Move to 40%, then back to 20%. Backward should read 2. Select OK or explain the failing step in Reject."
+  ],
+  "expected": "Each direction fires independently and only rearms after progress moves outside the slack range.",
+  "limits": "This review checks progress thresholds and host callback dispatch. Collision triggers, ViewTransition dispatch, and Android-device comparison are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#threshold-key-triggers",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/constraintlayout/src/main/java/androidx/constraintlayout/motion/widget/KeyTrigger.java", "local": "context/reference-sources/androidx-motionlayout/KeyTrigger.java", "license": "Apache-2.0", "scope": "Independent crossing and slack rules"}
+  ],
+  "validation": [
+    "Focused Rust tests verified callback metadata, direction, suppression, and rearming.",
+    "Mobile-width Chromium verified the displayed forward and backward counters."
+  ]
+}

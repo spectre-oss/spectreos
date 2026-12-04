@@ -1,0 +1,22 @@
+{
+  "title": "MotionLayout Schlick easing",
+  "component": "motion-layout",
+  "purpose": "Check AndroidX Schlick easing on the incoming arc.",
+  "changes": "The starting ConstraintSet uses Schlick(2,0.8,0). The curve briefly moves backward after crossing its threshold.",
+  "steps": [
+    "Scrub to 63%. The button should be below its starting position.",
+    "Scrub to 73%. The button should briefly appear above its original position.",
+    "Scrub to 75%. The button should reach its fixed waypoint.",
+    "Choose OK if the motion matches. If you choose Reject, describe what you saw."
+  ],
+  "expected": "The incoming arc follows both curve branches and still reaches the waypoint at 75%.",
+  "limits": "The visual test covers a start-state Schlick curve in one scene. Bhoo keeps exact rest endpoints. Android-device rendering is outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/android-constraint-layout.md#schlick-easing",
+  "references": [
+    {"url": "https://github.com/androidx/constraintlayout/blob/9cd4b5a4079a14175f91dc897abd83270799364a/constraintlayout/core/src/main/java/androidx/constraintlayout/core/motion/utils/Schlick.java", "local": "context/reference-sources/androidx-motionlayout/Schlick.java", "license": "Apache-2.0", "scope": "Both Schlick curve branches"}
+  ],
+  "validation": [
+    "Rust matched four samples from the compiled AndroidX implementation.",
+    "Chromium checked incoming geometry, the negative branch, and the fixed waypoint."
+  ]
+}
