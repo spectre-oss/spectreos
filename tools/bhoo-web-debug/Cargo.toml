@@ -20,7 +20,7 @@ updater = ["dep:spectre-updater"]
 wallpaper = ["dep:spectre-wallpaper"]
 
 [dependencies]
-bhoo = { package = "libbhoo", version = "0.2.0", default-features = false }
+bhoo = { package = "libbhoo", version = "0.3.0", default-features = false }
 spectre-files = { path = "../../codes/apps/files", default-features = false, optional = true }
 spectre-settings = { path = "../../codes/apps/settings", default-features = false, optional = true }
 spectre-calendar = { path = "../../codes/apps/calendar", default-features = false, optional = true }
