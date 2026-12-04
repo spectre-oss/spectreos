@@ -554,6 +554,130 @@ pub fn append_to_initrd(payload: &Path, initrd: &Path) -> io::Result<()> {
     initrd.sync_all()
 }
 
+/// Verifies the appended uncompressed `070701` newc cpio firmware overlay in `initrd`
+/// starting right after `base_len` bytes, confirming clean alignment, exact framing up
+/// to `TRAILER!!!`, and non-empty presence of all required Pixel 4a firmware blobs.
+pub fn verify_initrd_overlay(initrd: &Path, base_len: u64) -> io::Result<usize> {
+    let mut file = File::open(initrd)?;
+    let total_len = file.metadata()?.len();
+    let aligned_start = base_len.next_multiple_of(4);
+    if aligned_start > total_len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Initrd firmware overlay is missing or truncated",
+        ));
+    }
+    let pad_len = (aligned_start - base_len) as usize;
+    if pad_len > 0 {
+        let mut pad = [0u8; 3];
+        file.seek(SeekFrom::Start(base_len))?;
+        file.read_exact(&mut pad[..pad_len])?;
+        if pad[..pad_len].iter().any(|&b| b != 0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Non-zero alignment padding before initrd firmware overlay",
+            ));
+        }
+    }
+    file.seek(SeekFrom::Start(aligned_start))?;
+    let mut offset = aligned_start;
+    let mut found_files: BTreeMap<String, u64> = BTreeMap::new();
+    let mut saw_trailer = false;
+
+    while offset < total_len {
+        if offset % 4 != 0 || total_len - offset < 110 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Truncated or misaligned cpio header in initrd firmware overlay",
+            ));
+        }
+        let mut hdr = [0u8; 110];
+        file.read_exact(&mut hdr)?;
+        if &hdr[..6] != b"070701" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid cpio magic in initrd firmware overlay",
+            ));
+        }
+        let parse_hex = |start: usize| -> io::Result<u64> {
+            let s = std::str::from_utf8(&hdr[start..start + 8]).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "Invalid UTF-8 in cpio header")
+            })?;
+            u64::from_str_radix(s, 16).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "Invalid hex field in cpio header")
+            })
+        };
+        let mode = parse_hex(14)?;
+        let filesize = parse_hex(54)?;
+        let namesize = parse_hex(94)?;
+        if namesize == 0 || namesize > 4096 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid entry name length in initrd firmware overlay",
+            ));
+        }
+        let mut name_buf = vec![0u8; namesize as usize];
+        file.read_exact(&mut name_buf)?;
+        if name_buf.pop() != Some(0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unterminated entry name in initrd firmware overlay",
+            ));
+        }
+        let name = String::from_utf8(name_buf).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "Non-UTF-8 path in initrd firmware overlay")
+        })?;
+        let data_start = (offset + 110 + namesize).next_multiple_of(4);
+        let data_end = data_start
+            .checked_add(filesize)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "cpio size overflow"))?;
+        if data_end > total_len {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Truncated entry data in initrd firmware overlay",
+            ));
+        }
+        let next_offset = data_end.next_multiple_of(4);
+        if next_offset > total_len {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Truncated entry padding in initrd firmware overlay",
+            ));
+        }
+        if name == "TRAILER!!!" {
+            saw_trailer = true;
+            offset = next_offset;
+            break;
+        }
+        if (mode & 0o170000) == 0o100000
+            && let Some(rel) = name.strip_prefix("var/lib/sunfish-firmware/")
+        {
+            found_files.insert(rel.to_owned(), filesize);
+        }
+        offset = next_offset;
+        file.seek(SeekFrom::Start(offset))?;
+    }
+
+    if !saw_trailer || offset != total_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Initrd firmware overlay is missing TRAILER!!! or has trailing bytes",
+        ));
+    }
+    for &rel in REQUIRED_BLOBS {
+        match found_files.get(rel) {
+            Some(&size) if size > 0 => {}
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Initrd firmware overlay is missing required blob {rel}"),
+                ));
+            }
+        }
+    }
+    Ok(REQUIRED_BLOBS.len())
+}
+
 fn write_tree(output: &mut File, inode: &mut u32, dir: &Path, prefix: &str) -> io::Result<()> {
     write_entry(output, inode, prefix, 0o040755, &[])?;
     let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
@@ -712,6 +836,39 @@ mod tests {
         // Tamper with one blob -> cache must be rejected.
         fs::write(dir.join(REQUIRED_BLOBS[0]), b"corrupted")?;
         assert!(!has_valid_cache(temp.path()));
+        Ok(())
+    }
+
+    #[test]
+    fn verify_initrd_overlay_checks_all_required_blobs_and_detects_missing_or_corrupt()
+    -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let payload = temp.path().join("firmware");
+        for &rel in REQUIRED_BLOBS {
+            let p = payload.join(rel);
+            fs::create_dir_all(p.parent().unwrap())?;
+            fs::write(&p, format!("blob:{rel}"))?;
+        }
+        // Unaligned 5-byte base initrd (forces 3 NUL alignment bytes before cpio).
+        let initrd = temp.path().join("initrd");
+        fs::write(&initrd, b"base!")?;
+        let base_len = fs::metadata(&initrd)?.len();
+        append_to_initrd(&payload, &initrd)?;
+        assert_eq!(verify_initrd_overlay(&initrd, base_len)?, REQUIRED_BLOBS.len());
+
+        // Appending trailing garbage must fail verification.
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&initrd)?;
+            f.write_all(b"junk")?;
+        }
+        assert!(verify_initrd_overlay(&initrd, base_len).is_err());
+
+        // Missing a required blob must fail verification.
+        fs::remove_file(payload.join(REQUIRED_BLOBS[0]))?;
+        let incomplete = temp.path().join("initrd-incomplete");
+        fs::write(&incomplete, b"base!")?;
+        append_to_initrd(&payload, &incomplete)?;
+        assert!(verify_initrd_overlay(&incomplete, base_len).is_err());
         Ok(())
     }
 }

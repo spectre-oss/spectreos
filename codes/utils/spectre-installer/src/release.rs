@@ -756,7 +756,16 @@ fn download_cached(
         ));
         drop(file);
         std::fs::remove_file(&assembled)?;
-        crate::sunfish_firmware::append_to_initrd(firmware, &work.path().join("initrd"))?;
+        let initrd_path = work.path().join("initrd");
+        let base_initrd_len = std::fs::metadata(&initrd_path)?.len();
+        crate::sunfish_firmware::append_to_initrd(firmware, &initrd_path)?;
+        let verified_blobs =
+            crate::sunfish_firmware::verify_initrd_overlay(&initrd_path, base_initrd_len)?;
+        let _ = progress.send(Progress::with_log(
+            98,
+            "Verified local Pixel 4a firmware overlay",
+            format!("Verified {verified_blobs} local Pixel 4a firmware blobs in initrd overlay"),
+        ));
         crate::sunfish_image::assemble_boot(work.path(), &root.join("rootfs.img"), &assembled)?;
         file = File::open(&assembled)?;
     }
