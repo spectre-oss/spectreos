@@ -1,0 +1,61 @@
+[
+  {
+    "id": "wallpaper-open-categories",
+    "name": "Change Wallpaper Flow",
+    "app": "wallpaper",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "tapNode", "label": "Change wallpaper" },
+      { "type": "wait", "ms": 340 },
+      { "type": "assertState", "path": "page", "expected": "categories" },
+      { "type": "tapNode", "label": "On-device wallpapers" },
+      { "type": "wait", "ms": 340 },
+      { "type": "assertState", "path": "page", "expected": "category:on_device" }
+    ]
+  },
+  {
+    "id": "wallpaper-switch-basic-colors",
+    "name": "Switch to Basic Colors",
+    "app": "wallpaper",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "tapNode", "label": "Basic colors" },
+      { "type": "wait", "ms": 240 },
+      { "type": "assertState", "path": "color_tab", "expected": "basic" }
+    ]
+  },
+  {
+    "id": "wallpaper-toggle-dark-and-grid",
+    "name": "Toggle Dark Theme & App Grid",
+    "app": "wallpaper",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "tapNode", "label": "Dark theme" },
+      { "type": "wait", "ms": 260 },
+      { "type": "assertState", "path": "dark_theme", "expected": "false" },
+      { "type": "tapNode", "label": "App grid" },
+      { "type": "wait", "ms": 340 },
+      { "type": "assertState", "path": "page", "expected": "app_grid" }
+    ]
+  },
+  {
+    "id": "wallpaper-live-preview",
+    "name": "Live Wallpaper Preview",
+    "app": "wallpaper",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "tapNode", "label": "Change wallpaper" },
+      { "type": "wait", "ms": 320 },
+      { "type": "tapNode", "label": "Live wallpapers" },
+      { "type": "wait", "ms": 320 },
+      { "type": "assertState", "path": "page", "expected": "category:live" },
+      { "type": "tapNode", "label": "Material Aurora" },
+      { "type": "wait", "ms": 340 },
+      { "type": "assertState", "path": "preview_active", "expected": "true" }
+    ]
+  }
+]

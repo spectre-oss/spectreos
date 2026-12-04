@@ -1,0 +1,16 @@
+# SpectreOS Wallpaper & Style Cargo commands (`cargo test-web`, `cargo dev`, `cargo release`, `cargo app-clean`, …).
+
+[alias]
+dev = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- build --app wallpaper"
+release = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- release --app wallpaper"
+app-build = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- build --app wallpaper"
+app-release = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- release --app wallpaper"
+app-check = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- check --app wallpaper"
+app-test = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- test --app wallpaper"
+app-run = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- run --app wallpaper"
+app-clean = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- clean --app wallpaper"
+clean-all = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- clean --app wallpaper"
+test-web = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- test-web --app wallpaper"
+test-web-watch = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- test-web-watch --app wallpaper"
+test-web-check = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- test-web-check --app wallpaper"
+app-help = "run --quiet --manifest-path ../../../tools/spectre-xtask/Cargo.toml --target-dir ../../../dist/cargo/xtask -- help"

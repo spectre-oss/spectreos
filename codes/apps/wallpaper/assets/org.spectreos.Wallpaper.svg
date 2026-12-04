@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3F51B5"/>
+      <stop offset="55%" stop-color="#6750A4"/>
+      <stop offset="100%" stop-color="#1F2437"/>
+    </linearGradient>
+    <linearGradient id="sand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F2DFC4"/>
+      <stop offset="100%" stop-color="#B89B82"/>
+    </linearGradient>
+  </defs>
+  <rect width="96" height="96" rx="26" fill="url(#sky)"/>
+  <circle cx="66" cy="30" r="22" fill="url(#sand)" opacity="0.92"/>
+  <path d="M0 64 C22 44, 42 74, 96 52 L96 96 L0 96 Z" fill="#171C28" opacity="0.88"/>
+  <path d="M0 76 C28 60, 56 84, 96 68 L96 96 L0 96 Z" fill="#D0BCFF" opacity="0.28"/>
+  <!-- Material You 4-quadrant Monet swatch badge -->
+  <g transform="translate(64, 66)">
+    <circle cx="0" cy="0" r="19" fill="#FFFFFF"/>
+    <path d="M0 0 L-15 0 A15 15 0 0 1 0 -15 Z" fill="#4F378B"/>
+    <path d="M0 0 L0 -15 A15 15 0 0 1 15 0 Z" fill="#D0BCFF"/>
+    <path d="M0 0 L0 15 A15 15 0 0 1 -15 0 Z" fill="#EFB8C8"/>
+    <path d="M0 0 L15 0 A15 15 0 0 1 0 15 Z" fill="#CCC2DC"/>
+    <circle cx="0" cy="0" r="5" fill="#FFFFFF"/>
+  </g>
+</svg>

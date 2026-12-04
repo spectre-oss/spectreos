@@ -1,0 +1,8 @@
+[SpectreOS Live Wallpaper]
+Name=Monet Ripples
+Description=Calm Material You concentric rings and floating soft capsules with spring-damped tap ripples
+Author=SpectreOS Team
+Exec=spectre-live-wallpaper --preset ripples
+SupportsLock=true
+SupportsLockScreen=true
+SupportsAmbient=true

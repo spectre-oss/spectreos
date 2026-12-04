@@ -1,0 +1,8 @@
+[SpectreOS Live Wallpaper]
+Name=Material Aurora
+Description=Layered organic Monet gradient ribbons with parallax depth and luminous touch pulses
+Author=SpectreOS Team
+Exec=spectre-live-wallpaper --preset aurora
+SupportsLock=true
+SupportsLockScreen=true
+SupportsAmbient=true

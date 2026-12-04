@@ -1,0 +1,43 @@
+[package]
+name = "spectre-wallpaper"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "SpectreOS Android 13 Wallpaper & Style application and bundled Live Wallpaper engine built on libbhoo."
+
+[lib]
+name = "spectre_wallpaper"
+path = "src/lib.rs"
+
+[features]
+default = []
+wayland = ["dep:bhoo_wayland", "dep:spectre-sdk", "dep:image"]
+
+[dependencies]
+bhoo = { package = "libbhoo", version = "0.2.0", default-features = false }
+spectre-files = { path = "../files", default-features = false }
+bhoo_wayland = { package = "libbhoo-wayland", path = "../../libs/libbhoo-wayland", optional = true }
+spectre-sdk = { path = "../../libs/spectre-sdk", optional = true }
+image = { version = "=0.25.6", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
+
+[patch.crates-io]
+libbhoo = { path = "../../libs/libbhoo" }
+
+[[bin]]
+name = "spectre-wallpaper"
+path = "src/main.rs"
+required-features = ["wayland"]
+
+[[bin]]
+name = "spectre-live-wallpaper"
+path = "src/live_main.rs"
+required-features = ["wayland"]
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

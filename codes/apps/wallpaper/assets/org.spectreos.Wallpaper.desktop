@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Wallpaper & style
+GenericName=Wallpaper & Style
+Comment=Personalize SpectreOS lock and home wallpapers, Material You dynamic color palettes, dark theme, app grid, shortcuts, and live wallpapers
+Exec=spectre-wallpaper
+Icon=org.spectreos.Wallpaper
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=wallpaper;style;theme;monet;colors;dark;themed icons;grid;shortcuts;live wallpaper;background;
+StartupNotify=true
+StartupWMClass=org.spectreos.Wallpaper
+MimeType=image/png;image/jpeg;image/webp;
