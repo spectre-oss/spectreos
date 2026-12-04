@@ -67,8 +67,10 @@ impl SpectreFingerprintBackend {
                 let mut last_status = None;
                 let enrolled = loop {
                     let ready = Self::query_once(&sock_path, "status", Duration::from_secs(2))
-                        .is_some_and(|s| json_get_bool(&s, "ready") == Some(true)
-                            && json_get_bool(&s, "ok") == Some(true));
+                        .is_some_and(|s| {
+                            json_get_bool(&s, "ready") == Some(true)
+                                && json_get_bool(&s, "ok") == Some(true)
+                        });
                     let count = if ready {
                         Self::query_once(&sock_path, "list", Duration::from_secs(12))
                             .filter(|s| json_get_bool(s, "ok") == Some(true))
@@ -79,26 +81,39 @@ impl SpectreFingerprintBackend {
                     if let Some(count) = count {
                         if last_status != Some(count) {
                             let status = FingerprintStatus {
-                                available: true, enrolled_count: count,
-                                state: TouchIdState::Idle, message: None,
+                                available: true,
+                                enrolled_count: count,
+                                state: TouchIdState::Idle,
+                                message: None,
                             };
-                            if ev_tx.send(FingerprintEvent::StatusChanged(status)).is_err() { return; }
+                            if ev_tx.send(FingerprintEvent::StatusChanged(status)).is_err() {
+                                return;
+                            }
                             last_status = Some(count);
                         }
-                        if count > 0 { break count; }
+                        if count > 0 {
+                            break count;
+                        }
                     }
                     let delay = if count == Some(0) { 15 } else { 2 };
                     if let Err(mpsc::RecvTimeoutError::Disconnected) =
-                        cmd_rx.recv_timeout(Duration::from_secs(delay)) { return; }
+                        cmd_rx.recv_timeout(Duration::from_secs(delay))
+                    {
+                        return;
+                    }
                 };
 
                 let mut retry_after: Option<Instant> = None;
 
                 loop {
-                    let want_active =
-                        listening_bg.load(Ordering::Relaxed) || keep_warm_bg.load(Ordering::Relaxed);
+                    let want_active = listening_bg.load(Ordering::Relaxed)
+                        || keep_warm_bg.load(Ordering::Relaxed);
                     if !want_active {
-                        if let Err(mpsc::RecvTimeoutError::Disconnected) = cmd_rx.recv_timeout(Duration::from_secs(5)) { return; }
+                        if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                            cmd_rx.recv_timeout(Duration::from_secs(5))
+                        {
+                            return;
+                        }
                         continue;
                     }
                     if let Some(until) = retry_after {
@@ -133,14 +148,13 @@ impl SpectreFingerprintBackend {
                         if json_get_str(&line, "event").as_deref() == Some("progress") {
                             let msg = json_get_str(&line, "title")
                                 .unwrap_or_else(|| "Touch rear sensor".into());
-                            let _ = ev_tx.send(FingerprintEvent::StatusChanged(
-                                FingerprintStatus {
+                            let _ =
+                                ev_tx.send(FingerprintEvent::StatusChanged(FingerprintStatus {
                                     available: true,
                                     enrolled_count: enrolled,
                                     state: TouchIdState::Listening,
                                     message: Some(msg),
-                                },
-                            ));
+                                }));
                             continue;
                         }
                         final_line = Some(line);
@@ -154,25 +168,23 @@ impl SpectreFingerprintBackend {
                         let ok = json_get_bool(&res, "ok").unwrap_or(false);
                         let matched = json_get_bool(&res, "matched");
                         if is_locked && ok && matched == Some(true) {
-                            let _ = ev_tx.send(FingerprintEvent::StatusChanged(
-                                FingerprintStatus {
+                            let _ =
+                                ev_tx.send(FingerprintEvent::StatusChanged(FingerprintStatus {
                                     available: true,
                                     enrolled_count: enrolled,
                                     state: TouchIdState::Matched,
                                     message: Some("Unlocked".into()),
-                                },
-                            ));
+                                }));
                             let _ = ev_tx.send(FingerprintEvent::Matched);
                             retry_after = Some(Instant::now() + Duration::from_millis(800));
                         } else if is_locked && ok && matched == Some(false) {
-                            let _ = ev_tx.send(FingerprintEvent::StatusChanged(
-                                FingerprintStatus {
+                            let _ =
+                                ev_tx.send(FingerprintEvent::StatusChanged(FingerprintStatus {
                                     available: true,
                                     enrolled_count: enrolled,
                                     state: TouchIdState::Failed,
                                     message: Some("Not recognized".into()),
-                                },
-                            ));
+                                }));
                             let _ = ev_tx.send(FingerprintEvent::Rejected(
                                 "Fingerprint not recognized".into(),
                             ));

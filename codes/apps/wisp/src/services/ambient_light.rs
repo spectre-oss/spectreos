@@ -143,15 +143,15 @@ impl AmbientLightService {
         let lux_event = ((smoothed - prev_lux).abs() >= 4.0).then_some(smoothed);
         let target = (lux_to_brightness(smoothed) + self.user_bias).clamp(0.08, 1.0);
         let delta = (target - sys.brightness).abs();
-        let new_brightness = if delta >= 0.035 && self.last_apply.elapsed() >= Duration::from_millis(350)
-        {
-            self.last_apply = Instant::now();
-            let next = (sys.brightness + (target - sys.brightness) * 0.45).clamp(0.08, 1.0);
-            sys.brightness = next;
-            Some(next)
-        } else {
-            None
-        };
+        let new_brightness =
+            if delta >= 0.035 && self.last_apply.elapsed() >= Duration::from_millis(350) {
+                self.last_apply = Instant::now();
+                let next = (sys.brightness + (target - sys.brightness) * 0.45).clamp(0.08, 1.0);
+                sys.brightness = next;
+                Some(next)
+            } else {
+                None
+            };
 
         AmbientLightUpdate {
             lux_event,
@@ -170,7 +170,10 @@ mod tests {
         let mut prev = 0.0_f32;
         for lux in samples {
             let b = lux_to_brightness(lux);
-            assert!((0.08..=1.0).contains(&b), "out of bounds for lux={lux}: {b}");
+            assert!(
+                (0.08..=1.0).contains(&b),
+                "out of bounds for lux={lux}: {b}"
+            );
             assert!(b >= prev, "non-monotonic at lux={lux}: {b} < {prev}");
             prev = b;
         }

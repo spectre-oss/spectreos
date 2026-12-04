@@ -139,3 +139,6 @@ android-tab-host
 android-dialer-filter
 android-button
 android-constraint-layout
+circular-reveal
+reorderable-grid
+dialog-container-transform

@@ -81,7 +81,11 @@ impl EvdevHapticsBackend {
                 } else {
                     1
                 };
-                candidates.push((priority, PathBuf::from("/dev/input").join(ev_name), dev_name));
+                candidates.push((
+                    priority,
+                    PathBuf::from("/dev/input").join(ev_name),
+                    dev_name,
+                ));
             }
         }
         candidates.sort_by_key(|(prio, _, _)| *prio);

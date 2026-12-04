@@ -1,6 +1,6 @@
 //! Wi-Fi & Airplane Radio Service (platform-agnostic).
 
-use spectre_settings::{SystemState, state::WifiNetwork};
+use spectre_settings::{SystemState, state::{WifiNetwork, WifiPassword}};
 
 /// Live Wi-Fi radio and connection snapshot from a [`WifiBackend`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -20,8 +20,8 @@ pub trait WifiBackend: Send {
     fn poll(&mut self) -> Option<WifiStatus>;
     fn set_enabled(&mut self, on: bool);
     fn set_airplane(&mut self, airplane: bool);
-    fn join(&mut self, network: WifiNetwork) {
-        let _ = network;
+    fn join(&mut self, network: WifiNetwork, password: Option<WifiPassword>) {
+        let _ = (network, password);
     }
 }
 
@@ -76,8 +76,8 @@ impl WifiService {
             || sys.wifi_enabled != prev_en
     }
 
-    pub fn join(&mut self, network: WifiNetwork) {
-        self.backend.join(network);
+    pub fn join(&mut self, network: WifiNetwork, password: Option<WifiPassword>) {
+        self.backend.join(network, password);
     }
 
     pub fn sync_from_state(&mut self, sys: &SystemState) {

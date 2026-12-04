@@ -33,8 +33,7 @@ use smithay::{
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmNode, NodeType,
-            compositor::DrmCompositor,
-            exporter::gbm::GbmFramebufferExporter,
+            compositor::DrmCompositor, exporter::gbm::GbmFramebufferExporter,
         },
         egl::{EGLContext, EGLDisplay, context::ContextPriority},
         input::{
@@ -44,10 +43,12 @@ use smithay::{
         renderer::{
             Color32F, ImportDma,
             element::{
-                AsRenderElements, Element, Id, RenderElement,
-                surface::WaylandSurfaceRenderElement,
+                AsRenderElements, Element, Id, RenderElement, surface::WaylandSurfaceRenderElement,
             },
-            gles::{GlesError, GlesFrame, GlesRenderer, Uniform, UniformName, UniformType, element::PixelShaderElement},
+            gles::{
+                GlesError, GlesFrame, GlesRenderer, Uniform, UniformName, UniformType,
+                element::PixelShaderElement,
+            },
             utils::{CommitCounter, OpaqueRegions},
         },
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
@@ -96,9 +97,7 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState, with_states},
-        dmabuf::{
-            DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
-        },
+        dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{
             FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale,
         },
@@ -109,7 +108,8 @@ use smithay::{
         selection::{
             SelectionHandler, SelectionTarget,
             data_device::{
-                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, set_data_device_selection,
+                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+                set_data_device_selection,
             },
             wlr_data_control::{DataControlHandler, DataControlState},
         },
@@ -134,6 +134,7 @@ use smithay::{
 use crate::{
     AppId, AppTransition, HostCommand, NoopEmbeddedApps, PowerState, ShellMode, WispShell,
     notifications::{NotificationDaemon, NotificationEvent},
+    wallpaper_service::{LiveWallpaperHost, WallpaperDaemon, WallpaperServiceEvent},
 };
 
 /// Non-owning `AsFd` wrapper around `sd-bus`'s poll fd (closed by `NotificationDaemon::drop`).
@@ -409,10 +410,32 @@ impl Element for BhooElement {
     }
 }
 
+fn process_cpu_ms() -> f64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe {
+        if libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut ts) == 0 {
+            return ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1_000_000.0;
+        }
+    }
+    0.0
+}
+
+fn percentile_sorted(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted.len() - 1) as f64 * q).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
 /// Real-time hardware VBlank & frame-budget telemetry (`WISP_PERF=1` / `WISP_BENCH=1`).
 struct FramePerf {
     enabled: bool,
     window_start: Instant,
+    window_cpu_start_ms: f64,
     last_vblank_seq: Option<u32>,
     last_vblank_at: Option<Instant>,
     /// True once the previous VBlank already belonged to a continuous animation stream.
@@ -422,6 +445,8 @@ struct FramePerf {
     frames: u32,
     continuous_frames: u32,
     dropped_vblanks: u32,
+    missed_deadlines: u32,
+    vblank_samples_ms: Vec<f64>,
     vblank_sum_ms: f64,
     vblank_max_ms: f64,
     ui_sum_ms: f64,
@@ -432,6 +457,11 @@ struct FramePerf {
     last_flushes: u32,
     last_layers: u32,
     last_cmds: u32,
+    list_rows_iterated: u64,
+    list_rows_built: u64,
+    list_rows_measured: u64,
+    list_measure_hits: u64,
+    prev_apps_perf: crate::settings::SettingsListPerf,
 }
 
 impl FramePerf {
@@ -439,6 +469,7 @@ impl FramePerf {
         Self {
             enabled,
             window_start: Instant::now(),
+            window_cpu_start_ms: if enabled { process_cpu_ms() } else { 0.0 },
             last_vblank_seq: None,
             last_vblank_at: None,
             in_continuous_stream: false,
@@ -446,6 +477,8 @@ impl FramePerf {
             frames: 0,
             continuous_frames: 0,
             dropped_vblanks: 0,
+            missed_deadlines: 0,
+            vblank_samples_ms: Vec::with_capacity(128),
             vblank_sum_ms: 0.0,
             vblank_max_ms: 0.0,
             ui_sum_ms: 0.0,
@@ -456,25 +489,40 @@ impl FramePerf {
             last_flushes: 0,
             last_layers: 0,
             last_cmds: 0,
+            list_rows_iterated: 0,
+            list_rows_built: 0,
+            list_rows_measured: 0,
+            list_measure_hits: 0,
+            prev_apps_perf: crate::settings::SettingsListPerf::default(),
         }
     }
 
-    fn on_vblank(&mut self, metadata: Option<DrmEventMetadata>, frame_period_ms: f64, gpu_mhz: u32) {
+    fn on_vblank(
+        &mut self,
+        metadata: Option<DrmEventMetadata>,
+        frame_period_ms: f64,
+        gpu_mhz: u32,
+    ) {
         let now = Instant::now();
         if self.inflight_was_continuous && self.in_continuous_stream {
             if let Some(prev) = self.last_vblank_at {
                 let dt_ms = prev.elapsed().as_secs_f64() * 1000.0;
                 self.continuous_frames += 1;
+                if self.enabled {
+                    self.vblank_samples_ms.push(dt_ms);
+                }
                 self.vblank_sum_ms += dt_ms;
                 if dt_ms > self.vblank_max_ms {
                     self.vblank_max_ms = dt_ms;
                 }
+                let mut missed = false;
                 if let Some(meta) = metadata
                     && let Some(prev_seq) = self.last_vblank_seq
                 {
                     let diff = meta.sequence.wrapping_sub(prev_seq);
                     if diff > 1 && diff < 60 {
                         self.dropped_vblanks += diff - 1;
+                        missed = true;
                         if self.enabled {
                             tracing::warn!(
                                 "VBLANK DROP: seq_diff={diff} dt={dt_ms:.2}ms cmds={} quads={} layers={} gpu={}MHz",
@@ -485,9 +533,13 @@ impl FramePerf {
                             );
                         }
                     }
-                } else if dt_ms > frame_period_ms * 1.30 {
+                } else if dt_ms > frame_period_ms * 1.25 {
                     let extra = ((dt_ms / frame_period_ms).round() as u32).saturating_sub(1);
                     self.dropped_vblanks += extra;
+                    missed = true;
+                }
+                if missed || dt_ms > frame_period_ms * 1.25 {
+                    self.missed_deadlines += 1;
                 }
             }
         }
@@ -497,8 +549,11 @@ impl FramePerf {
             self.last_vblank_seq = Some(meta.sequence);
         }
 
-        if self.enabled && self.frames > 0 && self.window_start.elapsed() >= Duration::from_secs(1) {
+        if self.enabled && self.frames > 0 && self.window_start.elapsed() >= Duration::from_secs(1)
+        {
             let elapsed = self.window_start.elapsed().as_secs_f64().max(0.001);
+            let cpu_now_ms = process_cpu_ms();
+            let cpu_delta_ms = (cpu_now_ms - self.window_cpu_start_ms).max(0.0);
             let fps = self.frames as f64 / elapsed;
             let n = self.frames as f64;
             let vb_avg = if self.continuous_frames > 0 {
@@ -507,11 +562,18 @@ impl FramePerf {
                 frame_period_ms
             };
             let eff_fps = if vb_avg > 0.1 { 1000.0 / vb_avg } else { fps };
+            self.vblank_samples_ms
+                .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let p50 = percentile_sorted(&self.vblank_samples_ms, 0.50);
+            let p95 = percentile_sorted(&self.vblank_samples_ms, 0.95);
+            let p99 = percentile_sorted(&self.vblank_samples_ms, 0.99);
             tracing::info!(
-                "PERF anim_fps={eff_fps:.2} total_fps={fps:.1} frames={} dropped={} vblank={vb_avg:.2}ms(max {:.2}ms) ui={:.2}ms(max {:.2}ms) gl+drm={:.2}ms(max {:.2}ms) cmds={} quads={} flushes={} layers={} gpu={}MHz",
+                "PERF anim_fps={eff_fps:.2} total_fps={fps:.1} frames={} missed={} dropped={} vblank={vb_avg:.2}ms(p50={p50:.2} p95={p95:.2} p99={p99:.2} max={:.2}ms budget={frame_period_ms:.2}ms) cpu={cpu_delta_ms:.1}ms({:.2}ms/f) ui={:.2}ms(max {:.2}ms) gl+drm={:.2}ms(max {:.2}ms) cmds={} quads={} flushes={} layers={} list(iter={} built={} meas={} hits={}) gpu={}MHz",
                 self.frames,
+                self.missed_deadlines,
                 self.dropped_vblanks,
                 self.vblank_max_ms,
+                cpu_delta_ms / n,
                 self.ui_sum_ms / n,
                 self.ui_max_ms,
                 self.drm_sum_ms / n,
@@ -520,18 +582,29 @@ impl FramePerf {
                 self.last_quads,
                 self.last_flushes,
                 self.last_layers,
+                self.list_rows_iterated,
+                self.list_rows_built,
+                self.list_rows_measured,
+                self.list_measure_hits,
                 gpu_mhz,
             );
             self.window_start = now;
+            self.window_cpu_start_ms = cpu_now_ms;
             self.frames = 0;
             self.continuous_frames = 0;
             self.dropped_vblanks = 0;
+            self.missed_deadlines = 0;
+            self.vblank_samples_ms.clear();
             self.vblank_sum_ms = 0.0;
             self.vblank_max_ms = 0.0;
             self.ui_sum_ms = 0.0;
             self.ui_max_ms = 0.0;
             self.drm_sum_ms = 0.0;
             self.drm_max_ms = 0.0;
+            self.list_rows_iterated = 0;
+            self.list_rows_built = 0;
+            self.list_rows_measured = 0;
+            self.list_measure_hits = 0;
         }
     }
 
@@ -541,6 +614,7 @@ impl FramePerf {
         drm_ms: f64,
         cmds: u32,
         stats: bhoo::GlesRenderStats,
+        apps_perf: crate::settings::SettingsListPerf,
         from_vblank: bool,
     ) {
         self.frames += 1;
@@ -557,6 +631,11 @@ impl FramePerf {
         self.last_quads = stats.quads;
         self.last_flushes = stats.flushes;
         self.last_layers = stats.layers;
+        self.list_rows_iterated += apps_perf.rows_iterated.saturating_sub(self.prev_apps_perf.rows_iterated);
+        self.list_rows_built += apps_perf.rows_built.saturating_sub(self.prev_apps_perf.rows_built);
+        self.list_rows_measured += apps_perf.rows_measured.saturating_sub(self.prev_apps_perf.rows_measured);
+        self.list_measure_hits += apps_perf.measure_cache_hits.saturating_sub(self.prev_apps_perf.measure_cache_hits);
+        self.prev_apps_perf = apps_perf;
     }
 }
 
@@ -570,10 +649,10 @@ impl RenderElement<GlesRenderer> for BhooElement {
         _opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
         let commands = self.commands.borrow();
-        if let Err(err) =
-            self.renderer
-                .borrow_mut()
-                .render(&commands, self.phys_size, self.scale)
+        if let Err(err) = self
+            .renderer
+            .borrow_mut()
+            .render(&commands, self.phys_size, self.scale)
         {
             tracing::warn!("bhoo render error: {err}");
         }
@@ -673,10 +752,13 @@ struct WispCompositorState {
     hw: SystemServices,
     perf: FramePerf,
     bench_phase: Option<(u32, Instant)>,
+    bench_swipe: Option<(crate::BenchmarkSwipe, f64, bool)>,
 
-    // Directly embedded Wisp System UI & Launcher + Freedesktop D-Bus Notifications daemon
+    // Directly embedded Wisp System UI & Launcher + Freedesktop D-Bus Notifications & Wallpaper daemons
     shell: Box<WispShell<NoopEmbeddedApps>>,
     notif_daemon: Option<NotificationDaemon>,
+    wallpaper_daemon: Option<WallpaperDaemon>,
+    live_wallpaper: LiveWallpaperHost,
     last_settings_sync: Instant,
     last_desktop_reload: Instant,
     ui: bhoo::Ui,
@@ -773,21 +855,26 @@ impl CompositorHandler for WispCompositorState {
             }
         }
 
-        // Re-arrange wlr-layer-shell surfaces (e.g. SpectreOS Keyboard) on commit & adapt app height
+        // Re-arrange wlr-layer-shell surfaces (e.g. SpectreOS Keyboard or Live Wallpapers) on commit & adapt app height
         let mut layer_changed = false;
+        let mut is_bg_layer = false;
         {
             let mut map = layer_map_for_output(&self.output);
             if let Some(layer) = map
                 .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
                 .cloned()
             {
+                is_bg_layer = matches!(layer.layer(), WlrLayer::Background | WlrLayer::Bottom);
                 map.arrange();
                 layer.layer_surface().send_pending_configure();
                 layer_changed = true;
             }
         }
-        if layer_changed {
+        if layer_changed && !is_bg_layer {
             self.update_osk_inset_and_reconfigure();
+        }
+        if is_bg_layer && !self.is_background_layer_visible() {
+            return;
         }
         self.needs_render = true;
     }
@@ -829,7 +916,8 @@ impl XdgShellHandler for WispCompositorState {
                 .and_then(|data| data.lock().ok().and_then(|g| g.app_id.clone()))
         });
         let window = Window::new_wayland_window(surface);
-        self.space.map_element(window.clone(), (0, TOP_BAR_H as i32), true);
+        self.space
+            .map_element(window.clone(), (0, TOP_BAR_H as i32), true);
 
         let mut app_id = self.pending_launch.take();
         let mut desktop_id = self.pending_launch_desktop.take().or_else(|| {
@@ -1009,9 +1097,14 @@ impl SeatHandler for WispCompositorState {
 impl SelectionHandler for WispCompositorState {
     type SelectionUserData = std::sync::Arc<[u8]>;
 
-    fn send_selection(&mut self, target: SelectionTarget, mime_type: String, fd: OwnedFd,
-        _seat: Seat<Self>, data: &Self::SelectionUserData)
-    {
+    fn send_selection(
+        &mut self,
+        target: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        data: &Self::SelectionUserData,
+    ) {
         if target == SelectionTarget::Clipboard && mime_type == "text/uri-list" {
             let data = data.clone();
             // A client controls the read end of this pipe, so keep writes off the render thread.
@@ -1382,9 +1475,17 @@ impl WispCompositorState {
         let logical_h = (self.phys_size[1] as f32 / self.scale).round() as i32;
         let new_inset = {
             let map = layer_map_for_output(&self.output);
-            let zone = map.non_exclusive_zone();
-            let zone_bottom = zone.loc.y + zone.size.h;
-            (logical_h - zone_bottom).max(0)
+            let has_visible_layer = map
+                .layers_on(WlrLayer::Overlay)
+                .chain(map.layers_on(WlrLayer::Top))
+                .any(|l| Self::surface_has_buffer(l.wl_surface()));
+            if has_visible_layer {
+                let zone = map.non_exclusive_zone();
+                let zone_bottom = zone.loc.y + zone.size.h;
+                (logical_h - zone_bottom).max(0)
+            } else {
+                0
+            }
         };
         if new_inset == self.osk_bottom_inset {
             return;
@@ -1403,10 +1504,16 @@ impl WispCompositorState {
                 tl.send_configure();
             }
         }
-        self.hw
-            .shiraz
-            .set_wayland_env(&self.socket_name, w.max(120) as u32, h.max(120) as u32, self.scale);
-        tracing::info!("Adjusted Wayland app viewport to {w}x{h} (osk_bottom_inset={})", self.osk_bottom_inset);
+        self.hw.shiraz.set_wayland_env(
+            &self.socket_name,
+            w.max(120) as u32,
+            h.max(120) as u32,
+            self.scale,
+        );
+        tracing::info!(
+            "Adjusted Wayland app viewport to {w}x{h} (osk_bottom_inset={})",
+            self.osk_bottom_inset
+        );
         self.needs_render = true;
     }
 
@@ -1450,7 +1557,9 @@ impl WispCompositorState {
             .map(PathBuf::from)
             .filter(|p| p.is_file());
         if osk_bin.is_none() {
-            let mut dropin_dirs = vec![PathBuf::from("/etc/systemd/user/org.spectreos.OSK.service.d")];
+            let mut dropin_dirs = vec![PathBuf::from(
+                "/etc/systemd/user/org.spectreos.OSK.service.d",
+            )];
             if let Some(home) = std::env::var_os("HOME") {
                 dropin_dirs.push(
                     PathBuf::from(&home).join(".config/systemd/user/org.spectreos.OSK.service.d"),
@@ -1528,7 +1637,10 @@ impl WispCompositorState {
                     );
                 }
                 Err(err) => {
-                    tracing::warn!("Failed to start SpectreOS Keyboard {}: {err}", bin.display());
+                    tracing::warn!(
+                        "Failed to start SpectreOS Keyboard {}: {err}",
+                        bin.display()
+                    );
                 }
             }
         } else {
@@ -1592,7 +1704,9 @@ impl WispCompositorState {
             return;
         }
         self.hw.fingerprint.update_listening(
-            &self.shell.sys, true, self.shell.is_fingerprint_lab_foreground(),
+            &self.shell.sys,
+            true,
+            self.shell.is_fingerprint_lab_foreground(),
         );
         let duration = LOCK_FADE_DURATION.mul_f32(self.shell.sys.anim_scale());
         if self.lock_fade.is_none() || duration.is_zero() || self.pending_backlight_on.is_some() {
@@ -1602,9 +1716,13 @@ impl WispCompositorState {
         self.input.events.clear();
         self.handle_touch_cancel();
         // A second power press reverses the reveal at its current radius.
-        let elapsed = self.lock_reveal.take().map_or(Duration::ZERO, |(start, span)| {
-            duration.mul_f32(1.0 - (start.elapsed().as_secs_f32() / span.as_secs_f32()).min(1.0))
-        });
+        let elapsed = self
+            .lock_reveal
+            .take()
+            .map_or(Duration::ZERO, |(start, span)| {
+                duration
+                    .mul_f32(1.0 - (start.elapsed().as_secs_f32() / span.as_secs_f32()).min(1.0))
+            });
         self.screen_off_transition = Some(ScreenOffTransition {
             started: Instant::now() - elapsed,
             duration,
@@ -1635,6 +1753,7 @@ impl WispCompositorState {
         }
         self.shell.lockscreen.lock();
         self.screen_on = false;
+        self.sync_live_wallpaper();
         self.park_black_frame = true;
         self.needs_render = true;
         self.hw.release_gpu_boost(true);
@@ -1656,6 +1775,7 @@ impl WispCompositorState {
         // on the DSI panel (eliminates the 1-frame flash of the previous app!).
         self.pending_backlight_on = Some(BacklightWake::LockScreen(Instant::now()));
         self.drm_compositor.reset_buffers();
+        self.sync_live_wallpaper();
         self.needs_render = true;
         self.render_frame();
         tracing::info!("Screen ON (lock screen, VBlank-gated backlight)");
@@ -1674,6 +1794,7 @@ impl WispCompositorState {
         // VBlank-gated backlight wake directly to unlocked Home/app (zero lockscreen flash!)
         self.pending_backlight_on = Some(BacklightWake::Fingerprint(Instant::now()));
         self.drm_compositor.reset_buffers();
+        self.sync_live_wallpaper();
         self.needs_render = true;
         self.render_frame();
         tracing::info!("Screen ON (unlocked directly via Touch ID, VBlank-gated backlight)");
@@ -1696,7 +1817,11 @@ impl WispCompositorState {
             }
         }
         let mut xdg_data_dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
-        for extra in ["/run/current-system/sw/share", "/usr/local/share", "/usr/share"] {
+        for extra in [
+            "/run/current-system/sw/share",
+            "/usr/local/share",
+            "/usr/share",
+        ] {
             if !xdg_data_dirs.split(':').any(|p| p == extra) {
                 if !xdg_data_dirs.is_empty() {
                     xdg_data_dirs.push(':');
@@ -1824,9 +1949,9 @@ impl WispCompositorState {
         let canonical_did = desktop_id
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format!("{package}.Shiraz.desktop"));
-        if let Some(idx) = self.find_wayland_app_for_focus(|a| {
-            a.desktop_id.as_deref() == Some(canonical_did.as_str())
-        }) {
+        if let Some(idx) = self
+            .find_wayland_app_for_focus(|a| a.desktop_id.as_deref() == Some(canonical_did.as_str()))
+        {
             let has_buffer = self.wayland_apps[idx].has_buffer;
             self.active_wayland_idx = Some(idx);
             self.hw.boost_gpu(Duration::from_millis(800));
@@ -1957,7 +2082,10 @@ impl WispCompositorState {
                     .env("NO_AT_BRIDGE", "1")
                     .env("MESA_DISK_CACHE_SINGLE_FILE", "1")
                     .env("XDG_CURRENT_DESKTOP", "Wisp:SpectreOS:GNOME")
-                    .env("PATH", "/run/current-system/sw/bin:/run/wrappers/bin:/usr/bin:/bin")
+                    .env(
+                        "PATH",
+                        "/run/current-system/sw/bin:/run/wrappers/bin:/usr/bin:/bin",
+                    )
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
@@ -2003,34 +2131,65 @@ impl WispCompositorState {
         for cmd in self.shell.take_host_commands() {
             match cmd {
                 HostCommand::LaunchOrFocus(app) => self.launch_or_focus_app(app),
-                HostCommand::JoinWifi(network) => self.hw.wifi.join(network),
-                HostCommand::ConnectBluetooth(address, connect) => self.hw.bluetooth.connect(address, connect),
+                HostCommand::JoinWifi(network, password) => self.hw.wifi.join(network, password),
+                HostCommand::ConnectBluetooth(address, connect) => {
+                    self.hw.bluetooth.connect(address, connect)
+                }
                 HostCommand::LaunchFilesWindow(folder) => {
-                    let program = std::env::var_os("HOME").map(PathBuf::from)
-                        .map(|home| home.join(".local/bin/spectre-files")).filter(|path| path.is_file())
+                    let program = std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .map(|home| home.join(".local/bin/spectre-files"))
+                        .filter(|path| path.is_file())
                         .unwrap_or_else(|| PathBuf::from("spectre-files"));
                     let mut command = Command::new(program);
                     command.env("WAYLAND_DISPLAY", &self.socket_name);
-                    if let Some(folder) = folder { command.arg("--start").arg(folder); }
+                    if let Some(folder) = folder {
+                        command.arg("--start").arg(folder);
+                    }
                     match command.spawn() {
                         Ok(child) => self.spawned_children.push(child),
-                        Err(error) => self.shell.show_toast(format!("Could not open Files window: {error}"), self.started.elapsed().as_secs_f64()),
+                        Err(error) => self.shell.show_toast(
+                            format!("Could not open Files window: {error}"),
+                            self.started.elapsed().as_secs_f64(),
+                        ),
                     }
                 }
+                HostCommand::LaunchWallpaperApp {
+                    preview_path,
+                    destination,
+                } => self.launch_or_focus_wallpaper_app(preview_path, destination),
                 HostCommand::OpenFile(path) => {
-                    match Command::new("xdg-open").arg(path).env("WAYLAND_DISPLAY", &self.socket_name)
-                        .env("GDK_BACKEND", "wayland").env_remove("LD_LIBRARY_PATH").spawn()
+                    match Command::new("xdg-open")
+                        .arg(path)
+                        .env("WAYLAND_DISPLAY", &self.socket_name)
+                        .env("GDK_BACKEND", "wayland")
+                        .env_remove("LD_LIBRARY_PATH")
+                        .spawn()
                     {
                         Ok(child) => self.spawned_children.push(child),
-                        Err(error) => self.shell.show_toast(format!("Could not open file: {error}"), self.started.elapsed().as_secs_f64()),
+                        Err(error) => self.shell.show_toast(
+                            format!("Could not open file: {error}"),
+                            self.started.elapsed().as_secs_f64(),
+                        ),
                     }
                 }
                 HostCommand::ShareFiles(paths) => {
-                    let uris: String = paths.iter().map(|path| format!("file://{}\r\n", spectre_files::uri_path(path))).collect();
-                    set_data_device_selection(&self.display_handle, &self.seat, vec!["text/uri-list".into()], uris.into_bytes().into());
-                    self.shell.show_toast("File links copied", self.started.elapsed().as_secs_f64());
+                    let uris: String = paths
+                        .iter()
+                        .map(|path| format!("file://{}\r\n", spectre_files::uri_path(path)))
+                        .collect();
+                    set_data_device_selection(
+                        &self.display_handle,
+                        &self.seat,
+                        vec!["text/uri-list".into()],
+                        uris.into_bytes().into(),
+                    );
+                    self.shell
+                        .show_toast("File links copied", self.started.elapsed().as_secs_f64());
                 }
-                HostCommand::LaunchDesktopApp(id, argument) => self.launch_or_focus_desktop_app(&id, argument),
+                HostCommand::LaunchDesktopApp(id, argument) => {
+                    self.launch_or_focus_desktop_app(&id, argument)
+                }
                 HostCommand::ShirazLaunchPackage {
                     package,
                     desktop_id,
@@ -2191,6 +2350,11 @@ impl WispCompositorState {
                         );
                     }
                 }
+                HostCommand::SetOskVisible(visible) => {
+                    if let Some(ref mut daemon) = self.notif_daemon {
+                        daemon.set_osk_visible(visible);
+                    }
+                }
                 HostCommand::NotifyClosed { id, reason } => {
                     if let Some(ref mut daemon) = self.notif_daemon {
                         daemon.emit_closed(id, reason);
@@ -2213,7 +2377,11 @@ impl WispCompositorState {
         if events.is_empty() {
             return;
         }
-        let now = self.started.elapsed().as_secs_f64().max(self.last_anim_time);
+        let now = self
+            .started
+            .elapsed()
+            .as_secs_f64()
+            .max(self.last_anim_time);
         for ev in events {
             match ev {
                 NotificationEvent::Notify(incoming) => {
@@ -2228,8 +2396,240 @@ impl WispCompositorState {
                     self.shell.close_freedesktop_notification(id);
                     self.needs_render = true;
                 }
+                NotificationEvent::OskCommitText(text) => {
+                    self.shell.apply_osk_text(&text);
+                    self.needs_render = true;
+                }
+                NotificationEvent::OskSpecialKey(key) => {
+                    self.shell.apply_osk_key(&key);
+                    self.needs_render = true;
+                }
             }
         }
+    }
+
+    fn is_background_layer_visible(&self) -> bool {
+        self.screen_on
+            && (!self.shell.shows_wayland_surface()
+                || self.shell.lockscreen.locked
+                || self.shell.notification_shade_visible())
+    }
+
+    fn resolve_bhoo_font(&self) -> Option<PathBuf> {
+        std::env::var_os("BHOO_FONT")
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| self.hw.fonts.primary_font_path())
+    }
+
+    fn launch_or_focus_wallpaper_app(
+        &mut self,
+        preview_path: Option<String>,
+        destination: Option<String>,
+    ) {
+        const WALLPAPER_DESKTOP_ID: &str = "org.spectreos.Wallpaper.desktop";
+        let now = self
+            .started
+            .elapsed()
+            .as_secs_f64()
+            .max(self.last_anim_time);
+
+        if preview_path.is_none()
+            && let Some(idx) = self.find_wayland_app_for_focus(|a| {
+                a.desktop_id.as_deref() == Some(WALLPAPER_DESKTOP_ID)
+            })
+        {
+            self.active_wayland_idx = Some(idx);
+            self.hw.boost_gpu(Duration::from_millis(800));
+            self.shell
+                .set_active_wayland_desktop(Some(WALLPAPER_DESKTOP_ID));
+            if let Some(surf) = self.active_wayland_surface()
+                && let Some(kb) = self.seat.get_keyboard()
+            {
+                kb.set_focus(self, Some(surf), SERIAL_COUNTER.next_serial());
+            }
+            self.needs_render = true;
+            return;
+        }
+
+        let mut candidate_bin: Option<PathBuf> = std::env::var_os("SPECTRE_WALLPAPER_BIN")
+            .map(PathBuf::from)
+            .filter(|p| p.is_file());
+        if candidate_bin.is_none() {
+            candidate_bin = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .and_then(|home| {
+                    let local_bin = home.join(".local/bin/spectre-wallpaper");
+                    if local_bin.is_file() {
+                        Some(local_bin)
+                    } else {
+                        let direct = home.join("spectre-wallpaper");
+                        direct.is_file().then_some(direct)
+                    }
+                })
+                .or_else(|| {
+                    std::env::current_exe()
+                        .ok()
+                        .and_then(|exe| exe.parent().map(|d| d.join("spectre-wallpaper")))
+                        .filter(|p| p.is_file())
+                })
+                .or_else(|| find_in_path("spectre-wallpaper"));
+        }
+
+        if let Some(bin) = candidate_bin {
+            self.hw.boost_gpu(Duration::from_millis(2000));
+            let mut cmd = Command::new(&bin);
+            if let Some(ref preview) = preview_path {
+                cmd.arg("--preview").arg(preview);
+            }
+            if let Some(ref dest) = destination {
+                cmd.arg("--destination").arg(dest);
+            }
+            cmd.env_remove("LD_LIBRARY_PATH")
+                .env_remove("RUST_LOG")
+                .env("WAYLAND_DISPLAY", &self.socket_name)
+                .env("XDG_SESSION_TYPE", "wayland")
+                .env("XDG_CURRENT_DESKTOP", "Wisp:SpectreOS:GNOME")
+                .env("MESA_DISK_CACHE_SINGLE_FILE", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if let Some(font_dirs) = self.hw.fonts.bhoo_font_dirs_env() {
+                cmd.env("BHOO_FONT_DIRS", font_dirs);
+            }
+            if let Some(font) = self.resolve_bhoo_font() {
+                cmd.env("BHOO_FONT", font);
+            }
+            match cmd.spawn() {
+                Ok(child) => {
+                    let pid = child.id();
+                    self.spawned_children.push(child);
+                    self.pending_launch = None;
+                    if self
+                        .shell
+                        .desktop_registry
+                        .get(WALLPAPER_DESKTOP_ID)
+                        .is_some()
+                    {
+                        self.pending_launch_desktop = Some(WALLPAPER_DESKTOP_ID.to_string());
+                    }
+                    tracing::info!(
+                        "Launched SpectreOS Wallpaper & Style app ({}) pid={pid}",
+                        bin.display()
+                    );
+                    self.needs_render = true;
+                    return;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        "Failed to launch spectre-wallpaper ({}): {err}",
+                        bin.display()
+                    );
+                }
+            }
+        } else if self
+            .shell
+            .desktop_registry
+            .get(WALLPAPER_DESKTOP_ID)
+            .is_some()
+        {
+            let arg = preview_path.as_deref();
+            self.launch_or_focus_desktop_app(WALLPAPER_DESKTOP_ID, arg);
+            return;
+        }
+
+        // Fallback to embedded Wallpaper & style sub-screen when standalone binary isn't installed.
+        self.shell.open_embedded_wallpaper_style(now);
+        self.needs_render = true;
+    }
+
+    fn sync_live_wallpaper(&mut self) {
+        let desired_id = self.shell.active_live_wallpaper_id().map(str::to_owned);
+        let font = self.resolve_bhoo_font();
+        if self.live_wallpaper.sync_target(
+            desired_id.as_deref(),
+            &self.socket_name,
+            font.as_deref(),
+        ) {
+            self.needs_render = true;
+        }
+
+        let engine = self.shell.engine_runtime_state(self.screen_on);
+        if self.live_wallpaper.sync_runtime_state(&engine)
+            && let Some(ref mut daemon) = self.wallpaper_daemon
+        {
+            daemon.emit_engine_state(&engine);
+        }
+
+        if let Some([tx, ty]) = self.shell.take_pending_wallpaper_tap()
+            && let Some(ref mut daemon) = self.wallpaper_daemon
+        {
+            daemon.emit_tap_command(f64::from(tx), f64::from(ty));
+        }
+    }
+
+    fn drain_wallpaper_events(&mut self) {
+        let events = match self.wallpaper_daemon.as_mut() {
+            Some(daemon) => daemon.process(),
+            None => return,
+        };
+        if events.is_empty() {
+            return;
+        }
+        let now = self
+            .started
+            .elapsed()
+            .as_secs_f64()
+            .max(self.last_anim_time);
+        for ev in events {
+            let changed_dest = match &ev {
+                WallpaperServiceEvent::SetStatic { destination, .. }
+                | WallpaperServiceEvent::SetPreset { destination, .. }
+                | WallpaperServiceEvent::SetLive { destination, .. }
+                | WallpaperServiceEvent::Clear { destination } => Some(*destination),
+                _ => None,
+            };
+            let is_live_colors = matches!(ev, WallpaperServiceEvent::ReportLiveColors { .. });
+
+            if let Some(state) = self.shell.apply_wallpaper_service_event(ev, now) {
+                if let Some(ref mut daemon) = self.wallpaper_daemon {
+                    daemon.update_snapshot(&state);
+                    if let Some(dest) = changed_dest {
+                        use spectre_sdk::wallpaper::WallpaperDestination;
+                        if dest != WallpaperDestination::Lock {
+                            daemon.emit_wallpaper_changed(
+                                WallpaperDestination::Home,
+                                &state.home.to_entry(),
+                                state.revision,
+                            );
+                            daemon.emit_colors_changed(
+                                WallpaperDestination::Home,
+                                &state.home_colors,
+                            );
+                        }
+                        if dest != WallpaperDestination::Home {
+                            daemon.emit_wallpaper_changed(
+                                WallpaperDestination::Lock,
+                                &state.lock.to_entry(),
+                                state.revision,
+                            );
+                            daemon.emit_colors_changed(
+                                WallpaperDestination::Lock,
+                                &state.lock_colors,
+                            );
+                        }
+                    } else if is_live_colors {
+                        daemon.emit_colors_changed(
+                            spectre_sdk::wallpaper::WallpaperDestination::Home,
+                            &state.home_colors,
+                        );
+                    }
+                }
+            }
+            self.needs_render = true;
+        }
+        self.process_host_commands();
+        self.sync_live_wallpaper();
     }
 
     fn next_frame_time(&mut self) -> f64 {
@@ -2262,7 +2662,10 @@ impl WispCompositorState {
         }
 
         // 1. Check active wlr-layer-shell surfaces (e.g. SpectreOS Keyboard) first!
-        if !on_status_bar && !self.shell.lockscreen.locked && !self.shell.notification_shade_visible() {
+        if !on_status_bar
+            && !self.shell.lockscreen.locked
+            && !self.shell.notification_shade_visible()
+        {
             let layer_hit: Option<(WlSurface, Point<f64, Logical>)> = {
                 let map = layer_map_for_output(&self.output);
                 map.layer_under(WlrLayer::Overlay, pos)
@@ -2373,6 +2776,12 @@ impl WispCompositorState {
         if self.input.touch.is_none() {
             if on_status_bar && self.shell.is_wayland_passthrough() {
                 self.capture_wayland_shade_frame();
+            } else if self.shell.sys.nav_mode == crate::NavMode::Gestural
+                && pos.y >= (logical_h - nav_touch_height) as f64
+                && self.shell.tasks.len() > 1
+                && self.shell.is_wayland_passthrough()
+            {
+                self.save_active_wayland_frame();
             }
             let t = self.started.elapsed().as_secs_f64();
             self.input.touch = Some(slot);
@@ -2473,16 +2882,22 @@ impl WispCompositorState {
         // Rasterize the last fullscreen Settings frame once, before the gesture
         // changes its geometry. Keep the bitmap within Bhoo's texture limit.
         let ratio = (960.0 / self.phys_size[0].max(self.phys_size[1]) as f32).min(1.0);
-        let size = self.phys_size.map(|dimension| (dimension as f32 * ratio).round().max(1.0) as u32);
+        let size = self
+            .phys_size
+            .map(|dimension| (dimension as f32 * ratio).round().max(1.0) as u32);
         let scale = self.scale * ratio;
         let phone = self.shell.last_phone_rect;
-        let commands = self.commands.borrow()
+        let commands = self
+            .commands
+            .borrow()
             .iter()
             .take(self.previous_scene_command_count)
             // Display tint/dimming is applied once to the entire animated scene.
-            .filter(|command| !matches!(command,
+            .filter(|command| {
+                !matches!(command,
                 bhoo::DrawCommand::RoundedRect { bounds, radius, color }
-                    if *bounds == phone && *radius == 0.0 && color.3 < 255))
+                    if *bounds == phone && *radius == 0.0 && color.3 < 255)
+            })
             .cloned()
             .collect();
         let element = BhooElement {
@@ -2518,10 +2933,18 @@ impl WispCompositorState {
     }
 
     fn prepare_wayland_launch_frame(&mut self) {
-        let active = self.active_wayland_idx.and_then(|idx| self.wayland_apps.get(idx));
+        let active = self
+            .active_wayland_idx
+            .and_then(|idx| self.wayland_apps.get(idx));
         self.shell.wayland_surface_ready = active.is_some_and(|app| app.has_buffer);
-        let opening = matches!(self.shell.app_transition,
-            AppTransition::OpeningDesktop { .. } | AppTransition::Opening { from_shade: false, .. });
+        let opening = matches!(
+            self.shell.app_transition,
+            AppTransition::OpeningDesktop { .. }
+                | AppTransition::Opening {
+                    from_shade: false,
+                    ..
+                }
+        );
         if !opening {
             self.shell.wayland_launch_frame = None;
             return;
@@ -2534,7 +2957,10 @@ impl WispCompositorState {
             ShellMode::Fullscreen(id) => self.shell.active_wayland_app == Some(id),
             _ => false,
         };
-        if !target_is_active || self.shell.wayland_launch_capture_attempted || self.shell.wayland_launch_frame.is_some() {
+        if !target_is_active
+            || self.shell.wayland_launch_capture_attempted
+            || self.shell.wayland_launch_frame.is_some()
+        {
             return;
         }
         self.shell.wayland_launch_capture_attempted = true;
@@ -2542,16 +2968,22 @@ impl WispCompositorState {
     }
 
     fn save_active_wayland_frame(&mut self) {
-        let Some(app) = self.active_wayland_idx.and_then(|idx| self.wayland_apps.get(idx))
-            .filter(|app| app.has_buffer) else {
+        let Some(app) = self
+            .active_wayland_idx
+            .and_then(|idx| self.wayland_apps.get(idx))
+            .filter(|app| app.has_buffer)
+        else {
             return;
         };
-        let (builtin, desktop_id, window) = (app.app_id, app.desktop_id.clone(), app.window.clone());
+        let (builtin, desktop_id, window) =
+            (app.app_id, app.desktop_id.clone(), app.window.clone());
         if (builtin.is_some() || desktop_id.is_some())
             && let Some(frame) = self.capture_wayland_window(&window)
         {
             if let Some(app) = builtin {
-                self.shell.wayland_task_frames.insert(app.package().to_owned(), frame.clone());
+                self.shell
+                    .wayland_task_frames
+                    .insert(app.package().to_owned(), frame.clone());
             }
             if let Some(id) = desktop_id {
                 self.shell.wayland_task_frames.insert(id, frame);
@@ -2564,7 +2996,10 @@ impl WispCompositorState {
         let scale = self.scale.min(960.0 / width.max(height) as f32);
         let size = [width, height].map(|dimension| (dimension as f32 * scale).round() as u32);
         let elements = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
-            &mut self.renderer, (0, 0).into(), Scale::from(f64::from(scale)), 1.0,
+            &mut self.renderer,
+            (0, 0).into(),
+            Scale::from(f64::from(scale)),
+            1.0,
         );
         if elements.is_empty() {
             return None;
@@ -2580,7 +3015,8 @@ impl WispCompositorState {
 
     fn capture_wayland_shade_frame(&mut self) {
         self.shade_capture_attempted = true;
-        if let Some(window) = self.active_wayland_idx
+        if let Some(window) = self
+            .active_wayland_idx
             .and_then(|idx| self.wayland_apps.get(idx))
             .filter(|app| app.has_buffer)
             .map(|app| app.window.clone())
@@ -2603,7 +3039,9 @@ impl WispCompositorState {
             // Queue a single black scanout even when sleep interrupted an outstanding flip.
             self.drm_compositor.reset_buffers();
             let result = self.drm_compositor.render_frame::<_, WispRenderElement>(
-                &mut self.renderer, &[], Color32F::new(0.0, 0.0, 0.0, 1.0),
+                &mut self.renderer,
+                &[],
+                Color32F::new(0.0, 0.0, 0.0, 1.0),
                 smithay::backend::drm::compositor::FrameFlags::empty(),
             );
             match result {
@@ -2623,7 +3061,9 @@ impl WispCompositorState {
         self.hw.boost_gpu(Duration::from_millis(600));
         self.prepare_wayland_launch_frame();
         if !self.shell.shows_wayland_surface()
-            || (!self.shell.notification_shade_visible() && self.input.touch.is_none() && self.input.events.is_empty())
+            || (!self.shell.notification_shade_visible()
+                && self.input.touch.is_none()
+                && self.input.events.is_empty())
         {
             self.shell.wayland_shade_frame = None;
             self.shade_capture_attempted = false;
@@ -2641,19 +3081,36 @@ impl WispCompositorState {
         };
         self.ui.viewport = Some(frame_rect);
 
-        let returning_from_settings = matches!(self.shell.app_transition,
-            AppTransition::Closing { app: AppId::Settings, target_icon: Some(_), .. });
+        let returning_from_settings = matches!(
+            self.shell.app_transition,
+            AppTransition::Closing {
+                app: AppId::Settings,
+                target_icon: Some(_),
+                ..
+            }
+        );
         let starting_home_gesture = self.input.events.iter().any(|input| {
             input.pressed && input.pointer.is_some_and(|[_, y]| y >= logical_h - 44.0)
         });
         if self.previous_frame_is_settings
-            && (starting_home_gesture || returning_from_settings
+            && (starting_home_gesture
+                || returning_from_settings
                 || matches!(self.shell.mode, ShellMode::Overview))
             && self.shell.settings_return_snapshot.is_none()
         {
             self.capture_settings_return();
         }
 
+        let pre_bg_visible = self.is_background_layer_visible();
+        let pre_bg_ready = if pre_bg_visible {
+            let map = layer_map_for_output(&self.output);
+            map.layers_on(WlrLayer::Bottom)
+                .chain(map.layers_on(WlrLayer::Background))
+                .any(|l| Self::surface_has_buffer(l.wl_surface()))
+        } else {
+            false
+        };
+        self.shell.set_live_bg_mapped(pre_bg_ready);
 
         let t_ui = Instant::now();
         let mut cursor_time = self.last_anim_time;
@@ -2697,18 +3154,28 @@ impl WispCompositorState {
                     shell.show(frame, vp.width, vp.height, inp, compose_body);
                 });
         }
-        self.previous_frame_is_settings = matches!(self.shell.mode, ShellMode::Fullscreen(AppId::Settings))
-            && matches!(self.shell.app_transition, AppTransition::None)
-            && !self.shell.lockscreen.locked
-            && self.shell.shade_stage == 0
-            && self.shell.active_heads_up_rect().is_none()
-            && self.input.touch.is_none();
+        self.previous_frame_is_settings =
+            matches!(self.shell.mode, ShellMode::Fullscreen(AppId::Settings))
+                && matches!(self.shell.app_transition, AppTransition::None)
+                && !self.shell.lockscreen.locked
+                && self.shell.shade_stage == 0
+                && self.shell.active_heads_up_rect().is_none()
+                && self.input.touch.is_none();
         self.previous_scene_command_count = self.commands.borrow().len();
         if self.input.touch.is_none()
+            && self.shell.nav_preview_return.is_none()
             && self.shell.mode != ShellMode::Overview
-            && !matches!(self.shell.app_transition,
-                AppTransition::Closing { app: AppId::Settings, .. }
-                | AppTransition::Opening { app: AppId::Settings, from_overview: true, .. })
+            && !matches!(
+                self.shell.app_transition,
+                AppTransition::Closing {
+                    app: AppId::Settings,
+                    ..
+                } | AppTransition::Opening {
+                    app: AppId::Settings,
+                    from_overview: true,
+                    ..
+                }
+            )
         {
             self.shell.settings_return_snapshot = None;
         }
@@ -2733,10 +3200,22 @@ impl WispCompositorState {
         let reboot = matches!(self.shell.power_state, PowerState::Rebooting(_));
         self.hw
             .sync_from_shell(&mut self.shell.sys, power_off, reboot, self.screen_on);
+        self.sync_live_wallpaper();
 
         let phys_size = self.phys_size;
         let scale = self.scale;
-        let opaque = !self.shell.composites_wayland_surface();
+        let bg_visible = self.is_background_layer_visible();
+        let bg_layers: Vec<(DesktopLayerSurface, Rectangle<i32, Logical>)> = if bg_visible {
+            let map = layer_map_for_output(&self.output);
+            map.layers_on(WlrLayer::Bottom)
+                .chain(map.layers_on(WlrLayer::Background))
+                .filter_map(|l| map.layer_geometry(l).map(|g| (l.clone(), g)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let opaque =
+            !self.shell.has_transparent_background() && !(bg_visible && !bg_layers.is_empty());
         self.bhoo_commit.increment();
 
         let mut elements: Vec<WispRenderElement> = Vec::with_capacity(12);
@@ -2812,14 +3291,46 @@ impl WispCompositorState {
             );
         }
 
+        // Render wlr-layer-shell Bottom & Background surfaces (live wallpapers) behind BhooElement
+        // (elements are ordered front-to-back). Only deliver VSync frame callbacks while visible
+        // so occluded or screen-off live wallpapers automatically sleep at 0% GPU/CPU.
+        if bg_visible && !bg_layers.is_empty() {
+            for (layer, geo) in &bg_layers {
+                let loc_px: Point<i32, Physical> = (
+                    (geo.loc.x as f32 * scale).round() as i32,
+                    (geo.loc.y as f32 * scale).round() as i32,
+                )
+                    .into();
+                let layer_els = layer.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+                    &mut self.renderer,
+                    loc_px,
+                    Scale::from(scale as f64),
+                    1.0,
+                );
+                for el in layer_els {
+                    elements.push(WispRenderElement::from(el));
+                }
+                layer.send_frame(
+                    &self.output,
+                    self.started.elapsed(),
+                    Some(Duration::ZERO),
+                    |_, _| Some(self.output.clone()),
+                );
+            }
+        }
+
         let mut lock_black = false;
         let fade_progress = if let Some(transition) = &self.screen_off_transition {
             let progress = (transition.started.elapsed().as_secs_f32()
-                / transition.duration.as_secs_f32()).min(1.0);
+                / transition.duration.as_secs_f32())
+            .min(1.0);
             lock_black = progress >= 1.0;
             Some(progress)
-        } else if matches!(self.pending_backlight_on, Some(BacklightWake::LockScreen(_)))
-            && self.shell.sys.anim_scale() > 0.0 {
+        } else if matches!(
+            self.pending_backlight_on,
+            Some(BacklightWake::LockScreen(_))
+        ) && self.shell.sys.anim_scale() > 0.0
+        {
             // Present black first. The reveal clock starts when the backlight turns on.
             Some(1.0)
         } else if let Some((start, duration)) = self.lock_reveal {
@@ -2877,8 +3388,9 @@ impl WispCompositorState {
         let drm_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let stats = self.bhoo_renderer.borrow().last_stats();
         let was_continuous = self.continuous_anim;
+        let apps_perf = self.shell.settings_app.apps_list_perf();
         self.perf
-            .record_frame(ui_ms, drm_ms, cmd_count, stats, was_continuous);
+            .record_frame(ui_ms, drm_ms, cmd_count, stats, apps_perf, was_continuous);
         if ui_ms + drm_ms > 15.0 {
             tracing::warn!(
                 "slow frame: ui={ui_ms:.2}ms gl+drm={drm_ms:.2}ms cmds={cmd_count} quads={} flushes={} layers={}",
@@ -2888,10 +3400,17 @@ impl WispCompositorState {
             );
         }
 
-        let lock_animating = self.lock_reveal.is_some() || self.screen_off_transition.as_ref()
-            .is_some_and(|transition| !transition.black_queued);
+        let lock_animating = self.lock_reveal.is_some()
+            || self
+                .screen_off_transition
+                .as_ref()
+                .is_some_and(|transition| !transition.black_queued);
         let retry_wake = self.pending_backlight_on.is_some() && !self.waiting_for_vblank;
-        let want_next = retry_wake || had_edge || self.ui.needs_redraw() || lock_animating || !self.input.events.is_empty();
+        let want_next = retry_wake
+            || had_edge
+            || self.ui.needs_redraw()
+            || lock_animating
+            || !self.input.events.is_empty();
         self.continuous_anim = self.ui.needs_redraw() || lock_animating;
         if want_next {
             self.needs_render = true;
@@ -3004,12 +3523,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         &[UniformName::new("progress", UniformType::_1f)],
     ) {
         Ok(shader) => {
-            let area = Rectangle::from_size((
-                (phys_size[0] as f32 / scale).ceil() as i32,
-                (phys_size[1] as f32 / scale).ceil() as i32,
-            ).into());
+            let area = Rectangle::from_size(
+                (
+                    (phys_size[0] as f32 / scale).ceil() as i32,
+                    (phys_size[1] as f32 / scale).ceil() as i32,
+                )
+                    .into(),
+            );
             Some(PixelShaderElement::new(
-                shader, area, None, 1.0, vec![Uniform::new("progress", 0.0_f32)], smithay::backend::renderer::element::Kind::Unspecified,
+                shader,
+                area,
+                None,
+                1.0,
+                vec![Uniform::new("progress", 0.0_f32)],
+                smithay::backend::renderer::element::Kind::Unspecified,
             ))
         }
         Err(error) => {
@@ -3037,10 +3564,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         scale
     );
 
-    let crtc_handle: crtc::Handle = *res_handles
-        .crtcs()
-        .first()
-        .ok_or("No DRM CRTC available")?;
+    let crtc_handle: crtc::Handle = *res_handles.crtcs().first().ok_or("No DRM CRTC available")?;
     let drm_surface = drm.create_surface(crtc_handle, mode, &[connector.handle()])?;
 
     let output = Output::new(
@@ -3103,6 +3627,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let socket_name = socket.socket_name().to_string_lossy().into_owned();
     tracing::info!("Wisp unified compositor listening on WAYLAND_DISPLAY={socket_name}");
 
+    let polkit_agent = std::env::var_os("WISP_POLKIT_AGENT").and_then(|agent| {
+        Command::new(agent)
+            .env_remove("LD_LIBRARY_PATH")
+            .env("WAYLAND_DISPLAY", &socket_name)
+            .env("QT_QPA_PLATFORM", "wayland")
+            .stdin(Stdio::null())
+            .spawn()
+            .inspect_err(|error| tracing::warn!(%error, "Could not start the graphical authentication agent"))
+            .ok()
+    });
+
     // Export WAYLAND_DISPLAY into user D-Bus/systemd session so xdg-desktop-portal & GNOME apps connect immediately.
     if let Some(dbus_upd) = find_in_path("dbus-update-activation-environment") {
         let _ = Command::new(dbus_upd)
@@ -3126,8 +3661,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // render directly on the Adreno 630 GPU instead of falling back to slow CPU llvmpipe.
     let dmabuf_formats: Vec<_> = renderer.dmabuf_formats().into_iter().collect();
     let dmabuf_format_count = dmabuf_formats.len();
-    let default_feedback = DmabufFeedbackBuilder::new(render_node.dev_id(), dmabuf_formats)
-        .build()?;
+    let default_feedback =
+        DmabufFeedbackBuilder::new(render_node.dev_id(), dmabuf_formats).build()?;
     let mut dmabuf_state = DmabufState::new();
     let dmabuf_global = dmabuf_state.create_global_with_default_feedback::<WispCompositorState>(
         &display_handle,
@@ -3144,14 +3679,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let shm_state = ShmState::new::<WispCompositorState>(&display_handle, vec![]);
     let mut seat_state = SeatState::new();
     let data_device_state = DataDeviceState::new::<WispCompositorState>(&display_handle);
-    let data_control_state = DataControlState::new::<WispCompositorState, _>(&display_handle, None, |_| true);
+    let data_control_state =
+        DataControlState::new::<WispCompositorState, _>(&display_handle, None, |_| true);
     let _foreign_toplevel_global =
         display_handle.create_global::<WispCompositorState, ZwlrForeignToplevelManagerV1, _>(3, ());
-    let _phoc_device_state_global = display_handle.backend_handle().create_global::<WispCompositorState>(
-        &ZPHOC_DEVICE_STATE_V1_INTERFACE,
-        2,
-        Arc::new(PhocDeviceStateGlobal),
-    );
+    let _phoc_device_state_global = display_handle
+        .backend_handle()
+        .create_global::<WispCompositorState>(
+            &ZPHOC_DEVICE_STATE_V1_INTERFACE,
+            2,
+            Arc::new(PhocDeviceStateGlobal),
+        );
     let output_manager_state =
         OutputManagerState::new_with_xdg_output::<WispCompositorState>(&display_handle);
     let fractional_scale_manager_state =
@@ -3228,6 +3766,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         shell.lockscreen.lock();
     }
 
+    shell.set_wallpaper_dimensions(phys_size);
+    let initial_wallpaper_state = shell.wallpaper_state();
+    let _ = initial_wallpaper_state.save_runtime();
+
     let notif_daemon = match NotificationDaemon::start() {
         Ok(d) => Some(d),
         Err(err) => {
@@ -3236,6 +3778,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let notif_fd = notif_daemon.as_ref().map(NotificationDaemon::fd);
+
+    let wallpaper_daemon = match WallpaperDaemon::start(initial_wallpaper_state) {
+        Ok(d) => Some(d),
+        Err(err) => {
+            tracing::warn!("SpectreOS Wallpaper1 D-Bus service unavailable: {err}");
+            None
+        }
+    };
+    let wallpaper_fd = wallpaper_daemon.as_ref().map(WallpaperDaemon::fd);
 
     let mut state = WispCompositorState {
         display_handle: display_handle.clone(),
@@ -3257,7 +3808,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         seat,
         loop_signal,
         wayland_apps: Vec::new(),
-        spawned_children: Vec::new(),
+        spawned_children: polkit_agent.into_iter().collect(),
         pending_kills: Vec::new(),
         active_wayland_idx: None,
         active_popup: None,
@@ -3302,8 +3853,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         hw,
         perf: FramePerf::new(perf_enabled),
         bench_phase: bench_enabled.then(|| (0, Instant::now())),
+        bench_swipe: None,
         shell,
         notif_daemon,
+        wallpaper_daemon,
+        live_wallpaper: LiveWallpaperHost::new(),
         last_settings_sync: Instant::now(),
         last_desktop_reload: Instant::now(),
         ui,
@@ -3323,7 +3877,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         state.scale,
     );
     // Sync persisted settings immediately on boot so Shiraz auto-starts warm if enabled.
-    state.hw.sync_from_shell(&mut state.shell.sys, false, false, state.screen_on);
+    state
+        .hw
+        .sync_from_shell(&mut state.shell.sys, false, false, state.screen_on);
+    state.sync_live_wallpaper();
 
     loop_handle.insert_source(socket, |client_stream, _, state| {
         if let Err(err) = state
@@ -3345,26 +3902,57 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     if let Some(bus_fd) = notif_fd {
-        loop_handle.insert_source(
+        let shared_with_wallpaper = wallpaper_fd == Some(bus_fd);
+        if let Err(err) = loop_handle.insert_source(
             Generic::new(BorrowedBusFd(bus_fd), Interest::READ, Mode::Level),
-            |_, _, state| {
+            move |_, _, state| {
                 state.drain_notification_events();
+                if shared_with_wallpaper {
+                    state.drain_wallpaper_events();
+                }
                 Ok(PostAction::Continue)
             },
-        )?;
+        ) {
+            tracing::warn!(
+                "Failed to register Notifications D-Bus fd {bus_fd} in event loop: {err}"
+            );
+        }
+    }
+
+    if let Some(wp_fd) = wallpaper_fd
+        && notif_fd != Some(wp_fd)
+        && let Err(err) = loop_handle.insert_source(
+            Generic::new(BorrowedBusFd(wp_fd), Interest::READ, Mode::Level),
+            |_, _, state| {
+                state.drain_wallpaper_events();
+                Ok(PostAction::Continue)
+            },
+        )
+    {
+        tracing::warn!("Failed to register Wallpaper1 D-Bus fd {wp_fd} in event loop: {err}");
     }
 
     loop_handle.insert_source(drm_notifier, |event, metadata, state| match event {
         DrmEvent::VBlank(_crtc) => {
-            let presented_wake = state.drm_compositor.frame_submitted().ok().flatten().flatten();
+            let presented_wake = state
+                .drm_compositor
+                .frame_submitted()
+                .ok()
+                .flatten()
+                .flatten();
             state.waiting_for_vblank = false;
             state.waiting_for_vblank_since = None;
-            if state.screen_on && presented_wake.is_some() && presented_wake == state.pending_backlight_on {
+            if state.screen_on
+                && presented_wake.is_some()
+                && presented_wake == state.pending_backlight_on
+            {
                 state.pending_backlight_on = None;
                 state.hw.set_backlight_on();
                 let duration = LOCK_FADE_DURATION.mul_f32(state.shell.sys.anim_scale());
                 if matches!(presented_wake, Some(BacklightWake::LockScreen(_)))
-                    && state.lock_fade.is_some() && !duration.is_zero() {
+                    && state.lock_fade.is_some()
+                    && !duration.is_zero()
+                {
                     state.lock_reveal = Some((Instant::now(), duration));
                     state.needs_render = true;
                 }
@@ -3373,18 +3961,58 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             state
                 .perf
                 .on_vblank(*metadata, state.frame_period_s * 1000.0, gpu_mhz);
-            if state.screen_off_transition.as_ref().is_some_and(|transition| transition.black_queued) {
+            if state
+                .screen_off_transition
+                .as_ref()
+                .is_some_and(|transition| transition.black_queued)
+            {
                 let transition = state.screen_off_transition.take().unwrap();
-                tracing::info!("Lock animation presented {} frames in {:.0}ms", transition.presented_frames, transition.started.elapsed().as_secs_f64() * 1000.0);
+                tracing::info!(
+                    "Lock animation presented {} frames in {:.0}ms",
+                    transition.presented_frames,
+                    transition.started.elapsed().as_secs_f64() * 1000.0
+                );
                 state.sleep_and_lock(&transition.reason);
                 return;
             }
+            // Feed active scripted benchmark swipe (1:1 real touch drag + release) on every VBlank.
+            if let Some((swipe, t0, started_drag)) = state.bench_swipe {
+                let now = state
+                    .started
+                    .elapsed()
+                    .as_secs_f64()
+                    .max(state.last_anim_time);
+                let u = ((now - t0) / swipe.duration_s).clamp(0.0, 1.0) as f32;
+                let x = swipe.from[0] + (swipe.to[0] - swipe.from[0]) * u;
+                let y = swipe.from[1] + (swipe.to[1] - swipe.from[1]) * u;
+                state.input.kind = bhoo::PointerKind::Touch;
+                state.input.pointer = Some([x, y]);
+                if !started_drag {
+                    state.input.push(true, false, false, now);
+                    state.bench_swipe = Some((swipe, t0, true));
+                } else if u >= 1.0 {
+                    state.input.push(false, true, false, now);
+                    state.input.pointer = None;
+                    state.bench_swipe = None;
+                } else {
+                    state.input.push(false, false, false, now);
+                }
+                state.continuous_anim = true;
+                state.needs_render = true;
+            }
             // Zero-gap continuous benchmark driver: chain next animation immediately on VBlank!
             if let Some((phase, _)) = state.bench_phase
+                && state.bench_swipe.is_none()
                 && !state.continuous_anim
             {
-                let now = state.started.elapsed().as_secs_f64().max(state.last_anim_time);
-                state.shell.drive_benchmark_step(phase, now);
+                let now = state
+                    .started
+                    .elapsed()
+                    .as_secs_f64()
+                    .max(state.last_anim_time);
+                if let Some(swipe) = state.shell.drive_benchmark_step(phase, now) {
+                    state.bench_swipe = Some((swipe, now, false));
+                }
                 state.bench_phase = Some((phase + 1, Instant::now()));
                 state.continuous_anim = true;
                 state.needs_render = true;
@@ -3399,7 +4027,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             state.waiting_for_vblank = false;
             state.waiting_for_vblank_since = None;
             if state.screen_on {
-                
                 state.needs_render = true;
             }
         }
@@ -3437,7 +4064,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     && pos.y >= 36.0
                     && pos.y <= (logical_h as f64 - 36.0)
                 {
-                    state.dt2w_tap_down = Some((i32::from(event.slot()), Instant::now(), [pos.x, pos.y]));
+                    state.dt2w_tap_down =
+                        Some((i32::from(event.slot()), Instant::now(), [pos.x, pos.y]));
                 }
             }
             InputEvent::TouchUp { event } if !state.screen_on => {
@@ -3463,11 +4091,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             InputEvent::TouchDown { event } if state.screen_on => {
                 #[cfg(feature = "remote_control")]
-                if state.remote_local_takeover() { return; }
-                state.handle_touch_down(i32::from(event.slot()), event.position_transformed(size), event.time_msec());
+                if state.remote_local_takeover() {
+                    return;
+                }
+                state.handle_touch_down(
+                    i32::from(event.slot()),
+                    event.position_transformed(size),
+                    event.time_msec(),
+                );
             }
             InputEvent::TouchMotion { event } if state.screen_on => {
-                state.handle_touch_motion(i32::from(event.slot()), event.position_transformed(size), event.time_msec());
+                state.handle_touch_motion(
+                    i32::from(event.slot()),
+                    event.position_transformed(size),
+                    event.time_msec(),
+                );
             }
             InputEvent::TouchUp { event } if state.screen_on => {
                 state.handle_touch_up(i32::from(event.slot()), event.time_msec());
@@ -3477,7 +4115,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             InputEvent::Keyboard { event } => {
                 #[cfg(feature = "remote_control")]
-                if event.state() == KeyState::Pressed { state.remote_local_takeover(); }
+                if event.state() == KeyState::Pressed {
+                    state.remote_local_takeover();
+                }
                 let raw = event.key_code().raw();
                 match (raw, event.state()) {
                     // Hardware Wakeup key (e.g. kernel DT2W KEY_WAKEUP=143 / XKB 151)
@@ -3548,19 +4188,24 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .waiting_for_vblank_since
                     .is_some_and(|t| t.elapsed() >= Duration::from_millis(500))
             {
-                tracing::warn!("DRM VBlank watchdog timeout (>500ms); resetting compositor scanout");
+                tracing::warn!(
+                    "DRM VBlank watchdog timeout (>500ms); resetting compositor scanout"
+                );
                 state.drm_compositor.reset_state();
                 state.waiting_for_vblank = false;
                 state.waiting_for_vblank_since = None;
                 if state.screen_on {
-                    
                     state.needs_render = true;
                 }
             }
 
-            if state.screen_off_transition.as_ref().is_some_and(|transition| {
-                transition.started.elapsed() >= transition.duration + Duration::from_millis(200)
-            }) {
+            if state
+                .screen_off_transition
+                .as_ref()
+                .is_some_and(|transition| {
+                    transition.started.elapsed() >= transition.duration + Duration::from_millis(200)
+                })
+            {
                 // A failed flip must never leave the LCD on or the session unlocked.
                 let transition = state.screen_off_transition.take().unwrap();
                 tracing::warn!("Lock animation presentation timed out");
@@ -3569,8 +4214,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             // One-shot background warm-up 1.5s after boot: starts SpectreOS Keyboard (`spectre-keyboard`) + pre-warms
             // Nautilus/GVFS/dconf so the very first GTK4 app launch is fast!
-            if !state.warmed_user_services
-                && state.started.elapsed() >= Duration::from_millis(1500)
+            if !state.warmed_user_services && state.started.elapsed() >= Duration::from_millis(1500)
             {
                 state.prewarm_user_services();
             }
@@ -3615,10 +4259,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             // Automated animation stress benchmark when WISP_BENCH=1
             if let Some((phase, t_phase)) = state.bench_phase
-                && t_phase.elapsed() >= Duration::from_millis(480)
+                && state.bench_swipe.is_none()
+                && t_phase.elapsed() >= Duration::from_millis(640)
             {
-                let now = state.started.elapsed().as_secs_f64().max(state.last_anim_time);
-                state.shell.drive_benchmark_step(phase, now);
+                let now = state
+                    .started
+                    .elapsed()
+                    .as_secs_f64()
+                    .max(state.last_anim_time);
+                if let Some(swipe) = state.shell.drive_benchmark_step(phase, now) {
+                    state.bench_swipe = Some((swipe, now, false));
+                }
                 state.bench_phase = Some((phase + 1, Instant::now()));
                 state.last_activity = Instant::now();
                 state.needs_render = true;
@@ -3632,15 +4283,22 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             {
                 state.power_long_handled = true;
                 let t = state.started.elapsed().as_secs_f64();
-                state.hw.play_haptic(HapticEffect::LongPress, &state.shell.sys);
+                state
+                    .hw
+                    .play_haptic(HapticEffect::LongPress, &state.shell.sys);
                 state.hw.boost_gpu(Duration::from_millis(800));
                 state.input.push_key(bhoo::Key::End, t);
                 state.needs_render = true;
             }
 
-            // Drain any pending D-Bus notification traffic & handle expiration/timestamp ticks
+            // Drain any pending D-Bus notification & wallpaper traffic & handle expiration/timestamp ticks
             state.drain_notification_events();
-            let notif_now = state.started.elapsed().as_secs_f64().max(state.last_anim_time);
+            state.drain_wallpaper_events();
+            let notif_now = state
+                .started
+                .elapsed()
+                .as_secs_f64()
+                .max(state.last_anim_time);
             if state.shell.tick_notifications(notif_now) {
                 state.process_host_commands();
                 if state.screen_on {
@@ -3694,7 +4352,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     HardwareEvent::FingerprintMatched => {
-                        let was_screen_off = !state.screen_on || state.pending_backlight_on.is_some();
+                        let was_screen_off =
+                            !state.screen_on || state.pending_backlight_on.is_some();
                         tracing::info!(
                             "Touch ID fingerprint match (screen_was_off={was_screen_off})"
                         );
@@ -3704,7 +4363,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         let act = if interrupted_fade && !state.shell.lockscreen.locked {
                             // The outgoing app is still on screen. Cancel the pending black
                             // flip as a sleep trigger and redraw the current scene.
-                            state.hw.play_haptic(crate::services::haptics::HapticEffect::Confirm, &state.shell.sys);
+                            state.hw.play_haptic(
+                                crate::services::haptics::HapticEffect::Confirm,
+                                &state.shell.sys,
+                            );
                             crate::lockscreen::LockAction::None
                         } else {
                             state.shell.lockscreen.fingerprint_unlock(was_screen_off)
@@ -3712,12 +4374,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         for eff in state.shell.lockscreen.pending_haptics.drain(..) {
                             state.hw.play_haptic(eff, &state.shell.sys);
                         }
-                        let now = state.started.elapsed().as_secs_f64().max(state.last_anim_time);
+                        let now = state
+                            .started
+                            .elapsed()
+                            .as_secs_f64()
+                            .max(state.last_anim_time);
                         match act {
                             crate::lockscreen::LockAction::OpenNotification(id) => {
-                                state.shell.invoke_notification_action(id, "default", None, now);
+                                state
+                                    .shell
+                                    .invoke_notification_action(id, "default", None, now);
                             }
-                            crate::lockscreen::LockAction::OpenShortcut(shortcut) => state.shell.open_lock_shortcut(shortcut, now),
+                            crate::lockscreen::LockAction::OpenShortcut(shortcut) => {
+                                state.shell.open_lock_shortcut(shortcut, now)
+                            }
                             _ => {}
                         }
                         state.process_host_commands();
@@ -3734,7 +4404,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     HardwareEvent::FingerprintRejected(msg) => {
                         let was_screen_off = !state.screen_on;
-                        tracing::info!("Touch ID mismatch (screen_was_off={was_screen_off}): {msg}");
+                        tracing::info!(
+                            "Touch ID mismatch (screen_was_off={was_screen_off}): {msg}"
+                        );
                         state.last_activity = Instant::now();
                         if was_screen_off {
                             state.wake_to_lockscreen();

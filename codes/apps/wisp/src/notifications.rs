@@ -57,7 +57,9 @@ impl RawImageData {
         if self.rowstride < min_stride {
             return None;
         }
-        let needed = (h - 1).checked_mul(self.rowstride)?.checked_add(min_stride)?;
+        let needed = (h - 1)
+            .checked_mul(self.rowstride)?
+            .checked_add(min_stride)?;
         if self.data.len() < needed {
             return None;
         }
@@ -85,7 +87,11 @@ impl RawImageData {
                 rgba[dst] = self.data[src];
                 rgba[dst + 1] = self.data[src + 1];
                 rgba[dst + 2] = self.data[src + 2];
-                rgba[dst + 3] = if self.has_alpha { self.data[src + 3] } else { 255 };
+                rgba[dst + 3] = if self.has_alpha {
+                    self.data[src + 3]
+                } else {
+                    255
+                };
             }
         }
         Image::rgba(out_w as u32, out_h as u32, rgba)
@@ -119,6 +125,8 @@ pub struct IncomingNotification {
 pub enum NotificationEvent {
     Notify(IncomingNotification),
     ClosedByClient(u32),
+    OskCommitText(String),
+    OskSpecialKey(String),
 }
 
 /// Strip Freedesktop v1.3 §4 XML markup tags (`<b>`, `<i>`, `<u>`, `<a href>`, `<img alt>`)
@@ -164,7 +172,10 @@ pub fn strip_notification_markup(input: &str) -> String {
                 "apos" => Some('\''),
                 "nbsp" => Some(' '),
                 _ => {
-                    if let Some(hex) = entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")) {
+                    if let Some(hex) = entity
+                        .strip_prefix("#x")
+                        .or_else(|| entity.strip_prefix("#X"))
+                    {
                         u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
                     } else if let Some(dec) = entity.strip_prefix('#') {
                         dec.parse::<u32>().ok().and_then(char::from_u32)
@@ -279,82 +290,91 @@ pub fn load_notification_history() -> Vec<NotificationHistoryEntry> {
 // =============================================================================
 
 #[cfg(feature = "compositor")]
-mod dbus_server {
-    use super::*;
-    use std::collections::{HashSet, VecDeque};
-    use std::ffi::{CStr, CString, c_char, c_int, c_void};
-    use std::os::unix::io::RawFd;
-    use std::ptr;
+pub(crate) mod sdbus {
+    use std::ffi::{c_char, c_int, c_void};
 
     #[repr(C)]
-    struct SdBus {
+    pub struct SdBus {
         _opaque: [u8; 0],
     }
     #[repr(C)]
-    struct SdBusSlot {
+    pub struct SdBusSlot {
         _opaque: [u8; 0],
     }
     #[repr(C)]
-    struct SdBusMessage {
+    pub struct SdBusMessage {
         _opaque: [u8; 0],
     }
     #[repr(C)]
-    struct SdBusError {
-        name: *const c_char,
-        message: *const c_char,
-        _need_free: c_int,
+    pub struct SdBusError {
+        pub name: *const c_char,
+        pub message: *const c_char,
+        pub _need_free: c_int,
     }
 
-    type SdBusMessageHandler =
+    pub type SdBusMessageHandler =
         unsafe extern "C" fn(*mut SdBusMessage, *mut c_void, *mut SdBusError) -> c_int;
 
-    const SD_BUS_NAME_REPLACE_EXISTING: u64 = 1 << 0;
-    const SD_BUS_NAME_ALLOW_REPLACEMENT: u64 = 1 << 1;
+    pub const SD_BUS_NAME_REPLACE_EXISTING: u64 = 1 << 0;
+    pub const SD_BUS_NAME_ALLOW_REPLACEMENT: u64 = 1 << 1;
 
     #[link(name = "systemd")]
     unsafe extern "C" {
-        fn sd_bus_default_user(ret: *mut *mut SdBus) -> c_int;
-        fn sd_bus_flush_close_unref(bus: *mut SdBus) -> *mut SdBus;
-        fn sd_bus_request_name(bus: *mut SdBus, name: *const c_char, flags: u64) -> c_int;
-        fn sd_bus_add_object(
+        pub fn sd_bus_open_user(ret: *mut *mut SdBus) -> c_int;
+        pub fn sd_bus_flush_close_unref(bus: *mut SdBus) -> *mut SdBus;
+        pub fn sd_bus_request_name(bus: *mut SdBus, name: *const c_char, flags: u64) -> c_int;
+        pub fn sd_bus_add_object(
             bus: *mut SdBus,
             ret_slot: *mut *mut SdBusSlot,
             path: *const c_char,
             callback: SdBusMessageHandler,
             userdata: *mut c_void,
         ) -> c_int;
-        fn sd_bus_slot_unref(slot: *mut SdBusSlot) -> *mut SdBusSlot;
-        fn sd_bus_get_fd(bus: *mut SdBus) -> c_int;
-        fn sd_bus_process(bus: *mut SdBus, ret: *mut *mut SdBusMessage) -> c_int;
-        fn sd_bus_flush(bus: *mut SdBus) -> c_int;
-        fn sd_bus_send(
+        pub fn sd_bus_match_signal(
             bus: *mut SdBus,
-            m: *mut SdBusMessage,
-            ret_cookie: *mut u64,
+            ret_slot: *mut *mut SdBusSlot,
+            sender: *const c_char,
+            path: *const c_char,
+            interface: *const c_char,
+            member: *const c_char,
+            callback: SdBusMessageHandler,
+            userdata: *mut c_void,
         ) -> c_int;
-        fn sd_bus_message_unref(m: *mut SdBusMessage) -> *mut SdBusMessage;
-        fn sd_bus_message_is_method_call(
+        pub fn sd_bus_slot_unref(slot: *mut SdBusSlot) -> *mut SdBusSlot;
+        pub fn sd_bus_get_fd(bus: *mut SdBus) -> c_int;
+        pub fn sd_bus_process(bus: *mut SdBus, ret: *mut *mut SdBusMessage) -> c_int;
+        pub fn sd_bus_flush(bus: *mut SdBus) -> c_int;
+        pub fn sd_bus_send(bus: *mut SdBus, m: *mut SdBusMessage, ret_cookie: *mut u64) -> c_int;
+        pub fn sd_bus_message_unref(m: *mut SdBusMessage) -> *mut SdBusMessage;
+        pub fn sd_bus_message_is_method_call(
             m: *mut SdBusMessage,
             interface: *const c_char,
             member: *const c_char,
         ) -> c_int;
-        fn sd_bus_message_new_method_return(
+        pub fn sd_bus_message_is_signal(
+            m: *mut SdBusMessage,
+            interface: *const c_char,
+            member: *const c_char,
+        ) -> c_int;
+        pub fn sd_bus_message_get_signature(m: *mut SdBusMessage, complete: c_int)
+        -> *const c_char;
+        pub fn sd_bus_message_new_method_return(
             call: *mut SdBusMessage,
             ret: *mut *mut SdBusMessage,
         ) -> c_int;
-        fn sd_bus_message_new_method_error(
+        pub fn sd_bus_message_new_method_error(
             call: *mut SdBusMessage,
             ret: *mut *mut SdBusMessage,
             e: *const SdBusError,
         ) -> c_int;
-        fn sd_bus_message_new_signal(
+        pub fn sd_bus_message_new_signal(
             bus: *mut SdBus,
             ret: *mut *mut SdBusMessage,
             path: *const c_char,
             interface: *const c_char,
             member: *const c_char,
         ) -> c_int;
-        fn sd_bus_message_new_method_call(
+        pub fn sd_bus_message_new_method_call(
             bus: *mut SdBus,
             ret: *mut *mut SdBusMessage,
             destination: *const c_char,
@@ -362,42 +382,52 @@ mod dbus_server {
             interface: *const c_char,
             member: *const c_char,
         ) -> c_int;
-        fn sd_bus_message_set_expect_reply(m: *mut SdBusMessage, b: c_int) -> c_int;
-        fn sd_bus_message_open_container(
+        pub fn sd_bus_message_set_expect_reply(m: *mut SdBusMessage, b: c_int) -> c_int;
+        pub fn sd_bus_message_open_container(
             m: *mut SdBusMessage,
             container_type: c_char,
             contents: *const c_char,
         ) -> c_int;
-        fn sd_bus_message_close_container(m: *mut SdBusMessage) -> c_int;
-        fn sd_bus_message_append_basic(
+        pub fn sd_bus_message_close_container(m: *mut SdBusMessage) -> c_int;
+        pub fn sd_bus_message_append_basic(
             m: *mut SdBusMessage,
             value_type: c_char,
             p: *const c_void,
         ) -> c_int;
-        fn sd_bus_message_enter_container(
+        pub fn sd_bus_message_enter_container(
             m: *mut SdBusMessage,
             container_type: c_char,
             contents: *const c_char,
         ) -> c_int;
-        fn sd_bus_message_exit_container(m: *mut SdBusMessage) -> c_int;
-        fn sd_bus_message_peek_type(
+        pub fn sd_bus_message_exit_container(m: *mut SdBusMessage) -> c_int;
+        pub fn sd_bus_message_peek_type(
             m: *mut SdBusMessage,
             ret_type: *mut c_char,
             ret_contents: *mut *const c_char,
         ) -> c_int;
-        fn sd_bus_message_read_basic(
+        pub fn sd_bus_message_read_basic(
             m: *mut SdBusMessage,
             value_type: c_char,
             ret: *mut c_void,
         ) -> c_int;
-        fn sd_bus_message_read_array(
+        pub fn sd_bus_message_read_array(
             m: *mut SdBusMessage,
             element_type: c_char,
             ret_ptr: *mut *const c_void,
             ret_size: *mut usize,
         ) -> c_int;
-        fn sd_bus_message_skip(m: *mut SdBusMessage, types: *const c_char) -> c_int;
+        pub fn sd_bus_message_skip(m: *mut SdBusMessage, types: *const c_char) -> c_int;
     }
+}
+
+#[cfg(feature = "compositor")]
+mod dbus_server {
+    use super::sdbus::*;
+    use super::*;
+    use std::collections::{HashSet, VecDeque};
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    use std::os::unix::io::RawFd;
+    use std::ptr;
 
     const INTROSPECT_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
@@ -472,7 +502,9 @@ mod dbus_server {
 
     unsafe fn read_string(m: *mut SdBusMessage) -> Option<String> {
         let mut p: *const c_char = ptr::null();
-        let r = unsafe { sd_bus_message_read_basic(m, b's' as c_char, (&mut p as *mut *const c_char).cast()) };
+        let r = unsafe {
+            sd_bus_message_read_basic(m, b's' as c_char, (&mut p as *mut *const c_char).cast())
+        };
         if r <= 0 {
             return None;
         }
@@ -484,13 +516,15 @@ mod dbus_server {
 
     unsafe fn read_u32(m: *mut SdBusMessage) -> Option<u32> {
         let mut v: u32 = 0;
-        let r = unsafe { sd_bus_message_read_basic(m, b'u' as c_char, (&mut v as *mut u32).cast()) };
+        let r =
+            unsafe { sd_bus_message_read_basic(m, b'u' as c_char, (&mut v as *mut u32).cast()) };
         (r > 0).then_some(v)
     }
 
     unsafe fn read_i32(m: *mut SdBusMessage) -> Option<i32> {
         let mut v: i32 = 0;
-        let r = unsafe { sd_bus_message_read_basic(m, b'i' as c_char, (&mut v as *mut i32).cast()) };
+        let r =
+            unsafe { sd_bus_message_read_basic(m, b'i' as c_char, (&mut v as *mut i32).cast()) };
         (r > 0).then_some(v)
     }
 
@@ -502,7 +536,8 @@ mod dbus_server {
 
     unsafe fn read_bool(m: *mut SdBusMessage) -> Option<bool> {
         let mut v: c_int = 0;
-        let r = unsafe { sd_bus_message_read_basic(m, b'b' as c_char, (&mut v as *mut c_int).cast()) };
+        let r =
+            unsafe { sd_bus_message_read_basic(m, b'b' as c_char, (&mut v as *mut c_int).cast()) };
         (r > 0).then_some(v != 0)
     }
 
@@ -519,9 +554,8 @@ mod dbus_server {
         let channels = unsafe { read_i32(m) };
         let mut data_ptr: *const c_void = ptr::null();
         let mut data_len: usize = 0;
-        let arr_r = unsafe {
-            sd_bus_message_read_array(m, b'y' as c_char, &mut data_ptr, &mut data_len)
-        };
+        let arr_r =
+            unsafe { sd_bus_message_read_array(m, b'y' as c_char, &mut data_ptr, &mut data_len) };
         unsafe { sd_bus_message_exit_container(m) };
 
         if arr_r < 0 || data_len > 16 * 1024 * 1024 {
@@ -592,7 +626,9 @@ mod dbus_server {
             _need_free: 0,
         };
         let mut reply: *mut SdBusMessage = ptr::null_mut();
-        if unsafe { sd_bus_message_new_method_error(call, &mut reply, &err) } >= 0 && !reply.is_null() {
+        if unsafe { sd_bus_message_new_method_error(call, &mut reply, &err) } >= 0
+            && !reply.is_null()
+        {
             unsafe {
                 sd_bus_send(bus, reply, ptr::null_mut());
                 sd_bus_message_unref(reply);
@@ -749,11 +785,18 @@ mod dbus_server {
                     emit_closed_raw(bus, id, CLOSE_REASON_CLOSED_CALL);
                     send_empty_return(bus, m);
                 }
-                state.events.push_back(NotificationEvent::ClosedByClient(id));
+                state
+                    .events
+                    .push_back(NotificationEvent::ClosedByClient(id));
             } else {
                 // Spec §9.1.3: "If the notification no longer exists, an empty D-Bus Error message is sent back."
                 unsafe {
-                    send_error(bus, m, c"org.freedesktop.Notifications.Error.InvalidId", c"");
+                    send_error(
+                        bus,
+                        m,
+                        c"org.freedesktop.Notifications.Error.InvalidId",
+                        c"",
+                    );
                 }
             }
             return 1;
@@ -770,31 +813,56 @@ mod dbus_server {
         {
             let Some(app_name) = (unsafe { read_string(m) }) else {
                 unsafe {
-                    send_error(bus, m, c"org.freedesktop.DBus.Error.InvalidArgs", c"Bad app_name");
+                    send_error(
+                        bus,
+                        m,
+                        c"org.freedesktop.DBus.Error.InvalidArgs",
+                        c"Bad app_name",
+                    );
                 }
                 return 1;
             };
             let Some(replaces_id) = (unsafe { read_u32(m) }) else {
                 unsafe {
-                    send_error(bus, m, c"org.freedesktop.DBus.Error.InvalidArgs", c"Bad replaces_id");
+                    send_error(
+                        bus,
+                        m,
+                        c"org.freedesktop.DBus.Error.InvalidArgs",
+                        c"Bad replaces_id",
+                    );
                 }
                 return 1;
             };
             let Some(app_icon) = (unsafe { read_string(m) }) else {
                 unsafe {
-                    send_error(bus, m, c"org.freedesktop.DBus.Error.InvalidArgs", c"Bad app_icon");
+                    send_error(
+                        bus,
+                        m,
+                        c"org.freedesktop.DBus.Error.InvalidArgs",
+                        c"Bad app_icon",
+                    );
                 }
                 return 1;
             };
             let Some(summary) = (unsafe { read_string(m) }) else {
                 unsafe {
-                    send_error(bus, m, c"org.freedesktop.DBus.Error.InvalidArgs", c"Bad summary");
+                    send_error(
+                        bus,
+                        m,
+                        c"org.freedesktop.DBus.Error.InvalidArgs",
+                        c"Bad summary",
+                    );
                 }
                 return 1;
             };
             let Some(body_raw) = (unsafe { read_string(m) }) else {
                 unsafe {
-                    send_error(bus, m, c"org.freedesktop.DBus.Error.InvalidArgs", c"Bad body");
+                    send_error(
+                        bus,
+                        m,
+                        c"org.freedesktop.DBus.Error.InvalidArgs",
+                        c"Bad body",
+                    );
                 }
                 return 1;
             };
@@ -824,7 +892,9 @@ mod dbus_server {
             let mut icon_data: Option<RawImageData> = None;
 
             if unsafe { sd_bus_message_enter_container(m, b'a' as c_char, c"{sv}".as_ptr()) } >= 0 {
-                while unsafe { sd_bus_message_enter_container(m, b'e' as c_char, c"sv".as_ptr()) } > 0 {
+                while unsafe { sd_bus_message_enter_container(m, b'e' as c_char, c"sv".as_ptr()) }
+                    > 0
+                {
                     let key = unsafe { read_string(m) }.unwrap_or_default();
                     let mut vtype: c_char = 0;
                     let mut contents: *const c_char = ptr::null();
@@ -833,7 +903,9 @@ mod dbus_server {
                         && !contents.is_null()
                     {
                         let sig = unsafe { CStr::from_ptr(contents) }.to_str().unwrap_or("");
-                        if unsafe { sd_bus_message_enter_container(m, b'v' as c_char, contents) } > 0 {
+                        if unsafe { sd_bus_message_enter_container(m, b'v' as c_char, contents) }
+                            > 0
+                        {
                             match (key.as_str(), sig) {
                                 ("urgency", "y") => {
                                     if let Some(u) = unsafe { read_u8(m) } {
@@ -906,25 +978,27 @@ mod dbus_server {
                 summary.chars().take(60).collect::<String>()
             );
 
-            state.events.push_back(NotificationEvent::Notify(IncomingNotification {
-                id,
-                replaces_id,
-                app_name: app_label,
-                app_icon,
-                summary,
-                body,
-                actions,
-                urgency,
-                category,
-                desktop_entry,
-                resident,
-                transient,
-                suppress_sound,
-                image_data,
-                image_path,
-                icon_data,
-                expire_timeout_ms,
-            }));
+            state
+                .events
+                .push_back(NotificationEvent::Notify(IncomingNotification {
+                    id,
+                    replaces_id,
+                    app_name: app_label,
+                    app_icon,
+                    summary,
+                    body,
+                    actions,
+                    urgency,
+                    category,
+                    desktop_entry,
+                    resident,
+                    transient,
+                    suppress_sound,
+                    image_data,
+                    image_path,
+                    icon_data,
+                    expire_timeout_ms,
+                }));
 
             unsafe { send_u32_return(bus, m, id) };
             return 1;
@@ -933,10 +1007,39 @@ mod dbus_server {
         0
     }
 
+    unsafe extern "C" fn handle_osk_signal(
+        m: *mut SdBusMessage,
+        userdata: *mut c_void,
+        _ret_error: *mut SdBusError,
+    ) -> c_int {
+        if m.is_null() || userdata.is_null() {
+            return 0;
+        }
+        let state = unsafe { &mut *(userdata as *mut SharedState) };
+        let Some(payload) = (unsafe { read_string(m) }) else {
+            return 0;
+        };
+        let is_commit = unsafe {
+            sd_bus_message_is_signal(m, c"org.spectreos.OSK0".as_ptr(), c"CommitText".as_ptr()) > 0
+        };
+        if is_commit {
+            state
+                .events
+                .push_back(NotificationEvent::OskCommitText(payload));
+        } else {
+            state
+                .events
+                .push_back(NotificationEvent::OskSpecialKey(payload));
+        }
+        1
+    }
+
     /// Live `org.freedesktop.Notifications` D-Bus service owned by Wisp's compositor loop.
     pub struct NotificationDaemon {
         bus: *mut SdBus,
         slot: *mut SdBusSlot,
+        osk_commit_slot: *mut SdBusSlot,
+        osk_key_slot: *mut SdBusSlot,
         shared: Box<SharedState>,
         fd: RawFd,
     }
@@ -946,9 +1049,9 @@ mod dbus_server {
         /// `/org/freedesktop/Notifications`.
         pub fn start() -> Result<Self, String> {
             let mut bus: *mut SdBus = ptr::null_mut();
-            let r = unsafe { sd_bus_default_user(&mut bus) };
+            let r = unsafe { sd_bus_open_user(&mut bus) };
             if r < 0 || bus.is_null() {
-                return Err(format!("sd_bus_default_user failed: errno={}", -r));
+                return Err(format!("sd_bus_open_user failed: errno={}", -r));
             }
 
             let mut shared = Box::new(SharedState {
@@ -1000,12 +1103,39 @@ mod dbus_server {
                 return Err(format!("sd_bus_get_fd failed: errno={}", -fd));
             }
 
+            let mut osk_commit_slot: *mut SdBusSlot = ptr::null_mut();
+            let mut osk_key_slot: *mut SdBusSlot = ptr::null_mut();
+            unsafe {
+                let _ = sd_bus_match_signal(
+                    bus,
+                    &mut osk_commit_slot,
+                    ptr::null(),
+                    c"/org/spectreos/OSK0".as_ptr(),
+                    c"org.spectreos.OSK0".as_ptr(),
+                    c"CommitText".as_ptr(),
+                    handle_osk_signal,
+                    (&mut *shared as *mut SharedState).cast(),
+                );
+                let _ = sd_bus_match_signal(
+                    bus,
+                    &mut osk_key_slot,
+                    ptr::null(),
+                    c"/org/spectreos/OSK0".as_ptr(),
+                    c"org.spectreos.OSK0".as_ptr(),
+                    c"SpecialKey".as_ptr(),
+                    handle_osk_signal,
+                    (&mut *shared as *mut SharedState).cast(),
+                );
+            }
+
             tracing::info!(
                 "Claimed D-Bus service org.freedesktop.Notifications at /org/freedesktop/Notifications (fd={fd})"
             );
             Ok(Self {
                 bus,
                 slot,
+                osk_commit_slot,
+                osk_key_slot,
                 shared,
                 fd,
             })
@@ -1047,11 +1177,12 @@ mod dbus_server {
             }
         }
 
-        /// Send a non-blocking D-Bus `SetVisible(false)` call to SpectreOS Keyboard
-        /// (`org.spectreos.OSK0`) so Back gestures dismiss D-Bus-opened keyboards too.
-        pub fn dismiss_osk(&mut self) {
+        /// Send a non-blocking D-Bus `SetVisible(visible)` call to SpectreOS Keyboard
+        /// (`org.spectreos.OSK0`) so both Wisp-internal fields and Back gestures drive
+        /// the single system keyboard.
+        pub fn set_osk_visible(&mut self, visible_flag: bool) {
             let mut msg: *mut SdBusMessage = ptr::null_mut();
-            let visible: c_int = 0;
+            let visible: c_int = i32::from(visible_flag);
             unsafe {
                 if sd_bus_message_new_method_call(
                     self.bus,
@@ -1064,18 +1195,32 @@ mod dbus_server {
                     && !msg.is_null()
                 {
                     sd_bus_message_set_expect_reply(msg, 0);
-                    sd_bus_message_append_basic(msg, b'b' as c_char, (&visible as *const c_int).cast());
+                    sd_bus_message_append_basic(
+                        msg,
+                        b'b' as c_char,
+                        (&visible as *const c_int).cast(),
+                    );
                     sd_bus_send(self.bus, msg, ptr::null_mut());
                     sd_bus_message_unref(msg);
                     sd_bus_flush(self.bus);
                 }
             }
         }
+
+        pub fn dismiss_osk(&mut self) {
+            self.set_osk_visible(false);
+        }
     }
 
     impl Drop for NotificationDaemon {
         fn drop(&mut self) {
             unsafe {
+                if !self.osk_commit_slot.is_null() {
+                    sd_bus_slot_unref(self.osk_commit_slot);
+                }
+                if !self.osk_key_slot.is_null() {
+                    sd_bus_slot_unref(self.osk_key_slot);
+                }
                 if !self.slot.is_null() {
                     sd_bus_slot_unref(self.slot);
                 }

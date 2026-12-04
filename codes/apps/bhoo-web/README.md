@@ -51,7 +51,7 @@ Bhoo's button corners, height, label typography/alignment and elevation currentl
 For an offline Delta Chat/webxdc attachment, run
 `python3 tools/build-bhoo-webxdc.py --no-build` after building the full site.
 The result is `context/dist/bhoo-demo.xdc`, including Angular, WASM, licenses and
-corresponding source. See [webxdc packaging](../../libs/ui/libbhoo/docs/webxdc.md).
+corresponding source. See [webxdc packaging](../../libs/libbhoo/docs/webxdc.md).
 
 Start a compatible local Chromium with `--remote-debugging-port=9223`, then run sequentially:
 
@@ -64,10 +64,10 @@ Node must provide built-in fetch and WebSocket. `BHOO_WEB_URL` and `BHOO_CDP_POR
 
 Comparison checks exercise both actual runtimes, trusted input, shared settings, disabled blocking, menus/dialogs, viewport alignment, all catalog desktop/mobile routes, navigation and documentation. PNG pairs, difference heatmaps and a standalone evidence report are saved under ignored `context/bhoo-comparison`. Baselines cover every direct equivalent, with additional interaction-state captures. Whole-pane pixel differences include fixture layout, text metrics and rasterization; they are not component match scores or phase-aligned animation validation.
 
-The original explorer checks actual Rust pointer/keyboard state, editing/file adapters, disabled/reduced states, virtualization, idle scheduling and all catalog routes. See [comparison decisions and limitations](../../libs/ui/libbhoo/docs/angular-comparison.md).
+The original explorer checks actual Rust pointer/keyboard state, editing/file adapters, disabled/reduced states, virtualization, idle scheduling and all catalog routes. See [comparison decisions and limitations](../../libs/libbhoo/docs/angular-comparison.md).
 
 ## Implementation and license
 
-The Rust crate depends only on libbhoo with native features disabled. JavaScript paints Rust draw/semantics commands using Canvas 2D; native rendering remains Wayland/EGL/GLES. Browser editing/IME uses bounded HTML adapters, and file selection reads only a filename. Native shaping/IME, canvas assistive technology integration and complete component APIs remain unfinished. See [per-family coverage](../../libs/ui/libbhoo/docs/demo-coverage.md).
+The Rust crate depends only on libbhoo with native features disabled. JavaScript paints Rust draw/semantics commands using Canvas 2D; native rendering remains Wayland/EGL/GLES. Browser editing/IME uses bounded HTML adapters, and file selection reads only a filename. Native shaping/IME, canvas assistive technology integration and complete component APIs remain unfinished. See [per-family coverage](../../libs/libbhoo/docs/demo-coverage.md).
 
 Bhoo and the independently written comparison host/fixtures are GPL-3.0-only. The Angular reference has its own MIT/Apache-2.0/0BSD notices. Build output includes the actual runtime inventory and complete license texts under `site/angular`, plus the GPL license, root notices and compressed corresponding source. Preserve these when distributing the site. Angular/Google do not endorse this independent comparison.

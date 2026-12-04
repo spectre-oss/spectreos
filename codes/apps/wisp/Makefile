@@ -1,4 +1,5 @@
 ROOT := $(abspath ../../..)
+export CARGO_TARGET_DIR ?= $(ROOT)/dist/cargo/apps
 
 .PHONY: help check build build-wayland build-compositor run test webxdc clean
 
@@ -26,7 +27,7 @@ test: ## Run Wisp unit specs
 	RUST_MIN_STACK=16777216 cargo test --locked
 
 webxdc: ## Package the Wisp launcher webxdc demo via bhoo-web
-	python3 $(ROOT)/tools/build-bhoo-webxdc.py --launcher-demo --output "$(ROOT)/context/dist/bhoo-launcher.xdc"
+	python3 $(ROOT)/tools/build-bhoo-webxdc.py --launcher-demo --output "$(ROOT)/dist/bhoo/webxdc/bhoo-launcher.xdc"
 
 clean: ## Remove Cargo build artifacts
 	cargo clean

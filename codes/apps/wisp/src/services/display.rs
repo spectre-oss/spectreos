@@ -85,8 +85,7 @@ impl DisplayBacklightService {
         let norm = norm.clamp(0.05, 1.0);
         self.last_norm = Some(norm);
         let min_on = (self.max_brightness / 50).max(16);
-        let target =
-            (min_on as f32 + norm * (self.max_brightness - min_on) as f32).round() as u32;
+        let target = (min_on as f32 + norm * (self.max_brightness - min_on) as f32).round() as u32;
         if self.powered_off {
             self.saved_brightness = target;
         } else if target.abs_diff(self.last_raw) >= 8 {
@@ -117,8 +116,12 @@ mod tests {
     struct RecordingBacklight(Arc<Mutex<Vec<(u32, bool)>>>);
 
     impl BacklightBackend for RecordingBacklight {
-        fn max_raw(&self) -> u32 { 1000 }
-        fn read_raw(&self) -> Option<u32> { Some(300) }
+        fn max_raw(&self) -> u32 {
+            1000
+        }
+        fn read_raw(&self) -> Option<u32> {
+            Some(300)
+        }
         fn set_raw(&mut self, level: u32, off: bool) {
             self.0.lock().unwrap().push((level, off));
         }

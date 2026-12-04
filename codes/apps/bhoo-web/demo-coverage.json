@@ -104,7 +104,7 @@
     "remaining": "Adaptive standard variant."
   },
   "carousel": {
-    "demonstrates": "Virtualized uncontained and viewport-wide carousel layouts with images, drag, wheel, snapping, RTL, arrow controls and a Show all list.",
+    "demonstrates": "Virtualized carousel layouts with images, drag, wheel, snapping, RTL and arrow controls, plus custom swipeable palette pages with interactive swatches.",
     "remaining": "Material multi-browse and hero masking, variable aspect ratios, parallax, exact snap physics, platform accessibility and image descriptions."
   },
   "expansion-panel-accordion": {
@@ -294,6 +294,18 @@
   "transition-grow": {
     "demonstrates": "MUI-style opacity and nonuniform grow transform with auto-height timing, interruption and reduced motion.",
     "remaining": "Custom origins, timing, lifecycle callbacks and mount policies."
+  },
+  "reorderable-grid": {
+    "demonstrates": "Drag a tile across a two-column grid. Neighbors animate to new slots and retarget when you change direction.",
+    "remaining": "Gesture policy, cross-section moves, keyboard reordering, and persistence are caller-owned."
+  },
+  "dialog-container-transform": {
+    "demonstrates": "A footer pill morphs into a modal surface, then closes back into the pill.",
+    "remaining": "Caller owns timing and modal lifecycle. Android window and overlay integration are outside the primitive."
+  },
+  "circular-reveal": {
+    "demonstrates": "A circle reveals and clips an editor surface and its contents from the Edit button, then contracts on Done.",
+    "remaining": "Caller-owned timing and interruption. Android background drawable crossfade is outside the primitive."
   },
   "page-transition": {
     "demonstrates": "Two caller-selected pages with Beer CSS 400ms fade and directional entry; inactive page content is removed.",

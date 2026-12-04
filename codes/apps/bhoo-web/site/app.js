@@ -1,3 +1,4 @@
+import {drawProjectiveGL, drawProjectiveSoftware, drawProjectiveMesh, screenHomography, projectiveSourceBounds, shiftProjectiveSource} from './projective-mesh.mjs';
 import {createTimePickerAccessibility} from './time-picker-accessibility.js';
 import {createCarouselAccessibility} from './carousel-accessibility.js';
 import {createDialogAccessibility} from './dialog-accessibility.js';
@@ -137,6 +138,15 @@ function syncAdapter(semantics) {
       adapter.classList.add('date-range-adapter');
     }
     adapter.spellcheck=false; adapter.autocomplete='off';
+    if(current.slug==='text-field'){
+      adapter.addEventListener('click',event=>{
+        if(event.detail===0)return;
+        const bounds=canvas.getBoundingClientRect();
+        pointer=[event.clientX-bounds.left,event.clientY-bounds.top];
+        queue({flags:1});
+        queue({flags:2});
+      });
+    }
     adapter.addEventListener('focus',()=>{events=events.filter(e=>!(e.flags&8));engine.bhoo_adapter_focus64(BigInt(node.id),1);request();});
     adapter.addEventListener('blur',()=>{engine.bhoo_adapter_focus64(BigInt(node.id),0);request();});
     adapter.addEventListener(file?'change':'input',()=>{
@@ -179,10 +189,12 @@ function ensureVideoBridge(){
 }
 function takeColor(view,at){return `rgba(${view.getUint8(at)},${view.getUint8(at+1)},${view.getUint8(at+2)},${view.getUint8(at+3)/255})`;}
 function paint(packet){
+  let ctx=canvas.getContext('2d');
+  const defaultFont=embedded?'18px Arial, sans-serif':'18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   const v=new DataView(packet.buffer,packet.byteOffset,packet.byteLength);
   if(v.getUint32(0,true)!==0x42484f4f||v.getUint32(4,true)!==1)throw Error('Unsupported Bhoo render packet');
   const count=v.getUint32(8,true),active=Boolean(v.getUint32(12,true)),wake=v.getFloat64(16,true),semanticCount=v.getUint32(24,true);
-  let at=32;const renderedText=[],ripples=[],paths=[];
+  let at=32;const renderedText=[],ripples=[],paths=[],layers=[],transforms=[];
   const rect=()=>{const b=[0,4,8,12].map(offset=>v.getFloat32(at+offset,true));at+=16;return b;};
   const text=()=>{const n=v.getUint32(at,true);at+=4;const value=decoder.decode(packet.subarray(at,at+n));at=(at+n+3)&~3;return value;};
   const w=canvas.clientWidth,h=canvas.clientHeight,dpr=Math.min(devicePixelRatio||1,2);
@@ -198,9 +210,9 @@ function paint(packet){
       const [x,y,bw,bh]=rect(),color=takeColor(v,at);at+=4;
       const size=v.getFloat32(at,true),bits=v.getUint32(at+4,true),padding=v.getFloat32(at+8,true),spacing=v.getFloat32(at+12,true);at+=16;
       const label=text();renderedText.push(label);if(bw<=0||bh<=0)continue;
-      ctx.save();ctx.beginPath();ctx.rect(x,y,bw,bh);ctx.clip();ctx.fillStyle=color;ctx.font=`${bits&65535} ${size}px Arial, sans-serif`;ctx.letterSpacing=spacing+'px';
+      ctx.save();ctx.beginPath();ctx.rect(x,y,bw,bh);ctx.clip();ctx.fillStyle=color;const families=['Arial, sans-serif','Georgia, serif','monospace'];ctx.font=`${bits&(1<<24)?'italic ':''}${bits&65535} ${size}px ${families[(bits>>>25)&3]??families[0]}`;ctx.letterSpacing=spacing+'px';
       const metrics=ctx.measureText(label),ascent=metrics.fontBoundingBoxAscent??size*.8,descent=metrics.fontBoundingBoxDescent??size*.2;
-      const align=bits>>>16;ctx.textAlign=align===1?'center':align===2?'right':'left';ctx.textBaseline='alphabetic';
+      const align=(bits>>>16)&3;ctx.textAlign=align===1?'center':align===2?'right':'left';ctx.textBaseline='alphabetic';
       ctx.fillText(label,align===1?x+bw/2:align===2?x+bw-padding:x+padding,y+(bh+ascent-descent)/2);ctx.restore();
     }
     else if(tag===10){
@@ -210,6 +222,63 @@ function paint(packet){
     }
     else if(tag===13){const origin=v.getFloat32(at,true),scale=v.getFloat32(at+4,true);at+=8;ctx.save();ctx.translate(0,origin);ctx.scale(1,scale);ctx.translate(0,-origin);}
     else if(tag===14){ctx.restore();}
+    else if(tag===20){const tx_ox=v.getFloat32(at,true),tx_oy=v.getFloat32(at+4,true),tx=v.getFloat32(at+8,true),ty=v.getFloat32(at+12,true),sx=v.getFloat32(at+16,true),sy=v.getFloat32(at+20,true),rot=v.getFloat32(at+24,true);at+=28;ctx.save();transforms.push(null);ctx.translate(tx_ox+tx,tx_oy+ty);ctx.rotate(rot);ctx.scale(sx,sy);ctx.translate(-tx_ox,-tx_oy);}
+    else if(tag===25){
+      const matrix=Array.from({length:9},(_,i)=>v.getFloat32(at+i*4,true));at+=36;
+      const parent=ctx, width=ctx.canvas.width, height=ctx.canvas.height;
+      const transform=ctx.getTransform(), screenProjection=screenHomography(matrix,transform);
+      const [x0,y0,sw,sh]=screenProjection?projectiveSourceBounds(screenProjection,width,height):[0,0,width,height];
+      const projection=screenProjection&&shiftProjectiveSource(screenProjection,x0,y0);
+      const surface=typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(sw,sh):document.createElement('canvas');
+      surface.width=sw;surface.height=sh;
+      ctx=surface.getContext('2d');ctx.setTransform(transform.a,transform.b,transform.c,transform.d,transform.e-x0,transform.f-y0);
+      ctx.font=parent.font;ctx.textBaseline=parent.textBaseline;ctx.textAlign=parent.textAlign;
+      transforms.push({parent,surface,projection,width,height});
+    }
+    else if(tag===21){
+      if(!transforms.length)throw Error('Unbalanced Bhoo transform stack');
+      const projected=transforms.pop();
+      if(!projected)ctx.restore();
+      else{ctx=projected.parent;if(projected.projection){ctx.save();ctx.setTransform(1,0,0,1,0,0);if(!drawProjectiveGL(ctx,projected.surface,projected.projection,projected.width,projected.height)&&!drawProjectiveSoftware(ctx,projected.surface,projected.projection,projected.width,projected.height))drawProjectiveMesh(ctx,projected.surface,projected.projection,[0,0,projected.surface.width,projected.surface.height],24,24);ctx.restore();}}
+    }
+    else if(tag===22){
+      const [lx,ly,lw,lh]=rect(),alpha=Math.max(0,Math.min(1,v.getFloat32(at,true)));at+=4;
+      const cw=ctx.canvas.width,ch=ctx.canvas.height;
+      let skipped=alpha<=0||lw<=0||lh<=0||cw<=0||ch<=0,x0=0,y0=0,pw=0,ph=0,m=null;
+      if(!skipped){
+        m=ctx.getTransform();
+        const xs=[],ys=[];
+        for(const [px,py] of [[lx,ly],[lx+lw,ly],[lx+lw,ly+lh],[lx,ly+lh]]){xs.push(m.a*px+m.c*py+m.e);ys.push(m.b*px+m.d*py+m.f);}
+        x0=Math.max(0,Math.floor(Math.min(...xs)));y0=Math.max(0,Math.floor(Math.min(...ys)));
+        const x1=Math.min(cw,Math.ceil(Math.max(...xs))),y1=Math.min(ch,Math.ceil(Math.max(...ys)));
+        pw=x1-x0;ph=y1-y0;if(pw<=0||ph<=0)skipped=true;
+      }
+      if(skipped){ctx.save();ctx.beginPath();ctx.rect(0,0,0,0);ctx.clip();layers.push({parent:ctx,skipped:true});}
+      else{
+        const surface=typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(pw,ph):document.createElement('canvas');
+        surface.width=pw;surface.height=ph;
+        const lctx=surface.getContext('2d');
+        lctx.setTransform(m.a,m.b,m.c,m.d,m.e-x0,m.f-y0);
+        lctx.beginPath();lctx.rect(lx,ly,lw,lh);lctx.clip();
+        lctx.font=defaultFont;lctx.textBaseline='alphabetic';
+        layers.push({parent:ctx,surface,x0,y0,pw,ph,alpha,skipped:false});
+        ctx=lctx;
+      }
+    }
+    else if(tag===24){
+      const [x,y,w,h]=rect(),radius=v.getFloat32(at,true);at+=4;
+      ctx.save();ctx.beginPath();
+      if(w>0&&h>0)ctx.roundRect(x,y,w,h,Math.max(0,Math.min(radius,w/2,h/2)));
+      else ctx.rect(0,0,0,0);
+      ctx.clip();
+      layers.push({parent:ctx,skipped:true});
+    }
+    else if(tag===23){
+      const layer=layers.pop();if(!layer)throw Error('Unbalanced Bhoo layer stack');
+      ctx=layer.parent;
+      if(layer.skipped){ctx.restore();}
+      else{ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha*=layer.alpha;ctx.drawImage(layer.surface,layer.x0,layer.y0,layer.pw,layer.ph);ctx.restore();}
+    }
     else if(tag===3){const b=rect();ctx.save();ctx.beginPath();ctx.rect(...b);ctx.clip();}
     else if(tag===4)ctx.restore();
     else if(tag===5||tag===11){
@@ -236,6 +305,7 @@ function paint(packet){
     else if(tag===16){const [x,y,bw,bh]=rect(),uv=[0,4,8,12].map(o=>v.getFloat32(at+o,true));at+=16;const radius=v.getFloat32(at,true);at+=4;const alpha=v.getUint8(at+3)/255;at+=4;const id=v.getUint32(at,true),iw=v.getUint32(at+4,true),ih=v.getUint32(at+8,true),ptr=v.getUint32(at+12,true);at+=16;let entry=imageCache.get(id);if(!entry){const bytes=iw*ih*4;if(bytes>16*1024*1024||ptr+bytes>engine.memory.buffer.byteLength)throw Error('Invalid image buffer');while(imageCacheBytes+bytes>16*1024*1024&&imageCache.size){const [key,old]=imageCache.entries().next().value;imageCache.delete(key);imageCacheBytes-=old.bytes;}const surface=document.createElement('canvas');surface.width=iw;surface.height=ih;surface.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(engine.memory.buffer.slice(ptr,ptr+bytes)),iw,ih),0,0);entry={surface,bytes};imageCache.set(id,entry);imageCacheBytes+=bytes;}else{imageCache.delete(id);imageCache.set(id,entry);}ctx.save();ctx.globalAlpha*=alpha;ctx.beginPath();ctx.roundRect(x,y,bw,bh,Math.max(0,Math.min(radius,bw/2,bh/2)));ctx.clip();const flipX=uv[2]<uv[0],flipY=uv[3]<uv[1];ctx.translate(x+(flipX?bw:0),y+(flipY?bh:0));ctx.scale(flipX?-1:1,flipY?-1:1);ctx.drawImage(entry.surface,Math.min(uv[0],uv[2])*iw,Math.min(uv[1],uv[3])*ih,Math.abs(uv[2]-uv[0])*iw,Math.abs(uv[3]-uv[1])*ih,0,0,bw,bh);ctx.restore();}
     else throw Error(`Unknown drawing command ${tag}`);
   }
+  if(layers.length || transforms.length)throw Error('Unbalanced Bhoo drawing stack');
   const semantics=[];
   for(let i=0;i<semanticCount;i++){
     const id=v.getBigUint64(at,true).toString();at+=8;
@@ -380,9 +450,31 @@ window.addEventListener('message',event=>{
 });
 window.addEventListener('hashchange',route);theme();
 try{
-  const [data,module]=await Promise.all([fetch('catalog.json').then(r=>{if(!r.ok)throw Error('Catalog missing. Run the web build script.');return r.json();}),fetch('bhoo.wasm').then(r=>{if(!r.ok)throw Error('WASM module missing. Run the web build script.');return r.arrayBuffer();}).then(b=>WebAssembly.instantiate(b,{}))]);
+  const instantiate = async bytes => {
+    const compiled = await WebAssembly.compile(bytes);
+    const imports = {};
+    // The raw WASM export ABI uses the host-supplied clock, as in webdebug.
+    for (const entry of WebAssembly.Module.imports(compiled)) {
+      if (entry.kind === 'function' && entry.module.startsWith('__wbindgen_')) {
+        imports[entry.module] ??= {};
+        imports[entry.module][entry.name] = () => 0;
+      }
+    }
+    return { instance: await WebAssembly.instantiate(compiled, imports) };
+  };
+  const [data,module]=await Promise.all([fetch('catalog.json').then(r=>{if(!r.ok)throw Error('Catalog missing. Run the web build script.');return r.json();}),fetch('bhoo.wasm').then(r=>{if(!r.ok)throw Error('WASM module missing. Run the web build script.');return r.arrayBuffer();}).then(instantiate)]);
   catalog=data;debug.catalog=data;engine=module.instance.exports;
-  ctx.save();for(let code=32;code<127;code++){const ch=String.fromCharCode(code);ctx.font='400 100px Arial, sans-serif';const normal=ctx.measureText(ch).width/100;ctx.font='500 100px Arial, sans-serif';engine.bhoo_font_advance(code,normal,ctx.measureText(ch).width/100);}ctx.restore();
+  ctx.save();
+  for (const [family, css] of ['Arial, sans-serif', 'Georgia, serif', 'monospace'].entries()) {
+    for (let code = 32; code < 127; code++) {
+      const ch = String.fromCharCode(code);
+      ctx.font = `400 100px ${css}`;
+      const normal = ctx.measureText(ch).width / 100;
+      ctx.font = `500 100px ${css}`;
+      engine.bhoo_font_family_advance(family, code, normal, ctx.measureText(ch).width / 100);
+    }
+  }
+  ctx.restore();
   ctx.save();const offsets=[400,700].map(weight=>{ctx.font=`${weight} 100px Arial, sans-serif`;const m=ctx.measureText('Hg');return ((m.fontBoundingBoxAscent??80)-(m.fontBoundingBoxDescent??20))/200;});ctx.restore();engine.bhoo_font_baseline(...offsets);
   debug.ready=true;debug.wasmBytes=data.wasm_bytes;route();
 }catch(error){debug.errors.push(String(error));sendPreview('error',{message:String(error)});$('#loading').classList.add('error');$('#loading').textContent=error.message;$('#implementation-badge').textContent='Preview unavailable';console.error(error);}

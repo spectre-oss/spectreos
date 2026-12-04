@@ -42,7 +42,8 @@ impl AudioService {
         }
         if self.last_ringer != Some(sys.ringer_mode) {
             self.last_ringer = Some(sys.ringer_mode);
-            self.backend.set_muted(sys.ringer_mode == RingerMode::Silent);
+            self.backend
+                .set_muted(sys.ringer_mode == RingerMode::Silent);
         }
     }
 }

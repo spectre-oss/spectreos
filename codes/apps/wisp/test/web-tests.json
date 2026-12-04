@@ -1,5 +1,48 @@
 [
   {
+    "id": "wisp-recents-round-trip",
+    "name": "Recents Round Trip",
+    "app": "notifications",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "viewport", "w": 400, "h": 832 },
+      { "type": "notifMode", "value": "4" },
+      { "type": "assertState", "path": "mode", "expected": "fullscreen" },
+      { "type": "assertState", "path": "app", "expected": "Clock" },
+      { "type": "drag", "x": 200, "y": 820, "toX": 200, "toY": 700, "holdMs": 240 },
+      { "type": "wait", "ms": 600 },
+      { "type": "assertState", "path": "mode", "expected": "recents" },
+      { "type": "assertState", "path": "recentsProgress", "expected": "1" },
+      { "type": "assertState", "path": "taskCount", "expected": "1" },
+      { "type": "tapNode", "label": "Switch to task" },
+      { "type": "wait", "ms": 750 },
+      { "type": "assertState", "path": "mode", "expected": "fullscreen" },
+      { "type": "assertState", "path": "app", "expected": "Clock" },
+      { "type": "assertState", "path": "appTransitionActive", "expected": "false" },
+      { "type": "assertState", "path": "taskCount", "expected": "1" }
+    ]
+  },
+  {
+    "id": "wisp-recents-screenshot-preview",
+    "name": "Recents Screenshot Preview",
+    "app": "notifications",
+    "resetBefore": true,
+    "steps": [
+      { "type": "viewport", "w": 400, "h": 832 },
+      { "type": "notifMode", "value": "4" },
+      { "type": "drag", "x": 200, "y": 820, "toX": 200, "toY": 700, "holdMs": 240 },
+      { "type": "wait", "ms": 650 },
+      { "type": "assertState", "path": "mode", "expected": "recents" },
+      { "type": "tapNode", "label": "Screenshot" },
+      { "type": "wait", "ms": 750 },
+      { "type": "tapNode", "label": "Dismiss screenshot preview" },
+      { "type": "wait", "ms": 400 },
+      { "type": "assertState", "path": "mode", "expected": "recents" },
+      { "type": "assertState", "path": "taskCount", "expected": "1" }
+    ]
+  },
+  {
     "id": "wisp-notif-critical",
     "name": "Critical Banner",
     "app": "notifications",
@@ -28,6 +71,49 @@
       { "type": "notifMode", "value": "1" },
       { "type": "wait", "ms": 80 },
       { "type": "assertState", "path": "shadeStage", "expected": "1" }
+    ]
+  },
+  {
+    "id": "wisp-mock-wifi",
+    "name": "Mock Wi-Fi Connection",
+    "app": "notifications",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "notifMode", "value": "5" },
+      { "type": "tapNode", "label": "Internet" },
+      { "type": "wait", "ms": 420 },
+      { "type": "assertState", "path": "wifiPhase", "expected": "off" },
+      { "type": "tapNode", "label": "Wi-Fi" },
+      { "type": "assertState", "path": "wifiPhase", "expected": "scanning" },
+      { "type": "wait", "ms": 950 },
+      { "type": "assertState", "path": "wifiPhase", "expected": "ready" },
+      { "type": "tapNode", "label": "Offline Lab" },
+      { "type": "assertState", "path": "wifiPhase", "expected": "connecting" },
+      { "type": "wait", "ms": 1450 },
+      { "type": "assertState", "path": "wifiPhase", "expected": "failed" },
+      { "type": "tapNode", "label": "Spectre Lab" },
+      { "type": "wait", "ms": 360 },
+      { "type": "tapNode", "label": "Cancel" },
+      { "type": "wait", "ms": 320 },
+      { "type": "tapNode", "label": "Spectre Lab" },
+      { "type": "wait", "ms": 360 },
+      { "type": "tapNode", "label": "Advanced options" },
+      { "type": "tapNode", "label": "Advanced options" },
+      { "type": "tapNode", "label": "Wi-Fi password" },
+      { "type": "wait", "ms": 300 },
+      { "type": "tapNode", "label": "q" },
+      { "type": "tapNode", "label": "Hide keyboard" },
+      { "type": "wait", "ms": 200 },
+      { "type": "tapNode", "label": "Connect" },
+      { "type": "assertState", "path": "wifiConnected", "expected": "false" },
+      { "type": "tapNode", "label": "Wi-Fi password" },
+      { "type": "type", "text": "spectre123" },
+      { "type": "tapNode", "label": "Connect" },
+      { "type": "assertState", "path": "wifiPhase", "expected": "connecting" },
+      { "type": "wait", "ms": 1450 },
+      { "type": "assertState", "path": "wifiPhase", "expected": "connected" },
+      { "type": "assertState", "path": "wifiName", "expected": "Spectre Lab" }
     ]
   },
   {

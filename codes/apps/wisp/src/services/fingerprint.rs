@@ -100,8 +100,14 @@ impl FingerprintService {
         self.backend.request_retry();
     }
 
-    pub(crate) fn update_listening(&mut self, sys: &SystemState, accept_matches: bool, pause_for_diagnostic_app: bool) {
-        let ready = sys.touch_id_available && sys.touch_id_enrolled > 0 && !pause_for_diagnostic_app;
+    pub(crate) fn update_listening(
+        &mut self,
+        sys: &SystemState,
+        accept_matches: bool,
+        pause_for_diagnostic_app: bool,
+    ) {
+        let ready =
+            sys.touch_id_available && sys.touch_id_enrolled > 0 && !pause_for_diagnostic_app;
         let want_listening = accept_matches && ready;
         let want_keep_warm = ready;
 

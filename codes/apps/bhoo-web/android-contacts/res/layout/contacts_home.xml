@@ -1188,7 +1188,6 @@
             android:layout_marginBottom="16dp"
             android:background="@drawable/fab_circle"
             android:contentDescription="@string/cd_create_contact"
-            android:elevation="6dp"
             android:padding="16dp"
             android:src="@drawable/ic_add_white" />
 

@@ -1,6 +1,6 @@
 # Wisp — SpectreOS Unified Wayland Compositor, Launcher & System UI
 
-**Wisp** *(a faint, lightweight ghost or flicker of light — matching **SpectreOS** and **Bhoo**)* is the unified Wayland compositor, System UI, Lock Screen, and Launcher application built on [`libbhoo`](../../libs/ui/libbhoo/README.md) and Smithay.
+**Wisp** *(a faint, lightweight ghost or flicker of light — matching **SpectreOS** and **Bhoo**)* is the unified Wayland compositor, System UI, Lock Screen, and Launcher application built on [`libbhoo`](../../libs/libbhoo/README.md) and Smithay.
 
 ## Features
 
@@ -13,6 +13,13 @@
 - **Multitasking**: Overview / Recents carousel, live Wayland app switching & closing, split-screen resizable divider, and draggable/resizable freeform windows.
 - **Built-in System Apps & Settings**: Full interactive Settings hierarchy (`src/settings.rs`, including Security → Screen lock PIN/Password management) plus built-in Clock, Calculator, Phone, Messaging, Browser, Gallery, Music, Camera, Calendar, Files, F-Droid, and Recorder surfaces (`src/apps.rs`).
 - **Host-Pluggable External Apps**: `EmbeddedApps` trait allows standalone execution (`NoopEmbeddedApps`) or embedding full demo apps (e.g. `bhoo-web` Contacts & Gmail).
+
+## Display corner radius
+
+Set `WISP_DISPLAY_CORNER_RADIUS` to the phone's corner radius in logical pixels.
+Wisp uses it for Recents cards and the transitions into and out of Recents.
+Device profiles provide initial values for Poco F1 (26) and Pixel 4a (28).
+The default is 26, and 0 selects square corners.
 
 ## Folder Structure
 

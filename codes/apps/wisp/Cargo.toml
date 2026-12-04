@@ -17,12 +17,14 @@ default = []
 svg-icons = ["dep:resvg"]
 wayland = ["bhoo/wayland", "svg-icons"]
 compositor = ["bhoo/gles", "svg-icons", "dep:smithay", "dep:tracing", "dep:tracing-subscriber", "dep:libc"]
+bench = ["bhoo/gles", "svg-icons", "dep:libc", "dep:wayland-client", "dep:wayland-egl", "dep:wayland-protocols"]
 
 [dependencies]
 openh264 = { version = "0.9.8", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
-bhoo = { package = "libbhoo", path = "../../libs/ui/libbhoo", default-features = false }
+bhoo = { package = "libbhoo", version = "0.2.0", default-features = false }
+spectre-sdk = { path = "../../libs/spectre-sdk" }
 spectre-settings = { path = "../settings" }
 spectre-files = { path = "../files" }
 spectre-calendar = { path = "../calendar" }
@@ -35,10 +37,23 @@ smithay = { path = "smithay", default-features = false, features = ["backend_drm
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 libc = { version = "0.2", optional = true }
+wayland-client = { version = "0.31", optional = true }
+wayland-egl = { version = "0.32", optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"], optional = true }
 
 [[bin]]
 name = "wisp"
 path = "src/main.rs"
+
+[[bin]]
+name = "wisp-bench"
+path = "src/bin/wisp_bench.rs"
+required-features = ["bench"]
+
+[[bin]]
+name = "wisp-list-bench"
+path = "src/bin/wisp_list_bench.rs"
+required-features = ["bench"]
 
 [profile.dev]
 debug = 0
@@ -47,3 +62,6 @@ incremental = false
 [profile.test]
 debug = 0
 incremental = false
+
+[patch.crates-io]
+libbhoo = { path = "../../libs/libbhoo" }

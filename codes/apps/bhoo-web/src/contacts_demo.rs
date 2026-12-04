@@ -2,12 +2,12 @@
 use bhoo::android_xml::{AndroidTheme, LayoutState, Visibility, view_id};
 use bhoo::*;
 
-#[path = "android_contacts_home.rs"]
-mod home;
 #[path = "android_contacts_detail.rs"]
 mod detail;
 #[path = "android_contacts_editor.rs"]
 mod editor;
+#[path = "android_contacts_home.rs"]
+mod home;
 #[path = "android_contacts_settings.rs"]
 mod settings;
 
@@ -254,7 +254,14 @@ fn emphasized_accelerate(t: f32) -> f32 {
 }
 
 impl OverlayAnim {
-    fn step(&mut self, want_open: bool, now: f64, reduced: bool, enter_dur: f64, exit_dur: f64) -> (bool, bool, f32) {
+    fn step(
+        &mut self,
+        want_open: bool,
+        now: f64,
+        reduced: bool,
+        enter_dur: f64,
+        exit_dur: f64,
+    ) -> (bool, bool, f32) {
         if want_open != self.target_open {
             self.target_open = want_open;
             let to = if want_open { 1.0 } else { 0.0 };
@@ -313,7 +320,9 @@ fn apply_dialog_anim(
         state.view_alpha.insert(card_id.into(), (p * 1.35).min(1.0));
         let s = 0.88 + 0.12 * p;
         state.view_scale.insert(card_id.into(), [s, s]);
-        state.view_translation.insert(card_id.into(), [0.0, 10.0 * (1.0 - p)]);
+        state
+            .view_translation
+            .insert(card_id.into(), [0.0, 10.0 * (1.0 - p)]);
     }
     animating
 }
@@ -336,31 +345,11 @@ fn apply_popup_anim(
         state.view_alpha.insert(popup_id.into(), p);
         let s = 0.90 + 0.10 * p;
         state.view_scale.insert(popup_id.into(), [s, s]);
-        state.view_translation.insert(popup_id.into(), [0.0, -8.0 * (1.0 - p)]);
+        state
+            .view_translation
+            .insert(popup_id.into(), [0.0, -8.0 * (1.0 - p)]);
     }
     animating
-}
-
-fn paint_page_edge_shadow(f: &mut Frame<'_>, edge_x: f32, top_y: f32, height: f32, strength: f32) {
-    if strength <= 0.01 {
-        return;
-    }
-    let strips: [(f32, f32); 4] = [(12.0, 0.04), (8.0, 0.07), (4.0, 0.11), (1.5, 0.16)];
-    for (w, a) in strips {
-        let alpha = (a * strength * 255.0).round().clamp(0.0, 255.0) as u8;
-        if alpha > 0 {
-            f.paint_rect(
-                Rect {
-                    x: edge_x - w,
-                    y: top_y,
-                    width: w,
-                    height,
-                },
-                0.0,
-                Color(0, 0, 0, alpha),
-            );
-        }
-    }
 }
 
 pub struct ContactsDemo {
@@ -638,10 +627,18 @@ impl ContactsDemo {
         let show_label_bar = !show_cab && !show_search && in_label;
         let show_home_bar = !show_cab && !show_search && !show_label_bar;
 
-        self.state.visibility.insert("home_toolbar".into(), vis(show_home_bar));
-        self.state.visibility.insert("search_toolbar".into(), vis(show_search));
-        self.state.visibility.insert("cab_toolbar".into(), vis(show_cab));
-        self.state.visibility.insert("label_toolbar".into(), vis(show_label_bar));
+        self.state
+            .visibility
+            .insert("home_toolbar".into(), vis(show_home_bar));
+        self.state
+            .visibility
+            .insert("search_toolbar".into(), vis(show_search));
+        self.state
+            .visibility
+            .insert("cab_toolbar".into(), vis(show_cab));
+        self.state
+            .visibility
+            .insert("label_toolbar".into(), vis(show_label_bar));
         self.state
             .visibility
             .insert("btn_search_clear".into(), vis(!query.is_empty()));
@@ -731,15 +728,17 @@ impl ContactsDemo {
 
         // Empty vs list state
         let is_empty = self.displayed_rows.is_empty();
-        self.state
-            .visibility
-            .insert("empty_state".into(), vis(is_empty && !show_search && !in_label));
+        self.state.visibility.insert(
+            "empty_state".into(),
+            vis(is_empty && !show_search && !in_label),
+        );
         self.state
             .visibility
             .insert("search_empty_state".into(), vis(is_empty && show_search));
-        self.state
-            .visibility
-            .insert("label_empty_state".into(), vis(is_empty && !show_search && in_label));
+        self.state.visibility.insert(
+            "label_empty_state".into(),
+            vis(is_empty && !show_search && in_label),
+        );
         self.state
             .visibility
             .insert("contacts_scroll".into(), vis(!is_empty));
@@ -758,9 +757,10 @@ impl ContactsDemo {
         }
 
         // FAB visibility (hidden in CAB, search, or label screen)
-        self.state
-            .visibility
-            .insert("fab_add".into(), vis(!show_cab && !show_search && !in_label));
+        self.state.visibility.insert(
+            "fab_add".into(),
+            vis(!show_cab && !show_search && !in_label),
+        );
 
         // Bind row slots 0..MAX_ROWS
         for i in 0..MAX_ROWS {
@@ -778,7 +778,11 @@ impl ContactsDemo {
                     .insert(format!("row_letter_{i}"), vis(has_letter));
                 self.state.text.insert(
                     format!("row_letter_{i}"),
-                    if has_letter { row.letter.to_string() } else { String::new() },
+                    if has_letter {
+                        row.letter.to_string()
+                    } else {
+                        String::new()
+                    },
                 );
                 self.state.image_sources.insert(
                     format!("row_avatar_bg_{i}"),
@@ -873,7 +877,9 @@ impl ContactsDemo {
                 self.state
                     .visibility
                     .insert("home_dialog_picker_list".into(), Visibility::Gone);
-                self.state.text.insert("home_dialog_cancel".into(), "CANCEL".into());
+                self.state
+                    .text
+                    .insert("home_dialog_cancel".into(), "CANCEL".into());
                 self.state.text.insert("home_dialog_ok".into(), "OK".into());
             }
             HomeDialog::RenameLabel(_) => {
@@ -889,14 +895,17 @@ impl ContactsDemo {
                 self.state
                     .visibility
                     .insert("home_dialog_picker_list".into(), Visibility::Gone);
-                self.state.text.insert("home_dialog_cancel".into(), "CANCEL".into());
+                self.state
+                    .text
+                    .insert("home_dialog_cancel".into(), "CANCEL".into());
                 self.state.text.insert("home_dialog_ok".into(), "OK".into());
             }
             HomeDialog::DeleteLabel(lid) => {
                 let lname = self.label_name(lid);
-                self.state
-                    .text
-                    .insert("home_dialog_title".into(), format!("Delete the label \"{lname}\"?"));
+                self.state.text.insert(
+                    "home_dialog_title".into(),
+                    format!("Delete the label \"{lname}\"?"),
+                );
                 self.state.text.insert(
                     "home_dialog_body".into(),
                     "(Contacts themselves will not be deleted.)".into(),
@@ -910,7 +919,9 @@ impl ContactsDemo {
                 self.state
                     .visibility
                     .insert("home_dialog_picker_list".into(), Visibility::Gone);
-                self.state.text.insert("home_dialog_cancel".into(), "CANCEL".into());
+                self.state
+                    .text
+                    .insert("home_dialog_cancel".into(), "CANCEL".into());
                 self.state.text.insert("home_dialog_ok".into(), "OK".into());
             }
             HomeDialog::DeleteSelected => {
@@ -930,14 +941,22 @@ impl ContactsDemo {
                 self.state
                     .visibility
                     .insert("home_dialog_picker_list".into(), Visibility::Gone);
-                self.state.text.insert("home_dialog_cancel".into(), "CANCEL".into());
-                self.state.text.insert("home_dialog_ok".into(), "DELETE".into());
+                self.state
+                    .text
+                    .insert("home_dialog_cancel".into(), "CANCEL".into());
+                self.state
+                    .text
+                    .insert("home_dialog_ok".into(), "DELETE".into());
             }
             HomeDialog::AddToLabel(_) | HomeDialog::RemoveFromLabel(_) => {
                 let is_add = matches!(self.home_dialog, HomeDialog::AddToLabel(_));
                 self.state.text.insert(
                     "home_dialog_title".into(),
-                    if is_add { "Add contacts".into() } else { "Remove contacts".into() },
+                    if is_add {
+                        "Add contacts".into()
+                    } else {
+                        "Remove contacts".into()
+                    },
                 );
                 self.state
                     .visibility
@@ -957,9 +976,7 @@ impl ContactsDemo {
                         self.state
                             .visibility
                             .insert(format!("picker_row_{i}"), Visibility::Visible);
-                        self.state
-                            .text
-                            .insert(format!("picker_name_{i}"), name);
+                        self.state.text.insert(format!("picker_name_{i}"), name);
                         self.state
                             .checked
                             .insert(format!("picker_check_{i}"), self.picker_checked[i]);
@@ -969,10 +986,16 @@ impl ContactsDemo {
                             .insert(format!("picker_row_{i}"), Visibility::Gone);
                     }
                 }
-                self.state.text.insert("home_dialog_cancel".into(), "CANCEL".into());
+                self.state
+                    .text
+                    .insert("home_dialog_cancel".into(), "CANCEL".into());
                 self.state.text.insert(
                     "home_dialog_ok".into(),
-                    if is_add { "ADD".into() } else { "REMOVE".into() },
+                    if is_add {
+                        "ADD".into()
+                    } else {
+                        "REMOVE".into()
+                    },
                 );
             }
         }
@@ -986,9 +1009,10 @@ impl ContactsDemo {
             self.screen = Screen::Home;
             return;
         };
-        self.state
-            .image_sources
-            .insert("detail_hero_bg".into(), format!("hero_bg_{}", c.color_idx % 6));
+        self.state.image_sources.insert(
+            "detail_hero_bg".into(),
+            format!("hero_bg_{}", c.color_idx % 6),
+        );
         self.state.image_sources.insert(
             "detail_star".into(),
             if c.starred {
@@ -1009,7 +1033,9 @@ impl ContactsDemo {
         self.state
             .visibility
             .insert("detail_phone_row".into(), vis(has_phone));
-        self.state.text.insert("detail_phone".into(), c.phone.clone());
+        self.state
+            .text
+            .insert("detail_phone".into(), c.phone.clone());
         self.state.text.insert(
             "detail_phone_type".into(),
             PHONE_TYPES[c.phone_type % PHONE_TYPES.len()].into(),
@@ -1020,7 +1046,9 @@ impl ContactsDemo {
         self.state
             .visibility
             .insert("detail_email_row".into(), vis(has_email));
-        self.state.text.insert("detail_email".into(), c.email.clone());
+        self.state
+            .text
+            .insert("detail_email".into(), c.email.clone());
         self.state.text.insert(
             "detail_email_type".into(),
             EMAIL_TYPES[c.email_type % EMAIL_TYPES.len()].into(),
@@ -1031,7 +1059,12 @@ impl ContactsDemo {
         let label_names: Vec<String> = c
             .labels
             .iter()
-            .filter_map(|lid| self.labels.iter().find(|l| l.id == *lid).map(|l| l.name.clone()))
+            .filter_map(|lid| {
+                self.labels
+                    .iter()
+                    .find(|l| l.id == *lid)
+                    .map(|l| l.name.clone())
+            })
             .collect();
         let has_labels = !label_names.is_empty();
         let has_ringtone = c.ringtone > 0;
@@ -1056,7 +1089,9 @@ impl ContactsDemo {
         self.state
             .visibility
             .insert("detail_notes_row".into(), vis(has_notes));
-        self.state.text.insert("detail_notes".into(), c.notes.clone());
+        self.state
+            .text
+            .insert("detail_notes".into(), c.notes.clone());
         self.state
             .visibility
             .insert("detail_labels_row".into(), vis(has_labels));
@@ -1087,8 +1122,12 @@ impl ContactsDemo {
                 self.state
                     .visibility
                     .insert("detail_dialog_confirm".into(), Visibility::Visible);
-                self.state.text.insert("detail_dialog_cancel".into(), "CANCEL".into());
-                self.state.text.insert("detail_dialog_confirm".into(), "DELETE".into());
+                self.state
+                    .text
+                    .insert("detail_dialog_cancel".into(), "CANCEL".into());
+                self.state
+                    .text
+                    .insert("detail_dialog_confirm".into(), "DELETE".into());
             }
             DetailDialog::Ringtone => {
                 self.state
@@ -1109,7 +1148,9 @@ impl ContactsDemo {
                         .text
                         .insert(format!("detail_opt_{i}"), format!("{mark}{name}"));
                 }
-                self.state.text.insert("detail_dialog_cancel".into(), "CANCEL".into());
+                self.state
+                    .text
+                    .insert("detail_dialog_cancel".into(), "CANCEL".into());
                 self.state
                     .visibility
                     .insert("detail_dialog_confirm".into(), Visibility::Gone);
@@ -1120,7 +1161,10 @@ impl ContactsDemo {
                     .insert("detail_dialog_title".into(), "Link contacts".into());
                 self.state.text.insert(
                     "detail_dialog_body".into(),
-                    format!("Choose the contact you want to link with {}:", c.display_name(false)),
+                    format!(
+                        "Choose the contact you want to link with {}:",
+                        c.display_name(false)
+                    ),
                 );
                 self.state
                     .visibility
@@ -1141,14 +1185,18 @@ impl ContactsDemo {
                         self.state
                             .visibility
                             .insert(format!("detail_opt_{i}"), Visibility::Visible);
-                        self.state.text.insert(format!("detail_opt_{i}"), name.clone());
+                        self.state
+                            .text
+                            .insert(format!("detail_opt_{i}"), name.clone());
                     } else {
                         self.state
                             .visibility
                             .insert(format!("detail_opt_{i}"), Visibility::Gone);
                     }
                 }
-                self.state.text.insert("detail_dialog_cancel".into(), "CANCEL".into());
+                self.state
+                    .text
+                    .insert("detail_dialog_cancel".into(), "CANCEL".into());
                 self.state
                     .visibility
                     .insert("detail_dialog_confirm".into(), Visibility::Gone);
@@ -1173,8 +1221,12 @@ impl ContactsDemo {
                 self.state
                     .visibility
                     .insert("detail_dialog_options".into(), Visibility::Gone);
-                self.state.text.insert("detail_dialog_cancel".into(), "CLOSE".into());
-                self.state.text.insert("detail_dialog_confirm".into(), "SHARE".into());
+                self.state
+                    .text
+                    .insert("detail_dialog_cancel".into(), "CLOSE".into());
+                self.state
+                    .text
+                    .insert("detail_dialog_confirm".into(), "SHARE".into());
                 self.state
                     .visibility
                     .insert("detail_dialog_confirm".into(), Visibility::Visible);
@@ -1189,9 +1241,7 @@ impl ContactsDemo {
         self.editor_dirty = false;
         self.editor_dialog = EditorDialog::None;
         self.state.offsets.insert("editor_scroll".into(), 0.0);
-        self.state
-            .drawer_open
-            .insert("drawer_layout".into(), false);
+        self.state.drawer_open.insert("drawer_layout".into(), false);
 
         match target {
             EditorTarget::NewContact => {
@@ -1238,9 +1288,8 @@ impl ContactsDemo {
                     self.editor_phone_type = c.phone_type;
                     self.editor_email_type = c.email_type;
                     self.editor_color_idx = c.color_idx;
-                    self.editor_name_expanded = !c.prefix.is_empty()
-                        || !c.middle_name.is_empty()
-                        || !c.suffix.is_empty();
+                    self.editor_name_expanded =
+                        !c.prefix.is_empty() || !c.middle_name.is_empty() || !c.suffix.is_empty();
                     self.editor_more_fields = !c.org.is_empty()
                         || !c.title.is_empty()
                         || !c.address.is_empty()
@@ -1317,9 +1366,10 @@ impl ContactsDemo {
         self.state
             .visibility
             .insert("editor_extra_fields".into(), vis(self.editor_more_fields));
-        self.state
-            .visibility
-            .insert("editor_more_fields_btn".into(), vis(!self.editor_more_fields));
+        self.state.visibility.insert(
+            "editor_more_fields_btn".into(),
+            vis(!self.editor_more_fields),
+        );
 
         // Editor modal dialog visibility is animated in `step_overlay_anims`.
         match self.editor_dialog {
@@ -1385,7 +1435,11 @@ impl ContactsDemo {
                     self.state
                         .visibility
                         .insert(format!("ed_opt_{i}"), Visibility::Visible);
-                    let mark = if self.editor_phone_type == i { "●  " } else { "○  " };
+                    let mark = if self.editor_phone_type == i {
+                        "●  "
+                    } else {
+                        "○  "
+                    };
                     self.state
                         .text
                         .insert(format!("ed_opt_{i}"), format!("{mark}{}", PHONE_TYPES[i]));
@@ -1406,7 +1460,11 @@ impl ContactsDemo {
                         self.state
                             .visibility
                             .insert(format!("ed_opt_{i}"), Visibility::Visible);
-                        let mark = if self.editor_email_type == i { "●  " } else { "○  " };
+                        let mark = if self.editor_email_type == i {
+                            "●  "
+                        } else {
+                            "○  "
+                        };
                         self.state
                             .text
                             .insert(format!("ed_opt_{i}"), format!("{mark}{lbl}"));
@@ -1438,19 +1496,23 @@ impl ContactsDemo {
             SettingsSub::Emergency => "Emergency information",
             SettingsSub::Blocked => "Blocked numbers",
         };
-        self.state.text.insert("settings_title".into(), title.into());
+        self.state
+            .text
+            .insert("settings_title".into(), title.into());
         self.state
             .visibility
             .insert("settings_main_list".into(), vis(sub == SettingsSub::Main));
         self.state
             .visibility
             .insert("settings_about_view".into(), vis(sub == SettingsSub::About));
-        self.state
-            .visibility
-            .insert("settings_emergency_view".into(), vis(sub == SettingsSub::Emergency));
-        self.state
-            .visibility
-            .insert("settings_blocked_view".into(), vis(sub == SettingsSub::Blocked));
+        self.state.visibility.insert(
+            "settings_emergency_view".into(),
+            vis(sub == SettingsSub::Emergency),
+        );
+        self.state.visibility.insert(
+            "settings_blocked_view".into(),
+            vis(sub == SettingsSub::Blocked),
+        );
 
         let profile_sub = if self.my_info_name.trim().is_empty() {
             "Set up your profile".to_owned()
@@ -1536,23 +1598,15 @@ impl ContactsDemo {
         let dlg_open = self.settings_dialog != SettingsDialog::None;
         let (dtitle, opts): (&str, &[&str]) = match self.settings_dialog {
             SettingsDialog::None => ("", &[]),
-            SettingsDialog::DefaultAccount => (
-                "Default account for new contacts",
-                &["Device", "SIM card"],
-            ),
-            SettingsDialog::ContactsToDisplay => (
-                "Contacts to display",
-                &["All contacts", "Customize"],
-            ),
+            SettingsDialog::DefaultAccount => {
+                ("Default account for new contacts", &["Device", "SIM card"])
+            }
+            SettingsDialog::ContactsToDisplay => {
+                ("Contacts to display", &["All contacts", "Customize"])
+            }
             SettingsDialog::SortBy => ("Sort by", &["First name", "Last name"]),
-            SettingsDialog::NameFormat => (
-                "Name format",
-                &["First name first", "Last name first"],
-            ),
-            SettingsDialog::PhoneticName => (
-                "Phonetic name",
-                &["Always show", "Hide if empty"],
-            ),
+            SettingsDialog::NameFormat => ("Name format", &["First name first", "Last name first"]),
+            SettingsDialog::PhoneticName => ("Phonetic name", &["Always show", "Hide if empty"]),
             SettingsDialog::Import => ("Import contacts from", &[".vcf file", "SIM card"]),
             SettingsDialog::Export => (
                 "Export contacts",
@@ -1566,7 +1620,9 @@ impl ContactsDemo {
             for i in 0..3 {
                 let id = format!("set_opt_{i}");
                 if let Some(lbl) = opts.get(i) {
-                    self.state.visibility.insert(id.clone(), Visibility::Visible);
+                    self.state
+                        .visibility
+                        .insert(id.clone(), Visibility::Visible);
                     self.state.text.insert(id.clone(), (*lbl).into());
                     self.state
                         .checked
@@ -1739,8 +1795,12 @@ impl ContactsDemo {
                                 f.paint_rect(bounds, 0.0, Color(0, 0, 0, scrim_a));
                             }
                             let front_dx = width * (1.0 - e);
-                            paint_page_edge_shadow(f, bounds.x + front_dx, bounds.y, height, 1.0 - e * 0.6);
-                            f.push_transform([bounds.x, bounds.y], [front_dx, 0.0], [1.0, 1.0], 0.0);
+                            f.push_transform(
+                                [bounds.x, bounds.y],
+                                [front_dx, 0.0],
+                                [1.0, 1.0],
+                                0.0,
+                            );
                             f.without_input(raw < 0.75, |f| {
                                 act = self.render_screen(tr.to, f, bounds);
                             });
@@ -1759,8 +1819,12 @@ impl ContactsDemo {
                                 f.paint_rect(bounds, 0.0, Color(0, 0, 0, scrim_a));
                             }
                             let front_dx = width * e;
-                            paint_page_edge_shadow(f, bounds.x + front_dx, bounds.y, height, 1.0 - e * 0.7);
-                            f.push_transform([bounds.x, bounds.y], [front_dx, 0.0], [1.0, 1.0], 0.0);
+                            f.push_transform(
+                                [bounds.x, bounds.y],
+                                [front_dx, 0.0],
+                                [1.0, 1.0],
+                                0.0,
+                            );
                             f.without_input(true, |f| {
                                 self.render_screen(tr.from, f, bounds);
                             });
@@ -1866,9 +1930,7 @@ impl ContactsDemo {
                     .get("drawer_layout")
                     .copied()
                     .unwrap_or(false);
-                self.state
-                    .drawer_open
-                    .insert("drawer_layout".into(), !open);
+                self.state.drawer_open.insert("drawer_layout".into(), !open);
             }
             "btn_search" => {
                 self.search_mode = true;
@@ -1987,29 +2049,25 @@ impl ContactsDemo {
                 self.search_mode = false;
                 self.cab_mode = false;
                 self.label_overflow_open = false;
-                self.state
-                    .drawer_open
-                    .insert("drawer_layout".into(), false);
+                self.state.drawer_open.insert("drawer_layout".into(), false);
             }
             "drawer_create_label" => {
-                self.state
-                    .drawer_open
-                    .insert("drawer_layout".into(), false);
+                self.state.drawer_open.insert("drawer_layout".into(), false);
                 self.state
                     .text
                     .insert("dialog_label_input".into(), String::new());
                 self.home_dialog = HomeDialog::CreateLabel;
             }
             "drawer_emergency" => {
-                self.state
-                    .drawer_open
-                    .insert("drawer_layout".into(), false);
-                self.navigate(f, Screen::Settings(SettingsSub::Emergency), TransitionKind::Push);
+                self.state.drawer_open.insert("drawer_layout".into(), false);
+                self.navigate(
+                    f,
+                    Screen::Settings(SettingsSub::Emergency),
+                    TransitionKind::Push,
+                );
             }
             "drawer_settings" => {
-                self.state
-                    .drawer_open
-                    .insert("drawer_layout".into(), false);
+                self.state.drawer_open.insert("drawer_layout".into(), false);
                 self.navigate(f, Screen::Settings(SettingsSub::Main), TransitionKind::Push);
             }
             "home_dialog_scrim" | "home_dialog_cancel" => {
@@ -2115,9 +2173,7 @@ impl ContactsDemo {
                     self.search_mode = false;
                     self.cab_mode = false;
                     self.label_overflow_open = false;
-                    self.state
-                        .drawer_open
-                        .insert("drawer_layout".into(), false);
+                    self.state.drawer_open.insert("drawer_layout".into(), false);
                 }
             }
             a if a.starts_with("picker_row_") || a.starts_with("picker_check_") => {
@@ -2141,8 +2197,10 @@ impl ContactsDemo {
                     && let Some(row) = self.displayed_rows.get(idx).copied()
                 {
                     if self.cab_mode {
-                        if let Some(pos) =
-                            self.selected_ids.iter().position(|&id| id == row.contact_id)
+                        if let Some(pos) = self
+                            .selected_ids
+                            .iter()
+                            .position(|&id| id == row.contact_id)
                         {
                             self.selected_ids.remove(pos);
                             if self.selected_ids.is_empty() {
@@ -2282,7 +2340,10 @@ impl ContactsDemo {
 
     fn handle_editor_action(&mut self, f: &mut Frame<'_>, action: &str) {
         let get = |s: &LayoutState, k: &str| {
-            s.text.get(k).map(|v| v.trim().to_owned()).unwrap_or_default()
+            s.text
+                .get(k)
+                .map(|v| v.trim().to_owned())
+                .unwrap_or_default()
         };
         match action {
             "editor_cancel" => {
@@ -2298,7 +2359,12 @@ impl ContactsDemo {
                 let phone = get(&self.state, "ed_phone");
                 let email = get(&self.state, "ed_email");
                 let org = get(&self.state, "ed_org");
-                if first.is_empty() && last.is_empty() && phone.is_empty() && email.is_empty() && org.is_empty() {
+                if first.is_empty()
+                    && last.is_empty()
+                    && phone.is_empty()
+                    && email.is_empty()
+                    && org.is_empty()
+                {
                     self.show_toast(f, "Nothing to save — enter a name or phone", 1.8);
                     return;
                 }
@@ -2491,10 +2557,18 @@ impl ContactsDemo {
                 self.settings_dialog = SettingsDialog::Export;
             }
             "pref_blocked" => {
-                self.navigate(f, Screen::Settings(SettingsSub::Blocked), TransitionKind::Push);
+                self.navigate(
+                    f,
+                    Screen::Settings(SettingsSub::Blocked),
+                    TransitionKind::Push,
+                );
             }
             "pref_about" => {
-                self.navigate(f, Screen::Settings(SettingsSub::About), TransitionKind::Push);
+                self.navigate(
+                    f,
+                    Screen::Settings(SettingsSub::About),
+                    TransitionKind::Push,
+                );
             }
             "about_licenses" => self.show_toast(f, "Apache-2.0 / GPL-3.0 notices included", 1.8),
             "about_privacy" => self.show_toast(f, "Offline demo — zero network access", 1.8),

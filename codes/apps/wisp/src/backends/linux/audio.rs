@@ -17,7 +17,11 @@ impl AudioBackend for PipewireAudioBackend {
         if let Some(wpctl) = find_in_path("wpctl") {
             spawn_detached(
                 &wpctl,
-                &["set-mute", "@DEFAULT_AUDIO_SINK@", if muted { "1" } else { "0" }],
+                &[
+                    "set-mute",
+                    "@DEFAULT_AUDIO_SINK@",
+                    if muted { "1" } else { "0" },
+                ],
             );
         }
     }

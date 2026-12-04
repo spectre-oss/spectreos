@@ -310,6 +310,7 @@ mod android_textview_compound_tint;
 pub const FAMILIES: &str = include_str!("families.txt");
 pub struct Gallery {
     pub text: String,
+    text_input_requests: u32,
     pub touched: bool,
     subscript_invalid: bool,
     subscript_started: Option<f64>,
@@ -322,6 +323,9 @@ pub struct Gallery {
     large_page: usize,
     mask: u32,
     open: bool,
+    reorder_order: [u64; 6],
+    reorder_drag: Option<usize>,
+    reorder_motion: bhoo::reorder::ReorderMotion,
     overlay: OverlayState,
     child_dialog: OverlayState,
     menu_typeahead: MenuTypeaheadState,
@@ -395,6 +399,7 @@ impl Default for Gallery {
     fn default() -> Self {
         Self {
             text: String::new(),
+            text_input_requests: 0,
             touched: false,
             subscript_invalid: false,
             subscript_started: None,
@@ -407,6 +412,9 @@ impl Default for Gallery {
             large_page: 25,
             mask: 0,
             open: false,
+            reorder_order: [0, 1, 2, 3, 4, 5],
+            reorder_drag: None,
+            reorder_motion: Default::default(),
             overlay: OverlayState::default(),
             child_dialog: OverlayState::default(),
             menu_typeahead: MenuTypeaheadState::default(),
@@ -2354,6 +2362,49 @@ impl Gallery {
             }
             "dialog" | "bottom-sheet" | "side-sheet" | "overlay-and-scrim" => self.modal(f, slug),
             "carousel" => {
+                let palette_pages = self.mask & 16 != 0;
+                if f.button(94, if palette_pages { "Featured cards" } else { "Palette pages" }).clicked {
+                    self.mask ^= 16;
+                    self.carousel = CarouselState::default();
+                    self.notice.clear();
+                }
+                if self.mask & 16 != 0 {
+                    let bounds = f.reserve(72.0);
+                    let colors = [
+                        [Color(67, 94, 145, 255), Color(56, 106, 77, 255), Color(101, 90, 149, 255), Color(140, 98, 38, 255)],
+                        [Color(147, 75, 110, 255), Color(155, 57, 58, 255), Color(83, 109, 28, 255), Color(12, 106, 112, 255)],
+                        [Color(36, 104, 152, 255), Color(104, 76, 56, 255), Color(111, 88, 109, 255), Color(83, 87, 100, 255)],
+                    ];
+                    f.carousel_pages(bounds, colors.len(), &mut self.carousel, |f, index, page| {
+                        let slot_width = page.width / 4.0;
+                        for (i, color) in colors[index].into_iter().enumerate() {
+                            let slot = Rect { x: page.x + i as f32 * slot_width, width: slot_width, ..page };
+                            let label = format!("Color {}", index * 4 + i + 1);
+                            let response = f.target(500 + (index * 4 + i) as u64, slot, &label, true, Role::Radio);
+                            let size = 48.0_f32.min(slot_width - 4.0).max(2.0);
+                            f.paint_rect(Rect {
+                                x: slot.x + (slot.width - size) * 0.5,
+                                y: slot.y + (slot.height - size) * 0.5,
+                                width: size,
+                                height: size,
+                            }, size * 0.5, color);
+                            if response.clicked {
+                                self.notice = format!("Selected: {label}");
+                            }
+                        }
+                    });
+                    let dots = f.reserve(32.0);
+                    if let Some(page) = f.page_indicator(
+                        550, dots, colors.len(), self.carousel.index() as f32,
+                        PageIndicatorOptions { interactive: true, ..PageIndicatorOptions::default() },
+                    ) {
+                        self.carousel.go_to(page);
+                        f.continuous(dots);
+                    }
+                    f.label(format!("Page {} of {}", self.carousel.index() + 1, colors.len()));
+                    f.label(&self.notice);
+                    return;
+                }
                 let image = self.media_image.get_or_insert_with(sample_media_image);
                 let items = [
                     CarouselItem {
@@ -3083,6 +3134,120 @@ impl Gallery {
                             ..TextStyle::default()
                         },
                     );
+                });
+            }
+            "reorderable-grid" => {
+                let bounds = f.reserve(232.0);
+                let theme = f.theme();
+                let slot = |i: usize| {
+                    let width = (bounds.width - 8.0) * 0.5;
+                    Rect {
+                        x: bounds.x + (i % 2) as f32 * (width + 8.0),
+                        y: bounds.y + (i / 2) as f32 * 76.0,
+                        width,
+                        height: 68.0,
+                    }
+                };
+                let input = f.input();
+                let hover = input.pointer.and_then(|point| (0..6).find(|&i| slot(i).contains(point)));
+                if input.pressed && !input.cancelled {
+                    self.reorder_drag = hover;
+                }
+                let mut order = self.reorder_order;
+                if let (Some(from), Some(to)) = (self.reorder_drag, hover) {
+                    bhoo::reorder::move_reorder_item(&mut order, from, to);
+                }
+                if input.released && !input.cancelled && !input.blurred {
+                    self.reorder_order = order;
+                }
+                if input.released || input.cancelled || input.blurred {
+                    self.reorder_drag = None;
+                    order = self.reorder_order;
+                }
+                let lifted = self.reorder_drag.map(|i| self.reorder_order[i]);
+                let positions = self.reorder_motion.layout(f, bounds, 0.15,
+                    order.into_iter().enumerate().map(|(i, id)| (id, slot(i))));
+                let names = ["Wi-Fi", "Bluetooth", "Flashlight", "Alarm", "Dark theme", "Hotspot"];
+                f.within(bounds, |f| {
+                    let paint = |f: &mut Frame<'_>, tile, id: u64| {
+                        f.paint_rect(tile, 20.0, theme.secondary);
+                        f.styled_text(tile, names[id as usize], theme.on_secondary,
+                            TextStyle { align: 1, ..TextStyle::default() });
+                    };
+                    for (i, (id, presented)) in order.into_iter().zip(positions).enumerate() {
+                        if Some(id) == lifted {
+                            f.paint_rect(slot(i), 20.0, theme.text.opacity(0.12));
+                        } else {
+                            paint(f, presented, id);
+                        }
+                    }
+                    if let (Some(id), Some([x, y])) = (lifted, input.pointer) {
+                        let tile = slot(0);
+                        paint(f, Rect { x: x - tile.width * 0.5, y: y - tile.height * 0.5, ..tile }, id);
+                    }
+                });
+            }
+            "dialog-container-transform" => {
+                let area = f.reserve(254.0);
+                let theme = f.theme();
+                let pill = Rect { x: area.x + 12.0, y: area.y + area.height - 50.0,
+                    width: area.width.min(210.0) - 24.0, height: 40.0 };
+                let card = Rect { x: area.x + 18.0, y: area.y + 18.0, width: area.width - 36.0, height: 150.0 };
+                let p = f.effect(128, 0, f32::from(self.open), 0.0).clamp(0.0, 1.0);
+                f.paint_rect(area, 14.0, theme.surface_variant);
+                let was_open = self.open;
+                let mut open = false;
+                let mut close = false;
+                f.container_transform(pill, card, 20.0, 28.0, theme.secondary, theme.surface_high, p,
+                    |f, b| {
+                        open = f.target(129, b, "Active apps", !was_open, bhoo::Role::Button).clicked;
+                        f.styled_text(b, "Active apps", theme.on_secondary, TextStyle { align: 1, ..TextStyle::default() });
+                    },
+                    |f, b| {
+                        let title = Rect { x: b.x, y: b.y + 8.0, width: b.width, height: 54.0 };
+                        f.styled_text(title, "Active apps", theme.text, TextStyle { size: 22.0, align: 1, ..TextStyle::default() });
+                        let button = Rect { x: b.x + b.width * 0.5 - 45.0, y: b.y + b.height - 49.0,
+                            width: 90.0, height: 36.0 };
+                        close = f.target(130, button, "Close", was_open, bhoo::Role::Button).clicked;
+                        f.paint_rect(button, 18.0, theme.primary);
+                        f.styled_text(button, "Close", theme.on_primary, TextStyle { align: 1, ..TextStyle::default() });
+                    });
+                if open || close { self.open = open; }
+            }
+            "circular-reveal" => {
+                let bounds = f.reserve(230.0);
+                let theme = f.theme();
+                f.paint_rect(bounds, 12.0, theme.surface_variant);
+                let trigger = Rect {
+                    x: bounds.x + bounds.width - 108.0,
+                    y: bounds.y + bounds.height - 54.0,
+                    width: 96.0,
+                    height: 40.0,
+                };
+                let progress = f.effect(121, 0, f32::from(self.open), 0.0);
+                if !self.open && progress <= 0.0 {
+                    let edit = f.target(120, trigger, "Edit", true, bhoo::Role::Button);
+                    f.paint_rect(trigger, 20.0, theme.primary);
+                    f.state_layer(edit, 20.0, theme.on_primary);
+                    f.styled_text(trigger, "Edit", theme.on_primary, TextStyle { align: 1, ..TextStyle::default() });
+                    if edit.clicked {
+                        self.open = true;
+                    }
+                }
+                let center = [trigger.x + trigger.width * 0.5, trigger.y + trigger.height * 0.5];
+                f.circular_reveal(bounds, center, progress.clamp(0.0, 1.0), theme.secondary, |f, _| {
+                    let title = Rect { height: 62.0, ..bounds };
+                    f.styled_text(title, "Edit tiles", theme.on_secondary, TextStyle { size: 24.0, align: 1, ..TextStyle::default() });
+                    for i in 0..3 {
+                        let tile = Rect { x: bounds.x + 24.0, y: bounds.y + 64.0 + i as f32 * 38.0,
+                            width: bounds.width - 48.0, height: 28.0 };
+                        f.paint_rect(tile, 14.0, theme.on_secondary.opacity(0.18));
+                    }
+                    let done = f.target(122, trigger, "Done", self.open, bhoo::Role::Button);
+                    f.styled_text(trigger, "Done", theme.on_secondary, TextStyle { align: 1, ..TextStyle::default() });
+                    if done.clicked {
+                        self.open = false;
+                    }
                 });
             }
             "page-transition" => {
@@ -4758,6 +4923,12 @@ impl Gallery {
             }
             if matches!(slug, "text-field" | "multiline-text-field") {
                 f.label(format!("{} characters", self.text.chars().count()));
+            }
+            if slug == "text-field" {
+                if f.take_text_input_request().is_some() {
+                    self.text_input_requests += 1;
+                }
+                f.label(format!("Keyboard requests: {}", self.text_input_requests));
             }
             if slug == "autocomplete" && response.focused && !f.pressed_key(Key::Escape) {
                 let b = Rect {

@@ -205,7 +205,11 @@ mod tests {
             } else {
                 ShirazRuntimeState::Disabled
             };
-            st.warm_ram_mb = if cfg.enabled && cfg.prewarm_memory { 142 } else { 0 };
+            st.warm_ram_mb = if cfg.enabled && cfg.prewarm_memory {
+                142
+            } else {
+                0
+            };
         }
         fn set_wayland_env(&mut self, _: &str, _: u32, _: u32, _: f32) {}
         fn poll_status(&mut self) -> Option<ShirazRuntimeInfo> {

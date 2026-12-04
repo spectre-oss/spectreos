@@ -2,12 +2,12 @@
 use bhoo::android_xml::{AndroidTheme, LayoutState, Visibility};
 use bhoo::*;
 
-#[path = "android_gmail_inbox.rs"]
-mod inbox;
-#[path = "android_gmail_detail.rs"]
-mod detail;
 #[path = "android_gmail_compose.rs"]
 mod compose;
+#[path = "android_gmail_detail.rs"]
+mod detail;
+#[path = "android_gmail_inbox.rs"]
+mod inbox;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -147,9 +147,7 @@ impl GmailDemo {
         self.state
             .visibility
             .insert("inbox_swipe_refresh".into(), mail_vis);
-        self.state
-            .visibility
-            .insert("fab_compose".into(), mail_vis);
+        self.state.visibility.insert("fab_compose".into(), mail_vis);
         self.state
             .visibility
             .insert("tab_chat_view".into(), chat_vis);
@@ -165,9 +163,7 @@ impl GmailDemo {
         let idx = idx.min(EMAILS.len() - 1);
         let meta = &EMAILS[idx];
         self.screen = Screen::Detail(idx);
-        self.state
-            .drawer_open
-            .insert("drawer_layout".into(), false);
+        self.state.drawer_open.insert("drawer_layout".into(), false);
         self.state.offsets.insert("detail_scroll".into(), 0.0);
         self.state
             .text
@@ -203,9 +199,7 @@ impl GmailDemo {
                 .entry("compose_subject".into())
                 .or_insert_with(|| "Catch up soon?".into());
         }
-        self.state
-            .drawer_open
-            .insert("drawer_layout".into(), false);
+        self.state.drawer_open.insert("drawer_layout".into(), false);
         self.state.text.insert("compose_body".into(), text.clone());
         self.screen = Screen::Compose;
     }
@@ -333,9 +327,7 @@ impl GmailDemo {
                         .get("drawer_layout")
                         .copied()
                         .unwrap_or(false);
-                    self.state
-                        .drawer_open
-                        .insert("drawer_layout".into(), !open);
+                    self.state.drawer_open.insert("drawer_layout".into(), !open);
                 }
                 "account_avatar" => {
                     self.state
@@ -372,9 +364,7 @@ impl GmailDemo {
                         "drawer_trash" => "Trash",
                         _ => "Settings",
                     };
-                    self.state
-                        .drawer_open
-                        .insert("drawer_layout".into(), false);
+                    self.state.drawer_open.insert("drawer_layout".into(), false);
                     self.active_tab = 0;
                     self.sync_tab_visibility();
                     self.state
@@ -399,7 +389,11 @@ impl GmailDemo {
             },
             Screen::Detail(idx) => match action {
                 "detail_toolbar" => {
-                    if self.state.toolbar_navigation_clicked.remove("detail_toolbar") {
+                    if self
+                        .state
+                        .toolbar_navigation_clicked
+                        .remove("detail_toolbar")
+                    {
                         self.screen = Screen::Inbox;
                     }
                 }

@@ -9,8 +9,11 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-bhoo = { package = "libbhoo", path = "../../libs/ui/libbhoo", default-features = false }
+bhoo = { package = "libbhoo", version = "0.2.0", default-features = false }
 wisp = { path = "../wisp" }
+
+[patch.crates-io]
+libbhoo = { path = "../../libs/libbhoo" }
 
 [profile.release]
 opt-level = "s"

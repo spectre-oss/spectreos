@@ -44,6 +44,8 @@ pub struct DesktopApp {
     pub startup_wm_class: Option<String>,
     pub categories: Vec<String>,
     pub keywords: Vec<String>,
+    pub mime_types: Vec<String>,
+    pub implements: Vec<String>,
     pub desktop_path: PathBuf,
     pub actions: Vec<DesktopAction>,
     /// Android package name when this `.desktop` entry is backed by Shiraz (`X-Shiraz-Package`).
@@ -349,8 +351,7 @@ impl IconThemeResolver {
         }
         if let Some(theme) = self.themes.get(theme_name) {
             for parent in &theme.inherits {
-                if let Some(found) =
-                    self.find_icon_helper(icon_name, size, scale, parent, visited)
+                if let Some(found) = self.find_icon_helper(icon_name, size, scale, parent, visited)
                 {
                     return Some(found);
                 }
@@ -468,17 +469,20 @@ fn supported_icon_extensions() -> &'static [&'static str] {
     }
 }
 
-/// Unified registry of discovered Freedesktop `.desktop` apps + Icon Theme loader.
+/// Unified registry of discovered Freedesktop `.desktop` apps, Default Applications
+/// (`mimeapps.list` / `intentapps.list`), and Icon Theme loader.
 #[derive(Clone, Debug, Default)]
 pub struct DesktopRegistry {
     pub apps: Vec<DesktopApp>,
     pub icon_resolver: IconThemeResolver,
+    pub default_apps: spectre_settings::DefaultAppsState,
     #[allow(dead_code)]
     dir_stamp: u64,
 }
 
 impl DesktopRegistry {
-    /// Discover installed XDG `.desktop` applications and icon themes on native Linux.
+    /// Discover installed XDG `.desktop` applications, Freedesktop default-app associations,
+    /// and icon themes on native Linux.
     /// Returns an empty registry on WASM or in unit tests without touching the filesystem.
     pub fn discover() -> Self {
         #[cfg(any(target_arch = "wasm32", test))]
@@ -493,16 +497,27 @@ impl DesktopRegistry {
             let desktops = detect_current_desktops();
             let apps = scan_desktop_dirs(&app_dirs, &locale, &desktops);
             let icon_resolver = IconThemeResolver::discover();
+            let default_apps = spectre_settings::DefaultAppsState::load();
             Self {
                 apps,
                 icon_resolver,
+                default_apps,
                 dir_stamp,
             }
         }
     }
 
-    /// Hot-reload `.desktop` applications and icon caches when any XDG applications dir changes
-    /// (for example after installing or removing an Android APK via Shiraz).
+    /// Force-reload Freedesktop `mimeapps.list` / `intentapps.list` defaults
+    /// (called immediately when the user changes a default app in Settings).
+    pub fn reload_defaults(&mut self) {
+        #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+        {
+            self.default_apps = spectre_settings::DefaultAppsState::load();
+        }
+    }
+
+    /// Hot-reload `.desktop` applications, default-app associations, and icon caches when
+    /// any XDG applications dir or `mimeapps.list` changes.
     pub fn reload_if_changed(&mut self) -> bool {
         #[cfg(any(target_arch = "wasm32", test))]
         {
@@ -510,15 +525,17 @@ impl DesktopRegistry {
         }
         #[cfg(all(not(target_arch = "wasm32"), not(test)))]
         {
+            let defaults_changed = self.default_apps.reload_if_changed();
             let app_dirs = xdg_application_dirs();
             let stamp = compute_desktop_dirs_stamp(&app_dirs);
             if stamp == self.dir_stamp {
-                return false;
+                return defaults_changed;
             }
             let locale = detect_posix_locale();
             let desktops = detect_current_desktops();
             self.apps = scan_desktop_dirs(&app_dirs, &locale, &desktops);
             self.icon_resolver = IconThemeResolver::discover();
+            self.default_apps = spectre_settings::DefaultAppsState::load();
             self.dir_stamp = stamp;
             true
         }
@@ -554,8 +571,56 @@ impl DesktopRegistry {
         })
     }
 
+    /// Resolve the user's configured Freedesktop default app for a high-level role
+    /// (`mimeapps.list` / `intentapps.list`).
+    pub fn find_default_for_role(
+        &self,
+        role: spectre_settings::DefaultAppRole,
+    ) -> Option<&DesktopApp> {
+        let id = self.default_apps.default_desktop_id(role)?;
+        self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(id))
+    }
+
+    /// Resolve the user's configured Freedesktop default app for a MIME type (MIME Apps Spec §4).
+    pub fn find_default_for_mime(&self, mime_type: &str) -> Option<&DesktopApp> {
+        let id = self.default_apps.resolve_mime_default(mime_type)?;
+        self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(&id))
+    }
+
+    /// Resolve the user's configured Freedesktop default app for a URI (e.g. `https://...`, `tel:...`).
+    pub fn find_default_for_uri(&self, uri: &str) -> Option<&DesktopApp> {
+        let id = self.default_apps.resolve_uri_default(uri)?;
+        self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(&id))
+    }
+
+    /// Resolve the user's configured Freedesktop default app for an Application Intent
+    /// (e.g. `org.freedesktop.Terminal1`).
+    pub fn find_default_for_intent(&self, intent: &str) -> Option<&DesktopApp> {
+        let id = self.default_apps.resolve_intent_default(intent, None)?;
+        self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(&id))
+    }
+
     /// Map a built-in Wisp `AppId` to a real installed Freedesktop `.desktop` application, if any.
+    /// Honors the user's Freedesktop `mimeapps.list` / `intentapps.list` default app first,
+    /// then falls back to known desktop IDs and executable basenames.
     pub fn find_for_builtin(&self, app: AppId) -> Option<&DesktopApp> {
+        let role = match app {
+            AppId::Browser => Some(spectre_settings::DefaultAppRole::Browser),
+            AppId::Phone => Some(spectre_settings::DefaultAppRole::Phone),
+            AppId::Messaging => Some(spectre_settings::DefaultAppRole::Messaging),
+            AppId::Gmail => Some(spectre_settings::DefaultAppRole::Email),
+            AppId::Files => Some(spectre_settings::DefaultAppRole::Files),
+            AppId::Calendar => Some(spectre_settings::DefaultAppRole::Calendar),
+            AppId::Gallery => Some(spectre_settings::DefaultAppRole::Gallery),
+            AppId::Music => Some(spectre_settings::DefaultAppRole::Music),
+            _ => None,
+        };
+        if let Some(r) = role
+            && let Some(entry) = self.find_default_for_role(r)
+        {
+            return Some(entry);
+        }
+
         let candidates: &[&str] = match app {
             AppId::Browser => &[
                 "org.gnome.epiphany.desktop",
@@ -563,7 +628,11 @@ impl DesktopRegistry {
                 "chromium-browser.desktop",
                 "org.chromium.chromium.desktop",
             ],
-            AppId::Files => &["org.gnome.nautilus.desktop", "thunar.desktop", "dolphin.desktop"],
+            AppId::Files => &[
+                "org.gnome.nautilus.desktop",
+                "thunar.desktop",
+                "dolphin.desktop",
+            ],
             AppId::Camera => &[
                 "spectre-camera.desktop",
                 "org.postmarketos.megapixels.desktop",
@@ -578,10 +647,7 @@ impl DesktopRegistry {
             AppId::Contacts => &["org.gnome.contacts.desktop"],
             AppId::Gallery => &["org.gnome.loupe.desktop", "org.gnome.eog.desktop"],
             AppId::Music => &["org.gnome.music.desktop", "lollypop.desktop"],
-            AppId::Telegram => &[
-                "org.telegram.desktop.desktop",
-                "telegramdesktop.desktop",
-            ],
+            AppId::Telegram => &["org.telegram.desktop.desktop", "telegramdesktop.desktop"],
             AppId::DeltaChat => &[
                 "chat.delta.desktop.desktop",
                 "deltachat.desktop",
@@ -604,11 +670,10 @@ impl DesktopRegistry {
             _ => &[],
         };
         for bin in bins {
-            if let Some(entry) = self
-                .apps
-                .iter()
-                .find(|a| a.exec_basename().is_some_and(|b| b.eq_ignore_ascii_case(bin)))
-            {
+            if let Some(entry) = self.apps.iter().find(|a| {
+                a.exec_basename()
+                    .is_some_and(|b| b.eq_ignore_ascii_case(bin))
+            }) {
                 return Some(entry);
             }
         }
@@ -987,6 +1052,14 @@ pub fn parse_desktop_entry(
     let keywords = lookup_localized(main, "Keywords", locale)
         .map(|s| split_semicolon_list(&s))
         .unwrap_or_default();
+    let mime_types = main
+        .get("MimeType")
+        .map(|s| split_semicolon_list(s))
+        .unwrap_or_default();
+    let implements = main
+        .get("Implements")
+        .map(|s| split_semicolon_list(s))
+        .unwrap_or_default();
     let shiraz_package = main
         .get("X-Shiraz-Package")
         .map(|s| unescape_desktop_string(s))
@@ -1033,6 +1106,8 @@ pub fn parse_desktop_entry(
         startup_wm_class,
         categories,
         keywords,
+        mime_types,
+        implements,
         desktop_path: desktop_path.to_path_buf(),
         actions,
         shiraz_package,
@@ -1638,24 +1713,54 @@ Exec=fooview --gallery
     fn desktop_entry_respects_hidden_nodisplay_and_only_not_show_in() {
         let base = "[Desktop Entry]\nType=Application\nName=Test\nExec=test-bin\n";
         assert!(
-            parse_desktop_entry("a.desktop", Path::new("/a.desktop"), &format!("{base}Hidden=true\n"), "", &["Wisp".into()])
-                .is_none()
+            parse_desktop_entry(
+                "a.desktop",
+                Path::new("/a.desktop"),
+                &format!("{base}Hidden=true\n"),
+                "",
+                &["Wisp".into()]
+            )
+            .is_none()
         );
         assert!(
-            parse_desktop_entry("a.desktop", Path::new("/a.desktop"), &format!("{base}NoDisplay=true\n"), "", &["Wisp".into()])
-                .is_none()
+            parse_desktop_entry(
+                "a.desktop",
+                Path::new("/a.desktop"),
+                &format!("{base}NoDisplay=true\n"),
+                "",
+                &["Wisp".into()]
+            )
+            .is_none()
         );
         assert!(
-            parse_desktop_entry("a.desktop", Path::new("/a.desktop"), &format!("{base}OnlyShowIn=KDE;\n"), "", &["Wisp".into(), "GNOME".into()])
-                .is_none()
+            parse_desktop_entry(
+                "a.desktop",
+                Path::new("/a.desktop"),
+                &format!("{base}OnlyShowIn=KDE;\n"),
+                "",
+                &["Wisp".into(), "GNOME".into()]
+            )
+            .is_none()
         );
         assert!(
-            parse_desktop_entry("a.desktop", Path::new("/a.desktop"), &format!("{base}OnlyShowIn=GNOME;KDE;\n"), "", &["Wisp".into(), "GNOME".into()])
-                .is_some()
+            parse_desktop_entry(
+                "a.desktop",
+                Path::new("/a.desktop"),
+                &format!("{base}OnlyShowIn=GNOME;KDE;\n"),
+                "",
+                &["Wisp".into(), "GNOME".into()]
+            )
+            .is_some()
         );
         assert!(
-            parse_desktop_entry("a.desktop", Path::new("/a.desktop"), &format!("{base}NotShowIn=Wisp;\n"), "", &["Wisp".into(), "GNOME".into()])
-                .is_none()
+            parse_desktop_entry(
+                "a.desktop",
+                Path::new("/a.desktop"),
+                &format!("{base}NotShowIn=Wisp;\n"),
+                "",
+                &["Wisp".into(), "GNOME".into()]
+            )
+            .is_none()
         );
     }
 
@@ -1754,7 +1859,10 @@ Exec=fooview --gallery
         )
         .expect("valid Shiraz desktop entry");
         assert_eq!(app.shiraz_package.as_deref(), Some("net.osmand.plus"));
-        assert_eq!(app.startup_wm_class.as_deref(), Some("net.osmand.plus.Shiraz"));
+        assert_eq!(
+            app.startup_wm_class.as_deref(),
+            Some("net.osmand.plus.Shiraz")
+        );
 
         let reg = DesktopRegistry {
             apps: vec![app],

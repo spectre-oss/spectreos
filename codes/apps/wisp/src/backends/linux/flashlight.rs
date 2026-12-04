@@ -21,7 +21,8 @@ impl SysfsFlashlightBackend {
         let mut torch_nodes: Vec<LedNode> = Vec::new();
 
         if let Ok(entries) = std::fs::read_dir("/sys/class/leds") {
-            let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            let mut paths: Vec<PathBuf> =
+                entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
             paths.sort();
             for p in paths {
                 let name = p

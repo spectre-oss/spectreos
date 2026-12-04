@@ -18,10 +18,12 @@ pub mod haptics;
 pub mod notification_led;
 pub mod power;
 pub mod shiraz;
-pub mod wifi;
 pub mod time;
+pub mod wifi;
 
-pub use ambient_light::{AmbientLightBackend, AmbientLightService, NullAmbientLightBackend, lux_to_brightness};
+pub use ambient_light::{
+    AmbientLightBackend, AmbientLightService, NullAmbientLightBackend, lux_to_brightness,
+};
 pub use audio::{AudioBackend, AudioService, NullAudioBackend};
 pub use battery::{BatteryBackend, BatteryService, BatteryStatus, NullBatteryBackend};
 pub use bluetooth::{BluetoothBackend, BluetoothService, BluetoothStatus, NullBluetoothBackend};
@@ -30,7 +32,9 @@ pub use fingerprint::{
     FingerprintBackend, FingerprintEvent, FingerprintService, FingerprintStatus,
     NullFingerprintBackend, TouchIdState, json_get_bool, json_get_str, json_get_usize,
 };
-pub use flashlight::{FlashlightBackend, FlashlightService, FlashlightStatus, NullFlashlightBackend};
+pub use flashlight::{
+    FlashlightBackend, FlashlightService, FlashlightStatus, NullFlashlightBackend,
+};
 pub use fonts::{
     FontBackend, FontCatalog, FontFaceRef, FontPolicy, FontRole, FontScript, FontService,
     FontStylePreset, FontWeight, NullFontBackend, contains_persian_or_arabic,

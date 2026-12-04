@@ -12,11 +12,12 @@ use spectre_settings::{
     xdg_runtime_dir,
 };
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
 use std::sync::mpsc;
+use std::time::Duration;
 
 pub struct LinuxShirazBackend {
     shiraz_root: Option<PathBuf>,
@@ -49,13 +50,15 @@ impl LinuxShirazBackend {
         });
         let (status_request, requests) = mpsc::sync_channel(1);
         let (results, status_result) = mpsc::channel();
-        let _ = std::thread::Builder::new().name("shiraz-status".into()).spawn(move || {
-            while requests.recv().is_ok() {
-                if results.send(load_shiraz_runtime_info()).is_err() {
-                    break;
+        let _ = std::thread::Builder::new()
+            .name("shiraz-status".into())
+            .spawn(move || {
+                while requests.recv().is_ok() {
+                    if results.send(load_shiraz_runtime_info()).is_err() {
+                        break;
+                    }
                 }
-            }
-        });
+            });
         Self {
             shiraz_root,
             daemon_bin,
@@ -103,7 +106,7 @@ impl LinuxShirazBackend {
         }
         Self::control_sock_path().is_some_and(|p| p.exists())
             && self
-                .send_ipc(r#"{"cmd":"status"}"#, Duration::from_millis(80))
+                .send_ipc(r#"{"cmd":"status"}"#, Duration::from_millis(200))
                 .is_ok()
     }
 
@@ -131,19 +134,43 @@ impl LinuxShirazBackend {
         }
     }
 
+    fn refresh_discovery(&mut self) {
+        if self.shiraz_root.is_none() {
+            self.shiraz_root = detect_shiraz_root();
+        }
+        if self.daemon_bin.is_none() {
+            self.daemon_bin = find_in_path("shiraz-daemon").or_else(|| {
+                self.shiraz_root
+                    .as_ref()
+                    .map(|r| r.join("bin/shiraz-daemon"))
+                    .filter(|p| p.is_file())
+            });
+        }
+        if self.launch_bin.is_none() {
+            self.launch_bin = find_in_path("shiraz-launch").or_else(|| {
+                self.shiraz_root
+                    .as_ref()
+                    .map(|r| r.join("bin/shiraz-launch"))
+                    .filter(|p| p.is_file())
+            });
+        }
+    }
+
     fn spawn_daemon(&mut self, cfg: ShirazConfig) {
+        self.refresh_discovery();
+        if self.shiraz_root.is_none() {
+            tracing::warn!("Shiraz runtime not found; cannot spawn shiraz-daemon");
+            return;
+        }
         if self.daemon_alive() {
             return;
         }
         let mut cmd = if let Some(ref bin) = self.daemon_bin {
             Command::new(bin)
-        } else if self.shiraz_root.is_some() {
+        } else {
             let mut c = Command::new("python3");
             c.args(["-m", "shiraz", "daemon"]);
             c
-        } else {
-            tracing::warn!("Shiraz runtime not found; cannot spawn shiraz-daemon");
-            return;
         };
         if !cfg.prewarm_memory {
             cmd.arg("--no-prewarm");
@@ -153,6 +180,8 @@ impl LinuxShirazBackend {
         }
         if cfg.sandbox {
             cmd.arg("--sandbox");
+        } else {
+            cmd.arg("--no-sandbox");
         }
         cmd.args([
             "--width",
@@ -163,9 +192,32 @@ impl LinuxShirazBackend {
             &format!("{:.2}", self.scale),
         ]);
         self.apply_base_env(&mut cmd);
+        let stderr_cfg = xdg_runtime_dir()
+            .map(|d| d.join("shiraz"))
+            .and_then(|dir| {
+                match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let metadata = dir.symlink_metadata().ok()?;
+                        if !metadata.is_dir() {
+                            return None;
+                        }
+                        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                            .ok()?;
+                    }
+                    Err(_) => return None,
+                }
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("daemon.log"))
+                    .ok()
+            })
+            .map(Stdio::from)
+            .unwrap_or_else(Stdio::null);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(stderr_cfg);
         match cmd.spawn() {
             Ok(child) => {
                 tracing::info!("Started Shiraz warm runtime daemon (pid={})", child.id());
@@ -232,12 +284,13 @@ fn escape_json(s: &str) -> String {
 
 impl ShirazBackend for LinuxShirazBackend {
     fn is_available(&self) -> bool {
-        self.shiraz_root.is_some() || self.daemon_bin.is_some()
+        self.shiraz_root.is_some()
     }
 
     fn apply_config(&mut self, cfg: ShirazConfig) {
+        self.refresh_discovery();
         self.config = cfg;
-        self.sync_autostart_file(cfg.enabled && cfg.autostart);
+        self.sync_autostart_file(cfg.enabled && cfg.autostart && self.shiraz_root.is_some());
         if cfg.enabled {
             if self.daemon_alive() {
                 self.push_configure();
@@ -260,6 +313,12 @@ impl ShirazBackend for LinuxShirazBackend {
     }
 
     fn poll_status(&mut self) -> Option<ShirazRuntimeInfo> {
+        let was_missing = self.shiraz_root.is_none();
+        self.refresh_discovery();
+        if was_missing && self.shiraz_root.is_some() && self.config.enabled && !self.daemon_alive()
+        {
+            self.spawn_daemon(self.config);
+        }
         if let Some(ref mut ch) = self.child
             && let Ok(Some(_)) = ch.try_wait()
         {
@@ -268,6 +327,11 @@ impl ShirazBackend for LinuxShirazBackend {
         let _ = self.status_request.try_send(());
         let mut info = self.status_result.try_iter().last()?;
         info.available = self.is_available();
+        if !info.available && self.config.enabled {
+            info.state = spectre_settings::ShirazRuntimeState::Error;
+            info.error_message =
+                Some("Shiraz runtime not deployed (/home/spectre/shiraz or /opt/shiraz)".into());
+        }
         Some(info)
     }
 
@@ -311,7 +375,9 @@ impl ShirazBackend for LinuxShirazBackend {
                     tracing::info!("Launched Shiraz Android app '{pkg}' via warm daemon");
                     return;
                 }
-                tracing::warn!("Shiraz daemon IPC launch failed for '{pkg}', falling back to shiraz-launch");
+                tracing::warn!(
+                    "Shiraz daemon IPC launch failed for '{pkg}', falling back to shiraz-launch"
+                );
                 let mut cmd = if let Some(ref bin) = launch_bin {
                     let mut c = Command::new(bin);
                     c.arg(&pkg);

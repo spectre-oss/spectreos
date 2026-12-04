@@ -110,7 +110,7 @@ fn app_index(app: AppId) -> usize {
         AppId::Music => 13,
         AppId::Phone => 14,
         AppId::Recorder => 15,
-        AppId::Settings => 16,
+        AppId::Settings | AppId::Wallpaper => 16,
         AppId::Telegram => 17,
     }
 }
@@ -265,7 +265,7 @@ fn themed_cache_entry(app: AppId, bg: Color, fg: Color, glyph_only: bool) -> Ima
 
 /// Pre-decode all 18 high-res app icons and return them for upfront GPU atlas & mipmap upload
 /// at compositor boot, eliminating any first-open App Drawer / Overview hitch.
-#[cfg(feature = "compositor")]
+#[cfg(any(feature = "compositor", feature = "bench"))]
 pub fn prewarm_all(p: &Palette) -> Vec<Image> {
     let mut out = Vec::with_capacity(APP_COUNT * 2);
     out.extend(full_color_cache().iter().cloned());
@@ -300,7 +300,14 @@ fn clock_hand_angles(hour: u32, minute: u32, second: u32) -> [f32; 3] {
     ]
 }
 
-fn paint_clock_icon(clock: super::ClockReading, f: &mut Frame<'_>, r: Rect, themed: bool, p: &Palette, face: bool) {
+fn paint_clock_icon(
+    clock: super::ClockReading,
+    f: &mut Frame<'_>,
+    r: Rect,
+    themed: bool,
+    p: &Palette,
+    face: bool,
+) {
     let side = r.width.min(r.height);
     if side <= 0.0 {
         return;
@@ -316,14 +323,27 @@ fn paint_clock_icon(clock: super::ClockReading, f: &mut Frame<'_>, r: Rect, them
     let center = [r.x + r.width * 0.5, r.y + r.height * 0.5];
     if face {
         f.paint_rect(
-            Rect { x: center[0] - side * 0.5, y: center[1] - side * 0.5, width: side, height: side },
+            Rect {
+                x: center[0] - side * 0.5,
+                y: center[1] - side * 0.5,
+                width: side,
+                height: side,
+            },
             side * 0.5,
             app_icon_morph_bg(AppId::Clock, themed, p),
         );
     }
 
-    let ink = if themed { p.on_primary_container } else { Color(250, 250, 246, 255) };
-    let second_ink = if themed { p.on_primary_container.opacity(0.72) } else { Color(249, 186, 67, 255) };
+    let ink = if themed {
+        p.on_primary_container
+    } else {
+        Color(250, 250, 246, 255)
+    };
+    let second_ink = if themed {
+        p.on_primary_container.opacity(0.72)
+    } else {
+        Color(249, 186, 67, 255)
+    };
     let angles = clock_hand_angles(now.hour(), now.minute(), now.second());
     for (angle, length, width, color) in [
         (angles[0], 0.255, 0.070, ink),
@@ -338,14 +358,36 @@ fn paint_clock_icon(clock: super::ClockReading, f: &mut Frame<'_>, r: Rect, them
     }
     let radius = side * 0.068;
     f.paint_rect(
-        Rect { x: center[0] - radius, y: center[1] - radius, width: radius * 2.0, height: radius * 2.0 },
+        Rect {
+            x: center[0] - radius,
+            y: center[1] - radius,
+            width: radius * 2.0,
+            height: radius * 2.0,
+        },
         radius,
         second_ink,
     );
 }
 
 /// Paint the authentic high-resolution (`176x176` xxxhdpi) Android 13 / LineageOS 20 icon for `app`.
-pub fn paint_real_app_icon(clock: super::ClockReading, f: &mut Frame<'_>, r: Rect, app: AppId, themed: bool, p: &Palette) {
+pub fn paint_real_app_icon(
+    clock: super::ClockReading,
+    f: &mut Frame<'_>,
+    r: Rect,
+    app: AppId,
+    themed: bool,
+    p: &Palette,
+) {
+    if app == AppId::Wallpaper {
+        f.paint_rect(r, r.width.min(r.height) * 0.5, p.primary_container);
+        paint_real_sys_icon(
+            f,
+            r.inset(r.width.min(r.height) * 0.23),
+            SysIcon::Palette,
+            p.on_primary_container,
+        );
+        return;
+    }
     if app == AppId::Clock {
         paint_clock_icon(clock, f, r, themed, p, true);
         return;
@@ -361,7 +403,14 @@ pub fn paint_real_app_icon(clock: super::ClockReading, f: &mut Frame<'_>, r: Rec
 }
 
 /// Paint the icon foreground centered inside an expanding/shrinking Android 13 transition container.
-pub fn paint_real_app_morph_glyph(clock: super::ClockReading, f: &mut Frame<'_>, r: Rect, app: AppId, themed: bool, p: &Palette) {
+pub fn paint_real_app_morph_glyph(
+    clock: super::ClockReading,
+    f: &mut Frame<'_>,
+    r: Rect,
+    app: AppId,
+    themed: bool,
+    p: &Palette,
+) {
     if app == AppId::Clock {
         paint_clock_icon(clock, f, r, themed, p, !themed);
         return;
@@ -381,29 +430,30 @@ pub fn paint_real_sys_icon(f: &mut Frame<'_>, r: Rect, kind: SysIcon, color: Col
 }
 
 /// Anti-aliased 4-corner inverse rounded screen mask for the desktop phone bezel.
-pub fn paint_rounded_screen_mask(f: &mut Frame<'_>, phone: Rect, corner_rad: f32, outer_col: Color) {
+pub fn paint_rounded_screen_mask(
+    f: &mut Frame<'_>,
+    phone: Rect,
+    corner_rad: f32,
+    outer_col: Color,
+) {
     f.paint_rounded_screen_mask(phone, corner_rad, outer_col);
 }
 
-pub fn paint_styled_app_icon(clock: super::ClockReading, f: &mut Frame<'_>, r: Rect, app: AppId, themed: bool, p: &Palette, shape: usize) {
+pub fn paint_styled_app_icon(
+    clock: super::ClockReading,
+    f: &mut Frame<'_>,
+    r: Rect,
+    app: AppId,
+    themed: bool,
+    p: &Palette,
+    shape: usize,
+) {
     if shape == 0 {
         paint_real_app_icon(clock, f, r, app, themed, p);
         return;
     }
     let side = r.width.min(r.height);
-    let radius = side * match shape { 1 => 0.42, 2 => 0.045, 3 => 0.27, 4 => 0.15, 5 => 0.36, _ => 0.31 };
-    let bounds = match shape {
-        1 => Rect { y: r.y + side * 0.08, height: r.height - side * 0.16, ..r },
-        3 => Rect { x: r.x + side * 0.09, width: r.width - side * 0.18, ..r },
-        4 => Rect { y: r.y + side * 0.06, height: r.height - side * 0.12, ..r },
-        _ => r,
-    };
-    let background = app_icon_morph_bg(app, themed, p);
-    f.paint_rect(bounds, radius, background);
-    if shape == 5 {
-        let tip = Rect { x: r.x + side * 0.59, y: r.y + side * 0.59, width: side * 0.41, height: side * 0.41 };
-        f.paint_rect(tip, side * 0.065, background);
-    }
+    paint_app_icon_shape(f, r, shape, app_icon_morph_bg(app, themed, p));
     let content = r.inset(side * 0.14);
     if app == AppId::Clock {
         paint_clock_icon(clock, f, content, themed, p, false);
@@ -416,6 +466,47 @@ pub fn paint_styled_app_icon(clock: super::ClockReading, f: &mut Frame<'_>, r: R
     }
 }
 
+pub(super) fn paint_app_icon_shape(f: &mut Frame<'_>, r: Rect, shape: usize, background: Color) {
+    let side = r.width.min(r.height);
+    let radius = side
+        * match shape {
+            0 => 0.5,
+            1 => 0.42,
+            2 => 0.045,
+            3 => 0.27,
+            4 => 0.15,
+            5 => 0.36,
+            _ => 0.31,
+        };
+    let bounds = match shape {
+        1 => Rect {
+            y: r.y + side * 0.08,
+            height: r.height - side * 0.16,
+            ..r
+        },
+        3 => Rect {
+            x: r.x + side * 0.09,
+            width: r.width - side * 0.18,
+            ..r
+        },
+        4 => Rect {
+            y: r.y + side * 0.06,
+            height: r.height - side * 0.12,
+            ..r
+        },
+        _ => r,
+    };
+    f.paint_rect(bounds, radius, background);
+    if shape == 5 {
+        let tip = Rect {
+            x: r.x + side * 0.59,
+            y: r.y + side * 0.59,
+            width: side * 0.41,
+            height: side * 0.41,
+        };
+        f.paint_rect(tip, side * 0.065, background);
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -434,14 +525,28 @@ mod tests {
     #[test]
     fn live_clock_schedules_a_tick_without_requesting_continuous_frames() {
         let mut ui = bhoo::Ui::default();
-        let bounds = Rect { x: 0.0, y: 0.0, width: 56.0, height: 56.0 };
-        let input = bhoo::Input { time: 5.0, ..bhoo::Input::default() };
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 56.0,
+            height: 56.0,
+        };
+        let input = bhoo::Input {
+            time: 5.0,
+            ..bhoo::Input::default()
+        };
         ui.frame(input, bounds, 0.0, |f| {
-            paint_real_app_icon(super::super::TimeService::default().now(), f, bounds, AppId::Clock, false, &super::super::SystemState::default().palette());
+            paint_real_app_icon(
+                super::super::TimeService::default().now(),
+                f,
+                bounds,
+                AppId::Clock,
+                false,
+                &super::super::SystemState::default().palette(),
+            );
         });
         let deadline = ui.next_wakeup().expect("the next clock tick is scheduled");
         assert!(deadline > input.time && deadline <= input.time + 1.0);
         assert!(!ui.needs_redraw());
     }
-
 }

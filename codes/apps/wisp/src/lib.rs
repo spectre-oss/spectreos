@@ -8,30 +8,32 @@ use services::time::{ClockReading, TimeService};
 
 pub use spectre_settings as settings;
 pub use spectre_settings::{
-    ClockPos, DeviceRuntimeInfo, DnsMode, ID_DNS_HOSTNAME, ID_SETTINGS_SEARCH, InstalledAppInfo,
-    LockConfig, LockMethod, LockScreenNotifMode, NavMode, NotificationHistoryEntry, Palette,
-    RingerMode, SystemState, paint_h_slider, paint_pref_switch, paint_radio, paint_switch,
+    ClockPos, DeviceRuntimeInfo, DnsMode, ID_DEVICE_NAME, ID_DNS_HOSTNAME, ID_SETTINGS_SEARCH,
+    ID_WIFI_PASSWORD, InstalledAppInfo, LockConfig, LockMethod, LockScreenNotifMode, NavMode,
+    NotificationHistoryEntry, Palette, RingerMode, SystemState, paint_h_slider, paint_pref_switch,
+    paint_radio, paint_switch,
 };
 
 mod apps;
+mod home_layout;
 mod icons;
 mod settings_apps;
-mod home_layout;
 use home_layout::{HomeApp, HomeCell, HomeLayout};
-mod motion;
 pub mod backends;
-pub mod freedesktop;
-pub mod lockscreen;
-mod wallpaper;
-mod wallpaper_ui;
-mod qs_editor;
-pub mod notifications;
-pub mod services;
-#[cfg(feature = "compositor")]
-pub mod compositor;
 #[cfg(feature = "compositor")]
 #[doc(hidden)]
 pub mod capture;
+#[cfg(feature = "compositor")]
+pub mod compositor;
+pub mod freedesktop;
+pub mod lockscreen;
+mod motion;
+pub mod notifications;
+mod qs_editor;
+pub mod services;
+pub mod wallpaper;
+pub mod wallpaper_service;
+mod wallpaper_ui;
 
 /// Optional host-supplied external apps (for example, `bhoo-web`'s XML Contacts and Mail demos)
 /// rendered inside Wisp's live app surface, split-screen panes, and freeform windows.
@@ -91,6 +93,34 @@ impl EmbeddedApps for NoopEmbeddedApps {}
 /// Primary SpectreOS launcher shell type (alias of `LauncherDemo<E>` for compatibility).
 pub type WispShell<E = NoopEmbeddedApps> = LauncherDemo<E>;
 
+/// Scripted touch swipe used by the automated animation benchmark (`WISP_BENCH=1` / `wisp-bench`).
+#[cfg(any(feature = "compositor", feature = "bench"))]
+#[derive(Clone, Copy, Debug)]
+pub struct BenchmarkSwipe {
+    pub from: [f32; 2],
+    pub to: [f32; 2],
+    pub duration_s: f64,
+}
+
+#[cfg(any(feature = "compositor", feature = "bench"))]
+impl BenchmarkSwipe {
+    pub fn recents_right() -> Self {
+        Self {
+            from: [90.0, 420.0],
+            to: [330.0, 420.0],
+            duration_s: 0.18,
+        }
+    }
+
+    pub fn recents_left() -> Self {
+        Self {
+            from: [330.0, 420.0],
+            to: [90.0, 420.0],
+            duration_s: 0.18,
+        }
+    }
+}
+
 pub const ID_DRAWER_SEARCH: u64 = 0x4C01_0000_0000_F001;
 pub const ID_FILES_SEARCH: u64 = spectre_files::SEARCH_FIELD_ID;
 pub const ID_FILES_EDIT: u64 = spectre_files::EDIT_FIELD_ID;
@@ -101,6 +131,8 @@ pub const ID_CHAT_COMPOSER: u64 = 0x4C05_0000_0000_F006;
 const SHELL_ID: u64 = 0x4C00_0000_0000_0000;
 const LAUNCHER_ID: u64 = 0x4C01_0000_0000_0000;
 const SHADE_ID: u64 = 0x4C02_0000_0000_0000;
+const DEFAULT_DISPLAY_CORNER_RADIUS: f32 = 26.0;
+const QS_EXPANDED_GRID_TOP: f32 = 182.0;
 const QS_COMPACT_TILE_HEIGHT: f32 = 58.0;
 const QS_MIN_TILE_HEIGHT: f32 = 32.0;
 const QS_ROW_GAP: f32 = 8.0;
@@ -128,9 +160,11 @@ pub enum AppId {
     Recorder,
     Settings,
     Telegram,
+    Wallpaper,
 }
 
 impl AppId {
+    // Apps exposed in the launcher grid. Wallpaper opens from the Home menu.
     pub const ALL: &'static [Self] = &[
         Self::ArcaneChat,
         Self::Browser,
@@ -155,9 +189,15 @@ impl AppId {
     fn is_launcher_placeholder(self) -> bool {
         matches!(
             self,
-            Self::FDroid | Self::ArcaneChat | Self::Gallery | Self::Music
-                | Self::Telegram | Self::Recorder | Self::Contacts
-                | Self::Gmail | Self::Browser
+            Self::FDroid
+                | Self::ArcaneChat
+                | Self::Gallery
+                | Self::Music
+                | Self::Telegram
+                | Self::Recorder
+                | Self::Contacts
+                | Self::Gmail
+                | Self::Browser
         )
     }
 
@@ -181,6 +221,7 @@ impl AppId {
             Self::Recorder => "Recorder",
             Self::Settings => "Settings",
             Self::Telegram => "Telegram",
+            Self::Wallpaper => "Wallpaper & style",
         }
     }
 
@@ -204,6 +245,7 @@ impl AppId {
             Self::Recorder => "org.lineageos.recorder",
             Self::Settings => "com.android.settings",
             Self::Telegram => "org.telegram.messenger",
+            Self::Wallpaper => "org.spectreos.Wallpaper",
         }
     }
 
@@ -277,10 +319,14 @@ pub use bhoo::SystemIcon as SysIcon;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCommand {
     LaunchOrFocus(AppId),
-    JoinWifi(settings::state::WifiNetwork),
+    JoinWifi(settings::state::WifiNetwork, Option<settings::state::WifiPassword>),
     ConnectBluetooth(String, bool),
     OpenFile(std::path::PathBuf),
     LaunchFilesWindow(Option<std::path::PathBuf>),
+    LaunchWallpaperApp {
+        preview_path: Option<String>,
+        destination: Option<String>,
+    },
     ShareFiles(Vec<std::path::PathBuf>),
     LaunchDesktopApp(String, Option<&'static str>),
     ShirazLaunchPackage {
@@ -295,8 +341,15 @@ pub enum HostCommand {
     CloseDesktopApp(String),
     CloseAllApps,
     SendBack,
-    NotifyClosed { id: u32, reason: u32 },
-    NotifyActionInvoked { id: u32, action_key: String },
+    SetOskVisible(bool),
+    NotifyClosed {
+        id: u32,
+        reason: u32,
+    },
+    NotifyActionInvoked {
+        id: u32,
+        action_key: String,
+    },
 }
 
 pub enum ShellAction {
@@ -304,7 +357,7 @@ pub enum ShellAction {
     OpenApp(AppId),
     FocusTextField(u64),
     BlurTextField,
-    JoinWifi(settings::state::WifiNetwork),
+    JoinWifi(settings::state::WifiNetwork, Option<settings::state::WifiPassword>),
     ConnectBluetooth(String, bool),
     OpenFile(std::path::PathBuf),
     LaunchFilesWindow(Option<std::path::PathBuf>),
@@ -321,6 +374,7 @@ pub enum ShellAction {
     },
     ClearNotificationHistory,
     OpenVolume,
+    OpenWallpaperStyle,
     GoHome,
     GoBack,
     LockNow,
@@ -366,19 +420,26 @@ pub(crate) struct NotificationItem {
 }
 
 impl NotificationItem {
-    fn shade_card_height(&self, prominent: bool) -> f32 {
-        let collapsed = if prominent { 108.0 } else { 86.0 };
+    fn shade_card_height(&self, prominence: f32) -> f32 {
+        let collapsed = Self::shade_collapsed_height(prominence);
         let expanded = lerp(collapsed, 150.0, self.expand_anim.value.clamp(0.0, 1.0));
         lerp(expanded, 126.0, self.controls_anim.value.clamp(0.0, 1.0))
     }
 
-    fn shade_card_advance(&self, height: f32) -> f32 {
-        let visible = if self.dismissing {
+    fn shade_collapsed_height(prominence: f32) -> f32 {
+        lerp(86.0, 108.0, prominence)
+    }
+
+    fn shade_slot_remaining(&self) -> f32 {
+        if self.dismissing {
             self.dismiss_anim.value.clamp(0.0, 1.0)
         } else {
             1.0
-        };
-        (height + 3.0) * visible
+        }
+    }
+
+    fn shade_card_advance(&self, height: f32) -> f32 {
+        (height + 3.0) * self.shade_slot_remaining()
     }
 }
 
@@ -386,6 +447,14 @@ impl NotificationItem {
 enum LaunchTarget {
     Builtin(AppId),
     Desktop(usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SurfaceLaunchOrigin {
+    bounds: Rect,
+    radius: f32,
+    color: Color,
+    icon: Option<SysIcon>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -397,6 +466,7 @@ enum AppTransition {
         origin: Rect,
         from_icon: bool,
         from_shade: bool,
+        shade_tile: Option<SurfaceLaunchOrigin>,
         from_overview: bool,
         themed_icon: bool,
         start: f64,
@@ -471,6 +541,57 @@ pub(crate) enum TaskEntry {
     Desktop(usize),
 }
 
+#[derive(Clone, Copy)]
+struct OverviewEntry {
+    card: Rect,
+    radius: f32,
+    neighbor_x: f32,
+}
+
+#[derive(Clone)]
+struct RecentsScreenshot {
+    commands: std::sync::Arc<[bhoo::DrawCommand]>,
+    bounds: Rect,
+    started: f64,
+    dismissed: Option<f64>,
+}
+
+impl RecentsScreenshot {
+    fn destination(phone: Rect, nav_h: f32) -> Rect {
+        let aspect = phone.height / phone.width.max(1.0);
+        let width = 104.0_f32.min(phone.width * 0.28);
+        let height = width * aspect;
+        Rect {
+            x: phone.x + 20.0,
+            y: phone.y + phone.height - nav_h - 24.0 - height,
+            width,
+            height,
+        }
+    }
+
+    fn close_bounds(preview: Rect) -> Rect {
+        Rect {
+            x: preview.x + preview.width - 15.0,
+            y: preview.y - 13.0,
+            width: 32.0,
+            height: 32.0,
+        }
+    }
+}
+
+struct NavPreviewReturn {
+    task: TaskEntry,
+    delta: [f32; 2],
+    hold_time: f64,
+    progress: Anim,
+}
+
+struct QuickSwitch {
+    outgoing: TaskEntry,
+    incoming: TaskEntry,
+    offset: Anim,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShellMode {
     Home,
@@ -478,10 +599,7 @@ pub(crate) enum ShellMode {
     FullscreenDesktop(usize),
     Overview,
     SplitSelect(AppId),
-    Split {
-        top: AppId,
-        bottom: AppId,
-    },
+    Split { top: AppId, bottom: AppId },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -506,7 +624,13 @@ enum AppearancePage {
 }
 
 impl AppearancePage {
-    const ALL: [Self; 5] = [Self::Grid, Self::Shortcuts, Self::Icon, Self::Font, Self::Shape];
+    const ALL: [Self; 5] = [
+        Self::Grid,
+        Self::Shortcuts,
+        Self::Icon,
+        Self::Font,
+        Self::Shape,
+    ];
 
     fn title(self) -> &'static str {
         match self {
@@ -523,7 +647,7 @@ impl AppearancePage {
 enum HomePopup {
     None,
     BlankOptions([f32; 2]),
-    AppShortcuts { app: AppId, anchor: [f32; 2] },
+    AppShortcuts { app: AppId, anchor: Rect },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -541,6 +665,20 @@ struct FreeformWin {
     y: f32,
     w: f32,
     h: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HomeLandingSlot {
+    Workspace(usize),
+    Dock(usize),
+}
+
+#[derive(Clone, Copy)]
+struct HomeLanding {
+    slot: HomeLandingSlot,
+    from: Rect,
+    start: f64,
+    duration: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -583,7 +721,11 @@ impl Anim {
     }
 
     fn step(&mut self, now: f64, reduced: bool, duration_scale: f64) -> bool {
-        let easing = if self.opening { emphasized_decelerate } else { emphasized_accelerate };
+        let easing = if self.opening {
+            emphasized_decelerate
+        } else {
+            emphasized_accelerate
+        };
         self.step_with_easing(now, reduced, duration_scale, easing)
     }
 
@@ -743,6 +885,10 @@ enum PressContext {
         right_edge: bool,
     },
     StatusBar,
+    HeadsUp {
+        notif_id: u32,
+        ongoing: bool,
+    },
     NavBar {
         from_app: bool,
     },
@@ -754,12 +900,13 @@ enum PressContext {
     HomeBlank,
     HomeIcon {
         ws_idx: usize,
-        anchor: [f32; 2],
+        anchor: Rect,
         cell_center: [f32; 2],
     },
     DockIcon {
-        app: AppId,
-        anchor: [f32; 2],
+        index: usize,
+        anchor: Rect,
+        center: [f32; 2],
     },
     DrawerBody {
         in_header: bool,
@@ -808,6 +955,7 @@ enum ActiveGesture {
         delta: [f32; 2],
         from_app: bool,
         hold_time: f64,
+        peak_up: f32,
     },
     OverviewHorizontal {
         start_scroll: f32,
@@ -834,6 +982,7 @@ enum ActiveGesture {
     },
     HomeIconDrag {
         ws_idx: Option<usize>,
+        dock_idx: Option<usize>,
         pos: [f32; 2],
         offset: [f32; 2],
     },
@@ -922,7 +1071,8 @@ impl OverviewGlide {
         let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
         let h10 = u3 - 2.0 * u2 + u;
         let h01 = -2.0 * u3 + 3.0 * u2;
-        let pos = h00 * self.start_pos + h10 * (self.start_vel * self.duration) + h01 * self.target_pos;
+        let pos =
+            h00 * self.start_pos + h10 * (self.start_vel * self.duration) + h01 * self.target_pos;
         (pos, true)
     }
 }
@@ -977,10 +1127,14 @@ pub struct LauncherDemo<E: EmbeddedApps = NoopEmbeddedApps> {
     home_page: usize,
     home_page_count: usize,
     home_page_anim: Anim,
+    home_page_line_hold_until: f64,
     home_reorder_anim: Anim,
+    home_landing: Option<HomeLanding>,
+    home_placement_marker: Option<[Anim; 2]>,
     home_stretch: EdgeStretch,
     launcher_sub: LauncherSub,
     prev_launcher_sub: LauncherSub,
+    wallpaper_launch_origin: Option<SurfaceLaunchOrigin>,
     launcher_sub_push: bool,
     launcher_sub_anim: Anim,
     wallpaper_tab_basic: bool,
@@ -1001,28 +1155,56 @@ pub struct LauncherDemo<E: EmbeddedApps = NoopEmbeddedApps> {
     widgets_search: String,
     widgets_expanded: [bool; 4],
     wallpaper_scroll: f32,
+    wallpaper_wheel: bhoo::scroll::ScrollPhysics,
     wallpaper_picker_scroll: f32,
-    wallpaper_color_page: usize,
+    wallpaper_color_pager: bhoo::CarouselState,
+    wallpaper_palette_bounds: Rect,
+    wallpaper_palette_swipe: bool,
     wallpaper_shortcut_side: usize,
+    wallpaper_shortcut_scroll: Option<f32>,
+    wallpaper_grid_pending: Option<usize>,
+    wallpaper_font_pending: Option<usize>,
+    wallpaper_icon_pending: Option<usize>,
+    wallpaper_icon_scroll: f32,
+    wallpaper_grid_scroll: f32,
     wallpapers: wallpaper::Library,
     wallpaper_files: spectre_files::Browser,
     wallpaper_pending: Option<wallpaper::Pending>,
     wallpaper_load: Option<std::sync::mpsc::Receiver<std::io::Result<wallpaper::Source>>>,
+    live_bg_mapped: bool,
+    wallpaper_offset: wallpaper_service::WallpaperOffsetInterpolator,
+    wallpaper_depth: wallpaper_service::WallpaperDepthController,
+    home_prev_wallpaper: Option<wallpaper::WallpaperTransition>,
+    lock_prev_wallpaper: Option<wallpaper::WallpaperTransition>,
+    wallpaper_dimensions: [u32; 2],
+    wallpaper_tap_seq: u64,
+    wallpaper_tap_pos: [f32; 2],
+    pending_wallpaper_tap: Option<[f32; 2]>,
     home_settings_scroll: f32,
     home_popup: HomePopup,
     last_home_popup: HomePopup,
     popup_anim: Anim,
     app_anim: Anim,
     app_transition: AppTransition,
+    quick_switch: Option<QuickSwitch>,
+    pending_recent_task: Option<(TaskEntry, f64)>,
+    nav_pill_return: [Anim; 2],
+    nav_preview_return: Option<NavPreviewReturn>,
     settings_return_snapshot: Option<Image>,
     preview_transition_t: Option<f32>,
     preview_edge_back: Option<(bool, f32, f32)>, // (right_edge, y_frac, pull_dp)
     last_phone_rect: Rect,
+    status_notch: Option<Rect>,
+    compact_shade_minimal_status: bool,
+    status_layout: [[f32; 5]; 2],
+    status_layout_bounds: [Option<Rect>; 2],
+    display_corner_radius: f32,
 
     // Notification Shade & QS
     pub(crate) shade_stage: u8, // 0=closed, 1=shade, 2=expanded QS
     pub(crate) shade_anim: Anim,
     notification_sheet_bounce: Anim,
+    shade_dismiss_motion: bool,
     shade_scroll: f32,
     qs_page: usize,
     qs_page_anim: Anim,
@@ -1032,8 +1214,11 @@ pub struct LauncherDemo<E: EmbeddedApps = NoopEmbeddedApps> {
     qs_edit_origin: [f32; 2],
     qs_edit_scroll: f32,
     qs_edit_drag: Option<(usize, [f32; 2])>,
+    qs_edit_reorder: bhoo::reorder::ReorderMotion,
     qs_edit_last_frame: Option<f64>,
     active_apps_open: bool,
+    active_apps_anim: Anim,
+    active_apps_origin: Rect,
     active_bg_apps: Vec<(AppId, &'static str)>,
     notifications: Vec<NotificationItem>,
     notif_history: Vec<NotificationHistoryEntry>,
@@ -1047,6 +1232,7 @@ pub struct LauncherDemo<E: EmbeddedApps = NoopEmbeddedApps> {
     pub(crate) power_anim: Anim,
     pub(crate) power_state: PowerState,
     flash_until: f64,
+    recents_screenshot: Option<RecentsScreenshot>,
     pub(crate) vol_open: bool,
     vol_expanded: bool,
     pub(crate) vol_anim: Anim,
@@ -1061,7 +1247,9 @@ pub struct LauncherDemo<E: EmbeddedApps = NoopEmbeddedApps> {
     overview_edge_spring: EdgeStretch,
     overview_anim: Anim,
     overview_exiting: bool,
-    overview_enter_from: Option<(Rect, f32)>,
+    overview_enter_from: Option<OverviewEntry>,
+    overview_focus_task: Option<TaskEntry>,
+    overview_entering_from_home: bool,
     settings_launch_themed: Option<bool>,
     task_menu_idx: Option<usize>,
 
@@ -1081,15 +1269,18 @@ pub struct LauncherDemo<E: EmbeddedApps = NoopEmbeddedApps> {
 
     // Cached last-frame geometry for exact Z-ordered touch/mouse interception
     last_ws_rect: Rect,
+    last_home_drop_rect: Rect,
+    open_home_folder: Option<usize>,
     last_ws_widget_rects: Vec<Rect>,
     last_home_icon_rects: Vec<(usize, Rect, [f32; 2])>,
     last_drawer_icon_rects: Vec<(HomeApp, Rect, [f32; 2])>,
     pressed_drawer_icon: Option<(HomeApp, [f32; 2])>,
-    last_dock_icon_rects: Vec<(AppId, Rect)>,
+    last_dock_icon_rects: Vec<(usize, Rect)>,
+    home_dock: home_layout::Dock,
     last_notif_container: Rect,
     last_notif_rects: Vec<(u32, bool, Rect)>,
     last_qs_grid_rect: Rect,
-    last_radio_tile_rects: [Option<Rect>; 2],
+    last_radio_tiles: [Option<SurfaceLaunchOrigin>; 2],
     last_qs_edit_btn: Rect,
     last_qs_edit_tiles: Vec<(usize, Rect)>,
     last_brightness_rect: Rect,
@@ -1281,10 +1472,14 @@ impl<E: EmbeddedApps> Default for LauncherDemo<E> {
             home_page: 0,
             home_page_count: 1,
             home_page_anim: Anim::at(0.0),
+            home_page_line_hold_until: 0.0,
             home_reorder_anim: Anim::at(0.0),
+            home_landing: None,
+            home_placement_marker: None,
             home_stretch: EdgeStretch::default(),
             launcher_sub: LauncherSub::None,
             prev_launcher_sub: LauncherSub::None,
+            wallpaper_launch_origin: None,
             launcher_sub_push: true,
             launcher_sub_anim: Anim::at(1.0),
             wallpaper_tab_basic: true,
@@ -1305,22 +1500,49 @@ impl<E: EmbeddedApps> Default for LauncherDemo<E> {
             widgets_search: String::new(),
             widgets_expanded: [false, true, false, false],
             wallpaper_scroll: 0.0,
+            wallpaper_wheel: bhoo::scroll::ScrollPhysics::default(),
             wallpaper_picker_scroll: 0.0,
-            wallpaper_color_page: 0,
+            wallpaper_color_pager: bhoo::CarouselState::default(),
+            wallpaper_palette_bounds: Rect::default(),
+            wallpaper_palette_swipe: false,
             wallpaper_shortcut_side: 0,
+            wallpaper_shortcut_scroll: None,
+            wallpaper_grid_pending: None,
+            wallpaper_font_pending: None,
+            wallpaper_icon_pending: None,
+            wallpaper_icon_scroll: 0.0,
+            wallpaper_grid_scroll: 0.0,
             wallpapers: wallpaper::Library::default(),
             wallpaper_files: spectre_files::Browser::default(),
             wallpaper_pending: None,
             wallpaper_load: None,
+            live_bg_mapped: false,
+            wallpaper_offset: wallpaper_service::WallpaperOffsetInterpolator::default(),
+            wallpaper_depth: wallpaper_service::WallpaperDepthController::default(),
+            home_prev_wallpaper: None,
+            lock_prev_wallpaper: None,
+            wallpaper_dimensions: [1080, 2246],
+            wallpaper_tap_seq: 0,
+            wallpaper_tap_pos: [0.5, 0.5],
+            pending_wallpaper_tap: None,
             home_settings_scroll: 0.0,
             home_popup: HomePopup::None,
             last_home_popup: HomePopup::None,
             popup_anim: Anim::at(0.0),
             app_anim: Anim::at(1.0),
             app_transition: AppTransition::None,
+            quick_switch: None,
+            pending_recent_task: None,
+            nav_pill_return: [Anim::at(0.0); 2],
+            nav_preview_return: None,
             settings_return_snapshot: None,
             preview_transition_t: None,
             preview_edge_back: None,
+            display_corner_radius: DEFAULT_DISPLAY_CORNER_RADIUS,
+            status_notch: None,
+            compact_shade_minimal_status: false,
+            status_layout: [[0.0, 0.0, 1.0, 1.0, 0.0]; 2],
+            status_layout_bounds: [None; 2],
             last_phone_rect: Rect {
                 x: 0.0,
                 y: 0.0,
@@ -1330,6 +1552,7 @@ impl<E: EmbeddedApps> Default for LauncherDemo<E> {
             shade_stage: 0,
             shade_anim: Anim::at(0.0),
             notification_sheet_bounce: Anim::at(1.0),
+            shade_dismiss_motion: false,
             shade_scroll: 0.0,
             qs_page: 0,
             qs_page_anim: Anim::at(0.0),
@@ -1339,8 +1562,11 @@ impl<E: EmbeddedApps> Default for LauncherDemo<E> {
             qs_edit_origin: [375.0, 520.0],
             qs_edit_scroll: 0.0,
             qs_edit_drag: None,
+            qs_edit_reorder: Default::default(),
             qs_edit_last_frame: None,
             active_apps_open: false,
+            active_apps_anim: Anim::at(0.0),
+            active_apps_origin: Rect::default(),
             active_bg_apps: vec![(AppId::ArcaneChat, "3 hr")],
             notifications,
             notif_history,
@@ -1352,6 +1578,7 @@ impl<E: EmbeddedApps> Default for LauncherDemo<E> {
             power_anim: Anim::at(0.0),
             power_state: PowerState::Running,
             flash_until: 0.0,
+            recents_screenshot: None,
             vol_open: false,
             vol_expanded: false,
             vol_anim: Anim::at(0.0),
@@ -1365,6 +1592,8 @@ impl<E: EmbeddedApps> Default for LauncherDemo<E> {
             overview_anim: Anim::at(0.0),
             overview_exiting: false,
             overview_enter_from: None,
+            overview_focus_task: None,
+            overview_entering_from_home: false,
             settings_launch_themed: None,
             task_menu_idx: None,
             pointer_down: false,
@@ -1380,15 +1609,18 @@ impl<E: EmbeddedApps> Default for LauncherDemo<E> {
             preview_notif_swipe: None,
             preview_stretch: None,
             last_ws_rect: Rect::default(),
+            last_home_drop_rect: Rect::default(),
+            open_home_folder: None,
             last_ws_widget_rects: Vec::new(),
             last_home_icon_rects: Vec::new(),
             last_drawer_icon_rects: Vec::new(),
             pressed_drawer_icon: None,
             last_dock_icon_rects: Vec::new(),
+            home_dock: home_layout::default_dock(),
             last_notif_container: Rect::default(),
             last_notif_rects: Vec::new(),
             last_qs_grid_rect: Rect::default(),
-            last_radio_tile_rects: [None; 2],
+            last_radio_tiles: [None; 2],
             last_qs_edit_btn: Rect::default(),
             last_qs_edit_tiles: Vec::new(),
             last_brightness_rect: Rect::default(),
@@ -1400,7 +1632,9 @@ impl<E: EmbeddedApps> Default for LauncherDemo<E> {
             last_scroll_max: [0.0; 7],
             toast: None,
         };
-        if shell.sys.grid_dims() != (5, 5) { shell.reflow_home_grid((5, 5)); }
+        if shell.sys.grid_dims() != (5, 5) {
+            shell.reflow_home_grid((5, 5));
+        }
         shell
     }
 }
@@ -1410,20 +1644,99 @@ const SETTINGS_RETURN_SECONDS: f64 = 0.60;
 const SETTINGS_DOCK_FRACTION: f32 = 0.56;
 
 impl<E: EmbeddedApps> LauncherDemo<E> {
+    pub fn font_style(&self) -> usize {
+        self.sys.font_style
+    }
+
+    #[doc(hidden)]
+    pub fn open_wifi_debug_preview(&mut self) {
+        self.mode = ShellMode::Fullscreen(AppId::Settings);
+        self.settings_app
+            .navigate(settings::SettingsPage::Network, 0.0);
+        self.sys.wifi_available = true;
+        self.sys.wifi_enabled = false;
+        self.sys.wifi_connected = false;
+    }
+
+    #[doc(hidden)]
+    pub fn wifi_preview_state(&mut self) -> &mut SystemState {
+        &mut self.sys
+    }
+
+    pub fn set_font_style(&mut self, index: usize) {
+        self.sys.font_style = index.min(3);
+    }
+
     pub fn open_ime_for(&mut self, id: u64) {
         let already_open = self.ime_target.is_some() && self.ime_anim.value > 0.90;
         self.ime_target = Some(id);
         self.ime_cursor = self.edit_text_for(id).chars().count();
-        if !already_open {
+        if self.native_compositor {
+            self.host_commands.push(HostCommand::SetOskVisible(true));
+        } else if !already_open {
             self.ime_pending_open = true;
         }
     }
 
+    pub fn apply_osk_text(&mut self, text: &str) {
+        let Some(id) = self.ime_target else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let mut chars: Vec<char> = self.edit_text_for(id).chars().collect();
+        let pos = self.ime_cursor.min(chars.len());
+        let added: Vec<char> = text.chars().collect();
+        let added_len = added.len();
+        chars.splice(pos..pos, added);
+        self.ime_cursor = pos + added_len;
+        let updated: String = chars.into_iter().collect();
+        self.set_edit_text(id, &updated);
+    }
+
+    pub fn apply_osk_key(&mut self, key: &str) {
+        let Some(id) = self.ime_target else {
+            return;
+        };
+        match key {
+            "backspace" => {
+                let mut chars: Vec<char> = self.edit_text_for(id).chars().collect();
+                let pos = self.ime_cursor.min(chars.len());
+                if pos > 0 {
+                    chars.remove(pos - 1);
+                    self.ime_cursor = pos - 1;
+                    let updated: String = chars.into_iter().collect();
+                    self.set_edit_text(id, &updated);
+                }
+            }
+            "left" => {
+                self.ime_cursor = self.ime_cursor.saturating_sub(1);
+            }
+            "right" => {
+                let len = self.edit_text_for(id).chars().count();
+                self.ime_cursor = (self.ime_cursor + 1).min(len);
+            }
+            "enter" | "escape" => {
+                self.ime_target = None;
+                self.ime_pending_open = false;
+                if self.native_compositor {
+                    self.host_commands.push(HostCommand::SetOskVisible(false));
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn blur_app_text_field(&mut self, now: f64) {
-        if self.ime_target.is_some_and(|id| matches!(id, ID_FILES_SEARCH | ID_FILES_EDIT)
-            || spectre_calendar::field_is_calendar(id)) {
+        if self.ime_target.is_some_and(|id| {
+            matches!(id, ID_FILES_SEARCH | ID_FILES_EDIT) || spectre_calendar::field_is_calendar(id)
+        }) {
             self.ime_target = None;
             self.ime_anim.set(0.0, now, 0.20, 0.18);
+            if self.native_compositor {
+                self.host_commands.push(HostCommand::SetOskVisible(false));
+            }
         }
     }
 
@@ -1431,12 +1744,18 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         match id {
             ID_DRAWER_SEARCH => &self.drawer_search,
             ID_WIDGETS_SEARCH => &self.widgets_search,
-            ID_SETTINGS_SEARCH | ID_DNS_HOSTNAME => self.settings_app.edit_text_for(id),
+            ID_SETTINGS_SEARCH | ID_DNS_HOSTNAME | ID_DEVICE_NAME | ID_WIFI_PASSWORD => {
+                self.settings_app.edit_text_for(id)
+            }
             ID_FILES_SEARCH | ID_FILES_EDIT if self.launcher_sub == LauncherSub::WallpaperFiles => {
                 self.wallpaper_files.edit_text(id).unwrap_or_default()
             }
-            ID_BROWSER_URL | ID_CHAT_COMPOSER | ID_FILES_SEARCH | ID_FILES_EDIT => self.builtin_apps.edit_text_for(id, self.mode == ShellMode::Fullscreen(AppId::Calendar)),
-            id if spectre_calendar::field_is_calendar(id) => self.builtin_apps.edit_text_for(id, self.mode == ShellMode::Fullscreen(AppId::Calendar)),
+            ID_BROWSER_URL | ID_CHAT_COMPOSER | ID_FILES_SEARCH | ID_FILES_EDIT => self
+                .builtin_apps
+                .edit_text_for(id, self.mode == ShellMode::Fullscreen(AppId::Calendar)),
+            id if spectre_calendar::field_is_calendar(id) => self
+                .builtin_apps
+                .edit_text_for(id, self.mode == ShellMode::Fullscreen(AppId::Calendar)),
             _ => self.embedded.edit_text_for(id),
         }
     }
@@ -1451,7 +1770,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 self.widgets_search = value.to_owned();
                 self.widgets_scroll = 0.0;
             }
-            ID_SETTINGS_SEARCH => {
+            ID_SETTINGS_SEARCH | ID_DEVICE_NAME | ID_WIFI_PASSWORD => {
                 self.settings_app.set_edit_text(id, value);
             }
             ID_DNS_HOSTNAME => {
@@ -1462,9 +1781,17 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 self.wallpaper_files.set_edit_text(id, value);
             }
             ID_BROWSER_URL | ID_CHAT_COMPOSER | ID_FILES_SEARCH | ID_FILES_EDIT => {
-                self.builtin_apps.set_edit_text(id, value, self.mode == ShellMode::Fullscreen(AppId::Calendar));
+                self.builtin_apps.set_edit_text(
+                    id,
+                    value,
+                    self.mode == ShellMode::Fullscreen(AppId::Calendar),
+                );
             }
-            id if spectre_calendar::field_is_calendar(id) => self.builtin_apps.set_edit_text(id, value, self.mode == ShellMode::Fullscreen(AppId::Calendar)),
+            id if spectre_calendar::field_is_calendar(id) => self.builtin_apps.set_edit_text(
+                id,
+                value,
+                self.mode == ShellMode::Fullscreen(AppId::Calendar),
+            ),
             _ => {
                 if self.embedded.set_edit_text(id, value) {
                     self.gmail_body_pending = Some(value.to_owned());
@@ -1488,9 +1815,22 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         Some(SECS[self.sys.screen_timeout_idx.min(5)])
     }
 
+    /// Set the display's corner radius in logical pixels.
+    pub fn set_display_corner_radius(&mut self, radius: f32) {
+        if radius.is_finite() && radius >= 0.0 {
+            self.display_corner_radius = radius;
+        }
+    }
+
     pub fn set_native_compositor(&mut self, enabled: bool) {
         self.native_compositor = enabled;
         if enabled {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Ok(value) = std::env::var("WISP_DISPLAY_CORNER_RADIUS")
+                && let Ok(radius) = value.parse()
+            {
+                self.set_display_corner_radius(radius);
+            }
             // Start with an empty Overview/Recents & Notification list on real hardware so only
             // genuinely launched apps and real D-Bus Freedesktop notifications appear.
             self.tasks.clear();
@@ -1501,6 +1841,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             let previous_grid = if let Some(layout) = HomeLayout::load() {
                 self.home_icons = layout.cells;
                 self.home_icon_pages = layout.pages;
+                self.home_dock = layout.dock;
                 layout.grid
             } else {
                 previous_grid
@@ -1516,15 +1857,17 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     fn is_app_unavailable(&self, app: AppId) -> bool {
         self.native_compositor
             && (app.is_launcher_placeholder()
-                || (app == AppId::Messaging && self.desktop_registry.find_for_builtin(app).is_none()))
+                || (app == AppId::Messaging
+                    && self.desktop_registry.find_for_builtin(app).is_none()))
     }
 
     fn is_app_hidden(&self, app: AppId) -> bool {
         self.is_app_unavailable(app)
-            || self.sys
-            .hidden_apps
-            .iter()
-            .any(|s| s == app.package() || s == app.name())
+            || self
+                .sys
+                .hidden_apps
+                .iter()
+                .any(|s| s == app.package() || s == app.name())
     }
 
     fn record_notif_history(&mut self, id: u32, app: &str, title: &str, body: &str, urgency: u8) {
@@ -1735,7 +2078,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         for n in &mut self.notifications {
             if let Some(exp) = n.expires_at
                 && now >= exp
-                && !n.heads_up_until.is_some_and(|until| now < until + exit_duration)
+                && !n
+                    .heads_up_until
+                    .is_some_and(|until| now < until + exit_duration)
             {
                 expired.push((n.id, n.from_dbus));
                 continue;
@@ -1906,11 +2251,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.active_wayland_app = app;
         if let Some(a) = app {
             self.active_wayland_desktop = None;
-            self.tasks.retain(|t| *t != TaskEntry::Single(a));
-            self.tasks.insert(0, TaskEntry::Single(a));
-            if self.tasks.len() > 8 {
-                self.tasks.truncate(8);
-            }
+            self.record_recent_task(TaskEntry::Single(a));
             let continuing = self.mode == ShellMode::Fullscreen(a)
                 && matches!(self.app_transition, AppTransition::Opening { app, .. } if app == a);
             self.mode = ShellMode::Fullscreen(a);
@@ -1935,11 +2276,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
             self.active_wayland_app = None;
             self.active_wayland_desktop = Some(idx);
-            self.tasks.retain(|t| *t != TaskEntry::Desktop(idx));
-            self.tasks.insert(0, TaskEntry::Desktop(idx));
-            if self.tasks.len() > 8 {
-                self.tasks.truncate(8);
-            }
+            self.record_recent_task(TaskEntry::Desktop(idx));
             let continuing = self.mode == ShellMode::FullscreenDesktop(idx)
                 && matches!(self.app_transition, AppTransition::OpeningDesktop { .. });
             self.mode = ShellMode::FullscreenDesktop(idx);
@@ -1957,6 +2294,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     pub fn is_wayland_passthrough(&self) -> bool {
         self.shows_wayland_surface()
             && !self.lockscreen.is_unlocking()
+            && self
+                .quick_switch_frame(self.last_phone_rect.width)
+                .is_none()
             && !self.notification_shade_visible()
             && !self.power_open
             && !self.vol_open
@@ -1982,9 +2322,402 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             || self.qs_edit_anim.value > 0.005
     }
 
+    fn fullscreen_task(&self) -> Option<TaskEntry> {
+        match self.mode {
+            ShellMode::Fullscreen(app) => Some(TaskEntry::Single(app)),
+            ShellMode::FullscreenDesktop(idx) => Some(TaskEntry::Desktop(idx)),
+            ShellMode::Split { top, bottom } => Some(TaskEntry::SplitPair(top, bottom)),
+            _ => None,
+        }
+    }
+
+    fn recent_task_is_pending(&self, task: TaskEntry) -> bool {
+        self.pending_recent_task
+            .is_some_and(|(pending, _)| task == pending)
+    }
+
+    fn record_recent_task(&mut self, task: TaskEntry) {
+        if self.recent_task_is_pending(task) {
+            return;
+        }
+        self.pending_recent_task = None;
+        self.tasks.retain(|&entry| entry != task);
+        self.tasks.insert(0, task);
+        self.tasks.truncate(8);
+    }
+
+    fn nav_pill_offset(delta: [f32; 2]) -> [f32; 2] {
+        [
+            (delta[0] * 0.25).clamp(-36.0, 36.0),
+            (delta[1] * 0.20).clamp(-16.0, 2.0),
+        ]
+    }
+
+    fn quick_switch_tasks(&self, delta: [f32; 2]) -> Option<(TaskEntry, TaskEntry)> {
+        if delta[0].abs() <= delta[1].abs() * 1.35 || delta[1] <= -50.0 {
+            return None;
+        }
+        let outgoing = self.fullscreen_task()?;
+        let len = self.tasks.len();
+        if len < 2 {
+            return None;
+        }
+        let index = self.tasks.iter().position(|&task| task == outgoing)?;
+        let direction = if delta[0] > 0.0 { 1 } else { len - 1 };
+        let incoming = self.tasks[(index + direction) % len];
+        Some((outgoing, incoming))
+    }
+
+    fn quick_switch_frame(&self, width: f32) -> Option<(TaskEntry, TaskEntry, f32, f32)> {
+        if let Some(switch) = &self.quick_switch {
+            return Some((
+                switch.outgoing,
+                switch.incoming,
+                switch.offset.value,
+                width.copysign(switch.offset.from),
+            ));
+        }
+        let ActiveGesture::NavGesture {
+            from_app: true,
+            delta,
+            peak_up: 0.0,
+            ..
+        } = self.gesture
+        else {
+            return None;
+        };
+        let (outgoing, incoming) = self.quick_switch_tasks(delta)?;
+        Some((
+            outgoing,
+            incoming,
+            delta[0].clamp(-width, width),
+            width.copysign(delta[0]),
+        ))
+    }
+
     pub(crate) fn composites_wayland_surface(&self) -> bool {
         self.shows_wayland_surface()
+            && self
+                .quick_switch_frame(self.last_phone_rect.width)
+                .is_none()
             && !(self.notification_shade_visible() && self.wayland_shade_frame.is_some())
+    }
+
+    pub fn set_live_bg_mapped(&mut self, mapped: bool) {
+        self.live_bg_mapped = mapped;
+    }
+
+    pub fn set_wallpaper_dimensions(&mut self, dimensions: [u32; 2]) {
+        if dimensions[0] > 0 && dimensions[1] > 0 {
+            self.wallpaper_dimensions = dimensions;
+        }
+    }
+
+    pub fn is_live_wallpaper_visible(&self) -> bool {
+        if !self.live_bg_mapped {
+            return false;
+        }
+        if self.lockscreen.locked {
+            matches!(self.wallpapers.lock, wallpaper::Wallpaper::Live { .. })
+                || !matches!(self.wallpapers.home, wallpaper::Wallpaper::Live { .. })
+        } else {
+            !self.shows_wayland_surface()
+                && (matches!(self.wallpapers.home, wallpaper::Wallpaper::Live { .. })
+                    || !matches!(self.wallpapers.lock, wallpaper::Wallpaper::Live { .. }))
+        }
+    }
+
+    pub fn has_transparent_background(&self) -> bool {
+        self.composites_wayland_surface() || self.is_live_wallpaper_visible()
+    }
+
+    pub fn active_live_wallpaper_id(&self) -> Option<&str> {
+        if self.lockscreen.locked {
+            self.wallpapers.lock.live_id()
+        } else {
+            self.wallpapers.home.live_id()
+        }
+    }
+
+    pub fn open_embedded_wallpaper_style(&mut self, now: f64) {
+        self.open_app_from(AppId::Wallpaper, None, false, false, false, now);
+        self.app_transition = AppTransition::None;
+    }
+
+    pub fn record_wallpaper_tap(&mut self, norm_x: f32, norm_y: f32) {
+        let pos = [norm_x.clamp(0.0, 1.0), norm_y.clamp(0.0, 1.0)];
+        self.wallpaper_tap_seq = self.wallpaper_tap_seq.saturating_add(1);
+        self.wallpaper_tap_pos = pos;
+        self.pending_wallpaper_tap = Some(pos);
+    }
+
+    pub fn take_pending_wallpaper_tap(&mut self) -> Option<[f32; 2]> {
+        self.pending_wallpaper_tap.take()
+    }
+
+    pub fn wallpaper_state(&self) -> spectre_sdk::wallpaper::WallpaperState {
+        self.wallpapers
+            .to_state(self.sys.wallpaper_idx, self.wallpaper_dimensions)
+    }
+
+    pub fn engine_runtime_state(
+        &self,
+        screen_on: bool,
+    ) -> spectre_sdk::wallpaper::EngineRuntimeState {
+        let primary = self.sys.palette().primary;
+        let accent_rgb = self
+            .sys
+            .accent_rgb
+            .unwrap_or([primary.0, primary.1, primary.2]);
+        spectre_sdk::wallpaper::EngineRuntimeState {
+            visible: screen_on
+                && (self.lockscreen.locked
+                    || !self.shows_wayland_surface()
+                    || self.notification_shade_visible()),
+            locked: self.lockscreen.locked,
+            x_offset: self.wallpaper_offset.current_offset(),
+            y_offset: 0.5,
+            x_step: self.wallpaper_offset.x_step(),
+            zoom_out: self.wallpaper_depth.depth(),
+            dark_mode: self.sys.dark_theme,
+            tap_seq: self.wallpaper_tap_seq,
+            tap_pos: self.wallpaper_tap_pos,
+            accent_rgb,
+        }
+    }
+
+    /// Apply an incoming `org.spectreos.Wallpaper1` D-Bus event and return the updated
+    /// `WallpaperState` whenever active wallpaper targets or extracted colors changed.
+    pub fn apply_wallpaper_service_event(
+        &mut self,
+        ev: wallpaper_service::WallpaperServiceEvent,
+        now: f64,
+    ) -> Option<spectre_sdk::wallpaper::WallpaperState> {
+        use spectre_sdk::wallpaper::WallpaperDestination;
+        use wallpaper_service::WallpaperServiceEvent;
+
+        let aspect =
+            (self.last_phone_rect.width / self.last_phone_rect.height.max(1.0)).clamp(0.25, 4.0);
+        match ev {
+            WallpaperServiceEvent::SetStatic {
+                path,
+                destination,
+                crop,
+                parallax,
+            } => {
+                let prev_home = self.wallpapers.home.clone();
+                let prev_lock = self.wallpapers.lock.clone();
+                match self
+                    .wallpapers
+                    .apply_static_path(&path, destination, crop, parallax, aspect)
+                {
+                    Ok(()) => {
+                        if destination != WallpaperDestination::Lock
+                            && !prev_home.same_visual(&self.wallpapers.home)
+                        {
+                            self.home_prev_wallpaper =
+                                Some(wallpaper::WallpaperTransition::new(prev_home, now));
+                        }
+                        if destination != WallpaperDestination::Home
+                            && !prev_lock.same_visual(&self.wallpapers.lock)
+                        {
+                            self.lock_prev_wallpaper =
+                                Some(wallpaper::WallpaperTransition::new(prev_lock, now));
+                        }
+                        if destination != WallpaperDestination::Lock {
+                            self.refresh_dynamic_wallpaper_accent();
+                        }
+                        self.wallpapers.persist_runtime_state(
+                            self.sys.wallpaper_idx,
+                            self.wallpaper_dimensions,
+                        );
+                        Some(self.wallpaper_state())
+                    }
+                    Err(err) => {
+                        self.show_toast(format!("Could not set wallpaper: {err}"), now);
+                        None
+                    }
+                }
+            }
+            WallpaperServiceEvent::SetPreset { index, destination } => {
+                let prev_home = self.wallpapers.home.clone();
+                let prev_lock = self.wallpapers.lock.clone();
+                if self.wallpapers.apply_preset(index, destination).is_ok() {
+                    if destination != WallpaperDestination::Lock
+                        && !prev_home.same_visual(&self.wallpapers.home)
+                    {
+                        self.home_prev_wallpaper =
+                            Some(wallpaper::WallpaperTransition::new(prev_home, now));
+                    }
+                    if destination != WallpaperDestination::Home
+                        && !prev_lock.same_visual(&self.wallpapers.lock)
+                    {
+                        self.lock_prev_wallpaper =
+                            Some(wallpaper::WallpaperTransition::new(prev_lock, now));
+                    }
+                    if destination != WallpaperDestination::Lock {
+                        self.refresh_dynamic_wallpaper_accent();
+                    }
+                    self.wallpapers
+                        .persist_runtime_state(self.sys.wallpaper_idx, self.wallpaper_dimensions);
+                    Some(self.wallpaper_state())
+                } else {
+                    None
+                }
+            }
+            WallpaperServiceEvent::SetLive { id, destination } => {
+                let prev_home = self.wallpapers.home.clone();
+                let prev_lock = self.wallpapers.lock.clone();
+                if self.wallpapers.apply_live(&id, destination).is_ok() {
+                    if destination != WallpaperDestination::Lock
+                        && !prev_home.same_visual(&self.wallpapers.home)
+                    {
+                        self.home_prev_wallpaper =
+                            Some(wallpaper::WallpaperTransition::new(prev_home, now));
+                    }
+                    if destination != WallpaperDestination::Home
+                        && !prev_lock.same_visual(&self.wallpapers.lock)
+                    {
+                        self.lock_prev_wallpaper =
+                            Some(wallpaper::WallpaperTransition::new(prev_lock, now));
+                    }
+                    self.wallpapers
+                        .persist_runtime_state(self.sys.wallpaper_idx, self.wallpaper_dimensions);
+                    Some(self.wallpaper_state())
+                } else {
+                    None
+                }
+            }
+            WallpaperServiceEvent::Clear { destination } => {
+                let prev_home = self.wallpapers.home.clone();
+                let prev_lock = self.wallpapers.lock.clone();
+                if self.wallpapers.clear(destination).is_ok() {
+                    if destination != WallpaperDestination::Lock
+                        && !prev_home.same_visual(&self.wallpapers.home)
+                    {
+                        self.home_prev_wallpaper =
+                            Some(wallpaper::WallpaperTransition::new(prev_home, now));
+                    }
+                    if destination != WallpaperDestination::Home
+                        && !prev_lock.same_visual(&self.wallpapers.lock)
+                    {
+                        self.lock_prev_wallpaper =
+                            Some(wallpaper::WallpaperTransition::new(prev_lock, now));
+                    }
+                    if destination != WallpaperDestination::Lock {
+                        self.refresh_dynamic_wallpaper_accent();
+                    }
+                    self.wallpapers
+                        .persist_runtime_state(self.sys.wallpaper_idx, self.wallpaper_dimensions);
+                    Some(self.wallpaper_state())
+                } else {
+                    None
+                }
+            }
+            WallpaperServiceEvent::SetOffsets {
+                x_offset,
+                y_offset: _,
+                x_step,
+            } => {
+                self.wallpaper_offset.set_external_offset(x_offset, x_step);
+                None
+            }
+            WallpaperServiceEvent::SetZoomOut { zoom } => {
+                self.wallpaper_depth.set_external_zoom(if zoom > 0.001 {
+                    Some(zoom)
+                } else {
+                    None
+                });
+                None
+            }
+            WallpaperServiceEvent::ReportLiveColors { colors } => {
+                self.wallpapers.set_live_colors(colors);
+                self.refresh_dynamic_wallpaper_accent();
+                self.wallpapers
+                    .persist_runtime_state(self.sys.wallpaper_idx, self.wallpaper_dimensions);
+                Some(self.wallpaper_state())
+            }
+            WallpaperServiceEvent::PortalPreview {
+                path_or_uri,
+                destination,
+            } => {
+                self.host_commands.push(HostCommand::LaunchWallpaperApp {
+                    preview_path: Some(path_or_uri),
+                    destination: Some(destination.as_str().to_string()),
+                });
+                None
+            }
+        }
+    }
+
+    fn refresh_dynamic_wallpaper_accent(&mut self) {
+        if let Some(slot) = self.sys.wallpaper_color_slot {
+            let swatches = self.wallpapers.home_swatch_colors(self.sys.wallpaper_idx);
+            let Color(r, g, b, _) = swatches[slot.min(3)];
+            self.sys.accent_rgb = Some([r, g, b]);
+            self.sys.save_persisted_settings();
+        }
+    }
+
+    fn paint_home_wallpaper(&mut self, f: &mut Frame<'_>, phone: Rect, now: f64) {
+        self.paint_home_wallpaper_with_scrim(f, phone, now, self.wallpaper_depth.scrim_alpha());
+    }
+
+    fn paint_home_wallpaper_with_scrim(
+        &mut self,
+        f: &mut Frame<'_>,
+        phone: Rect,
+        now: f64,
+        scrim: f32,
+    ) {
+        let reduced = f.reduced_motion();
+        let anim_scale = if reduced { 0.0 } else { self.sys.anim_scale() };
+        let live_active = self.is_live_wallpaper_visible();
+        let x_offset = self.wallpaper_offset.current_offset();
+        let depth = self.wallpaper_depth.depth();
+
+        // Smooth Lock -> Home unlock crossfade + 1.06x -> 1.0x scale when lock & home differ
+        if !live_active
+            && anim_scale > 0.0
+            && let Some(unlock_t) = self.lockscreen.unlock_progress()
+            && !self.wallpapers.lock.same_visual(&self.wallpapers.home)
+        {
+            let ease = emphasized_decelerate(unlock_t);
+            let scale = lerp(1.06, 1.0, ease);
+            let cx = phone.x + phone.width * 0.5;
+            let cy = phone.y + phone.height * 0.5;
+            f.within(phone, |f| {
+                f.push_transform([cx, cy], [0.0, 0.0], [scale, scale], 0.0);
+                self.wallpapers.lock.paint(f, phone, self.sys.wallpaper_idx);
+                f.push_layer(phone, ease);
+                self.wallpapers.home.paint(f, phone, self.sys.wallpaper_idx);
+                f.pop_layer();
+                f.pop_transform();
+            });
+            f.continuous(phone);
+            return;
+        }
+
+        let crossfade_active = self.wallpapers.home.paint_with_motion(
+            f,
+            phone,
+            self.sys.wallpaper_idx,
+            x_offset,
+            depth,
+            now,
+            anim_scale,
+            self.home_prev_wallpaper.as_ref(),
+            live_active,
+        );
+        if crossfade_active {
+            f.continuous(phone);
+        } else {
+            self.home_prev_wallpaper = None;
+        }
+
+        if !live_active && scrim > 0.005 {
+            f.paint_rect(phone, 0.0, Color(0, 0, 0, (scrim * 255.0).round() as u8));
+        }
     }
 
     pub(crate) fn nav_bar_height(&self) -> f32 {
@@ -2018,7 +2751,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     /// Pin civil time for a preview driven by an external clock.
     pub fn set_clock_hm(&mut self, hh: u8, mm: u8) {
         use chrono::Timelike;
-        if let Some(value) = self.clock.0.with_hour(hh.into()).and_then(|t| t.with_minute(mm.into())) {
+        if let Some(value) = self
+            .clock
+            .0
+            .with_hour(hh.into())
+            .and_then(|t| t.with_minute(mm.into()))
+        {
             self.clock = ClockReading(value);
             self.time_service = TimeService(std::sync::Arc::new(self.clock));
         }
@@ -2053,40 +2791,349 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             })
     }
 
-    #[cfg(feature = "compositor")]
-    pub(crate) fn drive_benchmark_step(&mut self, phase: u32, now: f64) {
+    /// Extended automated animation benchmark sequence (`WISP_BENCH=1` and `wisp-bench`).
+    ///
+    /// Cycles through App Drawer, Notification Shade, Settings, Home, and Recents across
+    /// all three styles (Slide, Cube, Tilt) including open, real horizontal swipes between
+    /// cards, and close. Returns `Some(BenchmarkSwipe)` when the phase should inject a
+    /// live touch drag + release across Recents cards.
+    #[cfg(any(feature = "compositor", feature = "bench"))]
+    pub fn drive_benchmark_step(&mut self, phase: u32, now: f64) -> Option<BenchmarkSwipe> {
         self.lockscreen.locked = false;
-        match phase % 8 {
+        match phase % 18 {
             0 => {
                 self.go_home_now(now);
                 self.drawer_open = true;
                 self.drawer_anim.set(1.0, now, 0.34, 0.26);
+                None
             }
             1 => {
                 self.drawer_open = false;
                 self.drawer_anim.set(0.0, now, 0.34, 0.26);
+                None
             }
             2 => {
                 self.shade_stage = 2;
                 self.shade_anim.set(2.0, now, 0.38, 0.28);
+                None
             }
             3 => {
                 self.shade_stage = 0;
                 self.shade_anim.set(0.0, now, 0.38, 0.28);
+                None
             }
             4 => {
                 self.open_app(AppId::Settings, now);
+                None
             }
             5 => {
                 self.go_home(now);
+                None
             }
+            // Slide: open -> swipe right -> swipe left -> close
             6 => {
+                self.sys.recents_animation = settings::RecentsAnimation::Slide;
                 self.open_overview_now(now);
+                None
             }
+            7 => Some(BenchmarkSwipe::recents_right()),
+            8 => Some(BenchmarkSwipe::recents_left()),
+            9 => {
+                self.go_home_now(now);
+                None
+            }
+            // Cube: open -> swipe right -> swipe left -> close
+            10 => {
+                self.sys.recents_animation = settings::RecentsAnimation::Cube;
+                self.open_overview_now(now);
+                None
+            }
+            11 => Some(BenchmarkSwipe::recents_right()),
+            12 => Some(BenchmarkSwipe::recents_left()),
+            13 => {
+                self.go_home_now(now);
+                None
+            }
+            // Tilt: open -> swipe right -> swipe left -> close
+            14 => {
+                self.sys.recents_animation = settings::RecentsAnimation::Tilt;
+                self.open_overview_now(now);
+                None
+            }
+            15 => Some(BenchmarkSwipe::recents_right()),
+            16 => Some(BenchmarkSwipe::recents_left()),
             _ => {
                 self.go_home_now(now);
+                None
             }
         }
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn configure_benchmark_scene(&mut self, heavy: bool) {
+        self.lockscreen.locked = false;
+        self.sys.anim_scale_idx = 2; // 1.0x
+        self.sys.dark_theme = false;
+        self.sys.wallpaper_idx = 0;
+        self.sys.nav_mode = NavMode::Gestural;
+        self.sys.themed_icons = true;
+        self.set_clock_hm(12, 0);
+        self.desktop_registry.apps.clear();
+        self.tasks = if heavy {
+            vec![
+                TaskEntry::Single(AppId::Settings),
+                TaskEntry::Single(AppId::Browser),
+                TaskEntry::Single(AppId::Gallery),
+                TaskEntry::Single(AppId::Music),
+                TaskEntry::Single(AppId::FDroid),
+                TaskEntry::Single(AppId::Messaging),
+                TaskEntry::Single(AppId::Phone),
+                TaskEntry::Single(AppId::Calendar),
+            ]
+        } else {
+            vec![
+                TaskEntry::Single(AppId::Contacts),
+                TaskEntry::Single(AppId::Clock),
+                TaskEntry::Single(AppId::Calculator),
+            ]
+        };
+        self.notifications.clear();
+        self.notif_history.clear();
+        self.next_notif_id = 1;
+        for (app, title, body) in [
+            ("Messages", "Maya Lin", "Are we still on for the build test at 3?"),
+            ("Calendar", "Release Review", "Starts in 15 minutes · Room 4B"),
+            ("F-Droid", "2 app updates ready", "NewPipe and Organic Maps can be updated"),
+            ("System", "Battery charged", "100% — unplug charger to preserve health"),
+        ] {
+            self.post_notification(app.into(), title.into(), body.into());
+        }
+        for n in &mut self.notifications {
+            n.heads_up_until = None;
+        }
+        self.snap_home_bench();
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn set_recents_animation(&mut self, style: settings::RecentsAnimation) {
+        self.sys.recents_animation = style;
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn snap_home_bench(&mut self) {
+        self.lockscreen.locked = false;
+        self.mode = ShellMode::Home;
+        self.active_wayland_app = None;
+        self.active_wayland_desktop = None;
+        self.app_transition = AppTransition::None;
+        self.preview_transition_t = None;
+        self.drawer_open = false;
+        self.drawer_anim.snap(0.0);
+        self.shade_stage = 0;
+        self.shade_anim.snap(0.0);
+        self.notification_sheet_bounce.snap(1.0);
+        self.overview_anim.snap(0.0);
+        self.overview_scroll = 0.0;
+        self.overview_glide = None;
+        self.overview_exiting = false;
+        self.overview_enter_from = None;
+        self.overview_entering_from_home = false;
+        self.overview_vertical_settle = None;
+        self.overview_edge_spring.reset();
+        self.gesture = ActiveGesture::None;
+        self.press_ctx = PressContext::None;
+        self.task_menu_idx = None;
+        self.toast = None;
+        self.home_prev_wallpaper = None;
+        self.lock_prev_wallpaper = None;
+        self.wallpaper_depth.set_depth(0.0);
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn snap_overview_bench(&mut self, scroll: f32) {
+        self.snap_home_bench();
+        self.mode = ShellMode::Overview;
+        self.overview_anim.snap(1.0);
+        self.overview_scroll = scroll;
+        self.wallpaper_depth.set_depth(1.0);
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn configure_settings_apps_bench(&mut self, total_apps: usize) {
+        self.configure_benchmark_scene(false);
+        self.settings_apps = None;
+        self.desktop_registry.apps.clear();
+        self.sys.shiraz.installed_apps.clear();
+        let builtin_len = AppId::ALL.len();
+        let extra = total_apps.saturating_sub(builtin_len);
+        let palettes: &[[u8; 3]] = &[
+            [0x3B, 0x82, 0xF6],
+            [0x10, 0xB9, 0x81],
+            [0xF5, 0x9E, 0x0B],
+            [0xEF, 0x44, 0x44],
+            [0x8B, 0x5C, 0xF6],
+            [0xEC, 0x48, 0x99],
+            [0x06, 0xB6, 0xD4],
+            [0x84, 0xCC, 0x16],
+        ];
+        let mut icon_palette: Vec<bhoo::Image> = Vec::with_capacity(palettes.len());
+        for (pi, &[r, g, b]) in palettes.iter().enumerate() {
+            let mut rgba = vec![0u8; 48 * 48 * 4];
+            for y in 0..48usize {
+                for x in 0..48usize {
+                    let dx = x as f32 - 23.5;
+                    let dy = y as f32 - 23.5;
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    let off = (y * 48 + x) * 4;
+                    if dist <= 20.0 {
+                        let ring = ((x + y + pi * 5) % 9 == 0) as u8;
+                        rgba[off] = r.saturating_add(ring * 32);
+                        rgba[off + 1] = g.saturating_add(ring * 32);
+                        rgba[off + 2] = b.saturating_add(ring * 32);
+                        rgba[off + 3] = 255;
+                    }
+                }
+            }
+            icon_palette.push(bhoo::Image::rgba(48, 48, rgba).expect("valid icon"));
+        }
+        let mut bench_icons: Vec<Option<bhoo::Image>> = Vec::with_capacity(extra);
+        for i in 0..extra {
+            let is_android = i % 3 == 0;
+            let desktop_id = format!("org.spectreos.bench.app{i:05}.desktop");
+            let name = match i % 5 {
+                0 => format!("App {i:04} Sync & Backup Service"),
+                1 => format!("Notes {i:04}"),
+                2 => format!("Media Player {i:04} — Local Audio & Podcasts"),
+                3 => format!("Maps {i:04} Offline Navigation"),
+                _ => format!("System Utility Tool {i:04}"),
+            };
+            self.desktop_registry.apps.push(freedesktop::DesktopApp {
+                id: desktop_id.clone(),
+                name: name.clone(),
+                generic_name: None,
+                comment: None,
+                icon: None,
+                exec_raw: None,
+                exec_argv: Vec::new(),
+                working_dir: None,
+                terminal: false,
+                dbus_activatable: false,
+                startup_wm_class: None,
+                categories: Vec::new(),
+                keywords: Vec::new(),
+                mime_types: Vec::new(),
+                implements: Vec::new(),
+                desktop_path: std::path::PathBuf::new(),
+                actions: Vec::new(),
+                shiraz_package: is_android.then(|| format!("com.spectre.bench.app{i:05}")),
+            });
+            bench_icons.push(Some(icon_palette[i % icon_palette.len()].clone()));
+        }
+        let mut catalog = settings_apps::SettingsApps::new(&self.desktop_registry, &self.sys.shiraz.installed_apps);
+        catalog.icons = bench_icons;
+        self.settings_apps = Some(catalog);
+        self.mode = ShellMode::Fullscreen(AppId::Settings);
+        *self.settings_app = settings::SettingsApp::default();
+        self.settings_app.set_subpage_preview(settings::SettingsPage::Apps, 0.0);
+        self.settings_app.reset_apps_list_perf();
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn reset_settings_apps_scroll_bench(&mut self) {
+        let (scroll, _) = self.settings_app.scroll_state_mut();
+        *scroll = 0.0;
+        self.scroll_fling = None;
+        self.gesture = ActiveGesture::None;
+        for stretch in &mut self.scroll_stretches {
+            stretch.reset();
+        }
+        self.settings_app.reset_apps_list_perf();
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn settings_apps_perf_bench(&self) -> settings::SettingsListPerf {
+        self.settings_app.apps_list_perf()
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn reset_settings_apps_perf_bench(&mut self) {
+        self.settings_app.reset_apps_list_perf();
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn settings_apps_scroll_bench(&mut self) -> (f32, f32) {
+        let (scroll, max) = self.settings_app.scroll_state_mut();
+        (*scroll, max)
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn start_drawer_bench(&mut self, open: bool, now: f64) {
+        self.drawer_open = open;
+        self.drawer_anim.set(f32::from(open), now, 0.34, 0.26);
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn start_shade_bench(&mut self, stage: u8, now: f64) {
+        self.shade_stage = stage;
+        self.shade_anim.set(stage as f32, now, 0.38, 0.28);
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn snap_overview_open_progress_bench(&mut self, progress: f32) {
+        self.snap_home_bench();
+        self.mode = ShellMode::Overview;
+        self.overview_entering_from_home = true;
+        self.overview_exiting = false;
+        self.overview_anim.snap(progress.clamp(0.0, 1.0));
+        self.overview_scroll = 0.0;
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn snap_overview_close_progress_bench(&mut self, progress_remaining: f32) {
+        self.snap_home_bench();
+        self.mode = ShellMode::Home;
+        self.overview_exiting = true;
+        self.overview_entering_from_home = false;
+        self.overview_anim.snap(progress_remaining.clamp(0.0, 1.0));
+        self.overview_scroll = 0.0;
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn snap_drawer_progress_bench(&mut self, progress: f32) {
+        self.snap_home_bench();
+        self.drawer_open = progress > 0.5;
+        self.drawer_anim.snap(progress.clamp(0.0, 1.0));
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn snap_shade_progress_bench(&mut self, value: f32) {
+        self.snap_home_bench();
+        let clamped = value.clamp(0.0, 2.0);
+        self.shade_stage = if clamped > 1.0 { 2 } else { 1 };
+        self.shade_anim.snap(clamped);
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn last_overview_step_bench(&self) -> f32 {
+        self.last_overview_step
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn overview_scroll_bench(&self) -> f32 {
+        self.overview_scroll
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn is_animating_bench(&self) -> bool {
+        self.has_pending_animation()
+            || self.overview_exiting
+            || self.overview_vertical_settle.is_some()
+            || self.overview_edge_spring.distance().abs() > 0.001
+    }
+
+    #[cfg(feature = "bench")]
+    pub fn prewarm_benchmark_images(&self) -> Vec<bhoo::Image> {
+        crate::icons::prewarm_all(&self.sys.palette())
     }
 
     pub fn set_capture_preset(&mut self, preset: &str) {
@@ -2149,11 +3196,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
             "overview_clock" => {
                 self.mode = ShellMode::Overview;
-        self.active_wayland_app = None;
-        self.active_wayland_desktop = None;
-        if self.native_compositor {
-            self.host_commands.push(HostCommand::MinimizeAll);
-        }
+                self.active_wayland_app = None;
+                self.active_wayland_desktop = None;
+                if self.native_compositor {
+                    self.host_commands.push(HostCommand::MinimizeAll);
+                }
                 self.overview_anim.snap(1.0);
                 self.overview_scroll = 301.48;
             }
@@ -2172,11 +3219,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
             "overview" => {
                 self.mode = ShellMode::Overview;
-        self.active_wayland_app = None;
-        self.active_wayland_desktop = None;
-        if self.native_compositor {
-            self.host_commands.push(HostCommand::MinimizeAll);
-        }
+                self.active_wayland_app = None;
+                self.active_wayland_desktop = None;
+                if self.native_compositor {
+                    self.host_commands.push(HostCommand::MinimizeAll);
+                }
                 self.overview_anim.snap(1.0);
             }
             "split" => {
@@ -2269,6 +3316,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     origin,
                     from_icon: true,
                     from_shade: false,
+                    shade_tile: None,
                     from_overview: false,
                     themed_icon: self.sys.themed_icons,
                     start: 0.0,
@@ -2305,6 +3353,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     },
                     from_icon: false,
                     from_shade: true,
+                    shade_tile: None,
                     from_overview: false,
                     themed_icon: false,
                     start: 0.0,
@@ -2342,7 +3391,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             7 => {
                 self.tap_shade_header(now);
                 self.qs_edit_open = false;
-                self.qs_edit_anim.set(0.0, now, 0.24, 0.20);
+                self.qs_edit_anim.set(
+                    0.0,
+                    now,
+                    qs_editor::REVEAL_DURATION,
+                    qs_editor::REVEAL_DURATION,
+                );
                 self.qs_edit_drag = None;
                 self.active_apps_open = false;
             }
@@ -2407,7 +3461,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     fn save_home_layout(&mut self, now: f64) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.native_compositor
-            && let Err(error) = HomeLayout::save(self.sys.grid_dims(), &self.home_icons, &self.home_icon_pages)
+            && let Err(error) = HomeLayout::save(
+                self.sys.grid_dims(),
+                &self.home_icons,
+                &self.home_icon_pages,
+                &self.home_dock,
+            )
         {
             eprintln!("Wisp could not save Home layout: {error}");
             self.show_toast("Could not save Home layout", now);
@@ -2415,19 +3474,162 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     }
 
     fn desktop_shortcut_index(&self, id: &str) -> Option<usize> {
-        self.desktop_registry.apps.iter().position(|app| app.id == id)
+        self.desktop_registry
+            .apps
+            .iter()
+            .position(|app| app.id == id)
     }
 
-    fn paint_home_shortcut(&mut self, f: &mut Frame<'_>, rect: Rect, app: &HomeApp, palette: &Palette) {
+    fn paint_home_shortcut(
+        &mut self,
+        f: &mut Frame<'_>,
+        rect: Rect,
+        app: &HomeApp,
+        palette: &Palette,
+    ) {
         match app {
             HomeApp::Builtin(app) => {
-                icons::paint_styled_app_icon(self.clock, f, rect, *app, self.sys.themed_icons, palette, self.sys.icon_shape);
+                icons::paint_styled_app_icon(
+                    self.clock,
+                    f,
+                    rect,
+                    *app,
+                    self.sys.themed_icons,
+                    palette,
+                    self.sys.icon_shape,
+                );
             }
             HomeApp::Desktop(id) => {
                 if let Some(index) = self.desktop_shortcut_index(id) {
                     let app = &self.desktop_registry.apps[index];
-                    let image = app.icon.as_deref().and_then(|name| self.desktop_registry.icon_resolver.load_icon_image(name));
-                    freedesktop::paint_desktop_app_icon(f, rect, &app.name, id, image.as_ref(), palette);
+                    let image = app
+                        .icon
+                        .as_deref()
+                        .and_then(|name| self.desktop_registry.icon_resolver.load_icon_image(name));
+                    freedesktop::paint_desktop_app_icon(
+                        f,
+                        rect,
+                        &app.name,
+                        id,
+                        image.as_ref(),
+                        palette,
+                    );
+                }
+            }
+            HomeApp::Folder(members) => {
+                f.paint_rect(rect, rect.width * 0.32, palette.surface_container);
+                let size = rect.width * 0.28;
+                for (i, member) in members.iter().take(4).enumerate() {
+                    let tile = Rect {
+                        x: rect.x + rect.width * 0.19 + (i % 2) as f32 * rect.width * 0.34,
+                        y: rect.y + rect.height * 0.19 + (i / 2) as f32 * rect.height * 0.34,
+                        width: size,
+                        height: size,
+                    };
+                    self.paint_home_shortcut(f, tile, member, palette);
+                }
+            }
+        }
+    }
+
+    fn paint_open_home_folder(&mut self, f: &mut Frame<'_>, phone: Rect, p: &Palette, now: f64) {
+        let Some(index) = self.open_home_folder else {
+            return;
+        };
+        let Some((_, _, HomeApp::Folder(members))) = self.home_icons.get(index) else {
+            self.open_home_folder = None;
+            return;
+        };
+        let members = members.clone();
+        let width = (phone.width - 48.0).min(280.0);
+        let height = 56.0 + members.len().div_ceil(3) as f32 * 84.0;
+        let panel = Rect {
+            x: phone.x + (phone.width - width) * 0.5,
+            y: phone.y + (phone.height - height) * 0.5,
+            width,
+            height,
+        };
+        f.paint_rect(phone, 0.0, Color(0, 0, 0, 110));
+        let inside = f.pointer_in(panel);
+        let close = f.without_pointer_input(inside, |f| {
+            f.target(
+                LAUNCHER_ID + 0x6000,
+                phone,
+                "Close folder",
+                true,
+                Role::Button,
+            )
+        });
+        if close.clicked {
+            self.open_home_folder = None;
+        }
+        f.without_pointer_input(true, |f| {
+            f.target(
+                LAUNCHER_ID + 0x6001,
+                panel,
+                "Folder contents",
+                true,
+                Role::Group,
+            );
+        });
+        f.paint_rect(panel, 28.0, p.surface_container);
+        f.styled_text(
+            Rect {
+                height: 48.0,
+                ..panel
+            },
+            "Folder",
+            p.on_surface,
+            text_style(18.0, 500, 1),
+        );
+        let step = (width - 24.0) / 3.0;
+        for (i, member) in members.iter().enumerate() {
+            let slot = Rect {
+                x: panel.x + 12.0 + (i % 3) as f32 * step,
+                y: panel.y + 48.0 + (i / 3) as f32 * 84.0,
+                width: step,
+                height: 80.0,
+            };
+            let icon = Rect {
+                x: slot.x + (step - 44.0) * 0.5,
+                y: slot.y + 4.0,
+                width: 44.0,
+                height: 44.0,
+            };
+            let name = self.home_shortcut_name(member).to_owned();
+            let entry = match member {
+                HomeApp::Builtin(app) if !self.is_app_hidden(*app) => Some(TaskEntry::Single(*app)),
+                HomeApp::Desktop(id) => self.desktop_shortcut_index(id).map(TaskEntry::Desktop),
+                _ => None,
+            };
+            let response = f.target(
+                LAUNCHER_ID + 0x6010 + i as u64,
+                slot,
+                &name,
+                entry.is_some(),
+                Role::Button,
+            );
+            self.paint_home_shortcut(f, icon, member, p);
+            f.styled_text(
+                Rect {
+                    y: slot.y + 51.0,
+                    height: 22.0,
+                    ..slot
+                },
+                &name,
+                p.on_surface,
+                text_style(11.0, 500, 1),
+            );
+            if response.clicked {
+                self.open_home_folder = None;
+                match entry {
+                    Some(TaskEntry::Single(app)) => {
+                        self.open_app_from(app, Some(icon), true, false, self.sys.themed_icons, now)
+                    }
+                    Some(TaskEntry::Desktop(index)) => {
+                        self.open_desktop_app_from(index, None, Some(icon), false, now)
+                    }
+                    _ => {}
                 }
             }
         }
@@ -2437,7 +3639,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.home_page_count = self.home_icon_pages.iter().max().map_or(1, |page| page + 1);
         if self.home_page >= self.home_page_count {
             self.home_page = self.home_page_count - 1;
-            self.home_page_anim.set(self.home_page as f32, now, 0.26, 0.22);
+            self.home_page_anim
+                .set(self.home_page as f32, now, 0.26, 0.22);
         }
     }
 
@@ -2454,14 +3657,174 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         })
     }
 
-    fn home_drop_slot(&self, pos: [f32; 2], existing: Option<usize>, from_drawer: bool) -> Option<(usize, usize)> {
-        let workspace = self.last_ws_rect;
-        if workspace.width <= 0.0 || workspace.height <= 0.0 || !workspace.contains(pos) {
+    fn visible_dock_slots(&self) -> Vec<usize> {
+        self.home_dock
+            .iter()
+            .enumerate()
+            .filter_map(|(index, app)| {
+                (!matches!(app, Some(HomeApp::Builtin(app)) if self.is_app_hidden(*app)))
+                    .then_some(index)
+            })
+            .collect()
+    }
+
+    fn lifted_home_icon_rect(&self, phone: Rect, pos: [f32; 2], offset: [f32; 2]) -> Rect {
+        let (columns, _) = self.sys.grid_dims();
+        let size = ((phone.width - 16.0) / columns as f32 * 0.72).clamp(44.0, 56.0) * 1.16;
+        Rect {
+            x: pos[0] - offset[0] - size * 0.5,
+            y: pos[1] - offset[1] - size * 0.5,
+            width: size,
+            height: size,
+        }
+    }
+
+    fn dock_drop_slot(&self, point: [f32; 2]) -> Option<usize> {
+        self.last_dock_icon_rects
+            .iter()
+            .find_map(|&(index, bounds)| bounds.contains(point).then_some(index))
+    }
+
+    fn drop_dock_shortcut(
+        &mut self,
+        index: usize,
+        point: [f32; 2],
+        target: Option<usize>,
+        now: f64,
+    ) {
+        if let Some(target) = target {
+            self.home_dock.swap(index, target);
+        } else if let Some((col, row)) = self.home_drop_slot(point, None, false) {
+            let occupied = self
+                .home_icons
+                .iter()
+                .enumerate()
+                .position(|(i, (c, r, _))| {
+                    self.home_icon_pages[i] == self.home_page && (*c, *r) == (col, row)
+                });
+            if occupied.is_some_and(|i| matches!(self.home_icons[i].2, HomeApp::Folder(_))) {
+                return;
+            }
+            let Some(app) = self.home_dock[index].as_ref() else {
+                return;
+            };
+            if !self.can_place_home_shortcut(app, occupied) {
+                return;
+            }
+            let Some(app) = self.home_dock[index].take() else {
+                return;
+            };
+            if let Some(i) = occupied {
+                self.home_dock[index] = Some(std::mem::replace(&mut self.home_icons[i].2, app));
+            } else {
+                self.home_icons.push((col, row, app));
+                self.home_icon_pages.push(self.home_page);
+            }
+        } else {
+            return;
+        }
+        self.save_home_layout(now);
+    }
+
+    fn can_place_home_shortcut(&self, app: &HomeApp, replacing: Option<usize>) -> bool {
+        !self.home_folder_contains(app)
+            && self
+                .home_shortcut_index(app)
+                .is_none_or(|index| replacing == Some(index))
+    }
+
+    fn home_folder_contains(&self, app: &HomeApp) -> bool {
+        self.home_icons
+            .iter()
+            .any(|(_, _, item)| matches!(item, HomeApp::Folder(members) if members.contains(app)))
+    }
+
+    fn home_folder_target(&self, pos: [f32; 2], source: Option<usize>) -> Option<usize> {
+        if source.is_some_and(|index| matches!(self.home_icons[index].2, HomeApp::Folder(_))) {
+            return None;
+        }
+        let (col, row) = self.home_drop_slot(pos, source, false)?;
+        let bounds = self.last_home_drop_rect;
+        let (cols, rows) = self.sys.grid_dims();
+        let cell_w = bounds.width / cols as f32;
+        let cell_h = bounds.height / rows as f32;
+        let scale = bounds.width / self.last_ws_rect.width;
+        let size = (self.last_ws_rect.width / cols as f32 * 0.72).clamp(44.0, 56.0);
+        let center = [
+            bounds.x + (col as f32 + 0.5) * cell_w,
+            bounds.y
+                + row as f32 * cell_h
+                + ((self.last_ws_rect.height / rows as f32 - size - 20.0).max(4.0) + size)
+                    * scale
+                    * 0.5,
+        ];
+        if (pos[0] - center[0]).hypot(pos[1] - center[1]) > size * scale * 0.65 {
+            return None;
+        }
+        self.home_icons
+            .iter()
+            .enumerate()
+            .position(|(index, (c, r, app))| {
+                Some(index) != source
+                    && self.home_icon_pages[index] == self.home_page
+                    && (*c, *r) == (col, row)
+                    && match app {
+                        HomeApp::Builtin(app) => !self.is_app_hidden(*app),
+                        HomeApp::Desktop(id) => self.desktop_shortcut_index(id).is_some(),
+                        HomeApp::Folder(members) => members.len() < 9,
+                    }
+            })
+    }
+
+    fn add_to_home_folder(
+        &mut self,
+        target: usize,
+        member: HomeApp,
+        source: Option<usize>,
+        now: f64,
+    ) {
+        let app = &mut self.home_icons[target].2;
+        if let HomeApp::Folder(members) = app {
+            members.push(member);
+        } else {
+            *app = HomeApp::Folder(vec![app.clone(), member]);
+        }
+        if let Some(source) = source {
+            self.home_icons.remove(source);
+            self.home_icon_pages.remove(source);
+        }
+        self.save_home_layout(now);
+    }
+
+    fn home_shortcut_name<'a>(&'a self, app: &'a HomeApp) -> &'a str {
+        match app {
+            HomeApp::Builtin(app) => app.name(),
+            HomeApp::Desktop(id) => self.desktop_shortcut_index(id).map_or(id.as_str(), |idx| {
+                self.desktop_registry.apps[idx].name.as_str()
+            }),
+            HomeApp::Folder(_) => "Folder",
+        }
+    }
+
+    fn home_drop_slot(
+        &self,
+        pos: [f32; 2],
+        existing: Option<usize>,
+        from_drawer: bool,
+    ) -> Option<(usize, usize)> {
+        let workspace = self.last_home_drop_rect;
+        if pos[1] <= self.last_phone_rect.y + 84.0
+            || workspace.width <= 0.0
+            || workspace.height <= 0.0
+            || !workspace.contains(pos)
+        {
             return None;
         }
         let (columns, rows) = self.sys.grid_dims();
-        let column = (((pos[0] - workspace.x) / workspace.width * columns as f32) as usize).min(columns - 1);
-        let row = (((pos[1] - workspace.y) / workspace.height * rows as f32) as usize).min(rows - 1);
+        let column =
+            (((pos[0] - workspace.x) / workspace.width * columns as f32) as usize).min(columns - 1);
+        let row =
+            (((pos[1] - workspace.y) / workspace.height * rows as f32) as usize).min(rows - 1);
         if !from_drawer {
             return Some((column, row));
         }
@@ -2473,9 +3836,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 occupied.insert((c, r));
             }
         }
+        let workspace = self.last_ws_rect;
         let cell_w = workspace.width / columns as f32;
         let cell_h = workspace.height / rows as f32;
-        (0..rows).flat_map(|r| (0..columns).map(move |c| (c, r)))
+        (0..rows)
+            .flat_map(|r| (0..columns).map(move |c| (c, r)))
             .filter(|&(c, r)| {
                 let cell = Rect {
                     x: workspace.x + c as f32 * cell_w,
@@ -2483,44 +3848,63 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     width: cell_w,
                     height: cell_h,
                 };
-                !occupied.contains(&(c, r)) && self.last_ws_widget_rects.iter().all(|widget| {
-                    let overlap = widget.intersect(cell);
-                    overlap.width == 0.0 || overlap.height == 0.0
-                })
+                !occupied.contains(&(c, r))
+                    && self.last_ws_widget_rects.iter().all(|widget| {
+                        let overlap = widget.intersect(cell);
+                        overlap.width == 0.0 || overlap.height == 0.0
+                    })
             })
             .min_by_key(|&(c, r)| c.abs_diff(column).pow(2) + r.abs_diff(row).pow(2))
     }
 
-    fn reflow_home_grid(&mut self, previous: (usize, usize)) {
-        let (columns, rows) = self.sys.grid_dims();
-        let (old_columns, old_rows) = previous;
-        let adapt = |value: usize, old: usize, new: usize| {
-            (value * (new - 1) + (old - 1) / 2) / (old - 1)
-        };
-        self.home_icon_pages.resize(self.home_icons.len(), 0);
+    fn home_grid_positions(
+        &self,
+        (old_columns, old_rows): (usize, usize),
+        (columns, rows): (usize, usize),
+    ) -> Vec<(usize, usize, usize)> {
+        let adapt =
+            |value: usize, old: usize, new: usize| (value * (new - 1) + (old - 1) / 2) / (old - 1);
+        let mut positions = vec![(0, 0, 0); self.home_icons.len()];
         let mut occupied = std::collections::BTreeSet::new();
         // Allocate visible icons first so a hidden app cannot displace Settings on the Poco.
         let hidden = |index: usize| match self.home_icons[index].2 {
             HomeApp::Builtin(app) => self.is_app_hidden(app),
-            HomeApp::Desktop(_) => false,
+            HomeApp::Desktop(_) | HomeApp::Folder(_) => false,
         };
-        let order: Vec<_> = (0..self.home_icons.len()).filter(|&index| !hidden(index))
-            .chain((0..self.home_icons.len()).filter(|&index| hidden(index))).collect();
-        let mut pages = 1;
+        let order: Vec<_> = (0..self.home_icons.len())
+            .filter(|&index| !hidden(index))
+            .chain((0..self.home_icons.len()).filter(|&index| hidden(index)))
+            .collect();
         for index in order {
             let (x, y, _) = self.home_icons[index];
-            let mut page = self.home_icon_pages[index];
+            let mut page = self.home_icon_pages.get(index).copied().unwrap_or(0);
             let desired = (adapt(x, old_columns, columns), adapt(y, old_rows, rows));
             let slot = loop {
-                if !occupied.contains(&(page, desired.0, desired.1)) { break desired; }
-                let free = (0..rows).rev().flat_map(|row| (0..columns).map(move |col| (col, row)))
+                if !occupied.contains(&(page, desired.0, desired.1)) {
+                    break desired;
+                }
+                let free = (0..rows)
+                    .rev()
+                    .flat_map(|row| (0..columns).map(move |col| (col, row)))
                     .find(|&(col, row)| !occupied.contains(&(page, col, row)));
-                if let Some(slot) = free { break slot; }
+                if let Some(slot) = free {
+                    break slot;
+                }
                 page += 1;
             };
             occupied.insert((page, slot.0, slot.1));
-            self.home_icons[index].0 = slot.0;
-            self.home_icons[index].1 = slot.1;
+            positions[index] = (slot.0, slot.1, page);
+        }
+        positions
+    }
+
+    fn reflow_home_grid(&mut self, previous: (usize, usize)) {
+        let positions = self.home_grid_positions(previous, self.sys.grid_dims());
+        self.home_icon_pages.resize(self.home_icons.len(), 0);
+        let mut pages = 1;
+        for (index, (col, row, page)) in positions.into_iter().enumerate() {
+            self.home_icons[index].0 = col;
+            self.home_icons[index].1 = row;
             self.home_icon_pages[index] = page;
             pages = pages.max(page + 1);
         }
@@ -2538,15 +3922,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     ) -> Option<Rect> {
         let dock_h = 84.0;
         let dock_y = phone.y + phone.height - nav_h - dock_h - 4.0;
-        let dock_apps = [
-            AppId::Phone,
-            AppId::Messaging,
-            AppId::Contacts,
-            AppId::Browser,
-            AppId::Camera,
-        ];
-        if let Some(i) = dock_apps.iter().copied().filter(|&a| !self.is_app_hidden(a)).position(|a| a == app) {
-            let d_cell_w = (phone.width - 16.0) / dock_apps.iter().filter(|&&a| !self.is_app_hidden(a)).count().max(1) as f32;
+        let dock_slots = self.visible_dock_slots();
+        if let Some(i) = dock_slots
+            .iter()
+            .position(|&index| self.home_dock[index] == Some(HomeApp::Builtin(app)))
+        {
+            let d_cell_w = (phone.width - 16.0) / dock_slots.len().max(1) as f32;
             let d_icon = (d_cell_w * 0.72).clamp(44.0, 56.0);
             let cell_x = phone.x + 8.0 + i as f32 * d_cell_w;
             return Some(Rect {
@@ -2557,9 +3938,14 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             });
         }
         if !self.is_app_hidden(app)
-            && let Some((_, &(raw_c, raw_r, _))) = self.home_icons.iter().enumerate().find(|(index, (_, _, candidate))| {
-                *candidate == HomeApp::Builtin(app) && self.home_icon_pages[*index] == self.home_page
-            })
+            && let Some((_, &(raw_c, raw_r, _))) =
+                self.home_icons
+                    .iter()
+                    .enumerate()
+                    .find(|(index, (_, _, candidate))| {
+                        *candidate == HomeApp::Builtin(app)
+                            && self.home_icon_pages[*index] == self.home_page
+                    })
         {
             let ws_top = phone.y + status_h + 16.0;
             let ws_rect = Rect {
@@ -2591,6 +3977,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             return;
         }
         self.prev_launcher_sub = self.launcher_sub;
+        self.wallpaper_launch_origin = None;
         self.launcher_sub = next;
         self.launcher_sub_push = is_push;
         let dur = 0.28;
@@ -2663,8 +4050,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             self.shade_stage = 0;
             self.shade_anim.set(0.0, now, 0.24, 0.18);
         }
-        self.drawer_open = false;
-        self.drawer_anim.set(0.0, now, 0.24, 0.18);
+        self.dismiss_drawer_for_launch(from_icon && !from_shade);
         self.widgets_open = false;
         self.widgets_anim.set(0.0, now, 0.24, 0.18);
         self.home_popup = HomePopup::None;
@@ -2681,24 +4067,27 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.freeform = None;
         self.preview_transition_t = None;
 
-        self.tasks.retain(|t| *t != TaskEntry::Single(app));
-        if self.native_compositor
+        let task = TaskEntry::Single(app);
+        if !self.recent_task_is_pending(task)
+            && self.native_compositor
             && let Some(d) = self.desktop_registry.find_for_builtin(app)
             && let Some(d_idx) = self.desktop_registry.apps.iter().position(|e| e.id == d.id)
         {
             self.tasks.retain(|t| *t != TaskEntry::Desktop(d_idx));
         }
-        self.tasks.insert(0, TaskEntry::Single(app));
-        if self.tasks.len() > 8 {
-            self.tasks.truncate(8);
-        }
+        self.record_recent_task(task);
         self.active_wayland_desktop = None;
         self.wayland_surface_ready = false;
         self.wayland_launch_frame = self.wayland_task_frame(TaskEntry::Single(app)).cloned();
         self.wayland_launch_capture_attempted = false;
         self.mode = ShellMode::Fullscreen(app);
+        if app == AppId::Wallpaper {
+            self.launcher_sub = LauncherSub::WallpaperStyle;
+        }
         self.app_anim.snap(1.0);
-        if self.native_compositor && !matches!(app, AppId::Files | AppId::Calendar) {
+        if self.native_compositor
+            && !matches!(app, AppId::Files | AppId::Calendar | AppId::Wallpaper)
+        {
             self.host_commands.push(HostCommand::LaunchOrFocus(app));
         }
 
@@ -2717,6 +4106,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 origin: start_rect,
                 from_icon,
                 from_shade,
+                shade_tile: None,
                 from_overview: false,
                 themed_icon,
                 start: now,
@@ -2731,6 +4121,32 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
     }
 
+    fn open_settings_from_qs(
+        &mut self,
+        page: settings::SettingsPage,
+        source: SurfaceLaunchOrigin,
+        now: f64,
+    ) {
+        self.settings_app.navigate(page, now);
+        self.open_app_from(
+            AppId::Settings,
+            Some(source.bounds),
+            false,
+            true,
+            false,
+            now,
+        );
+        if let AppTransition::Opening {
+            shade_tile,
+            duration,
+            ..
+        } = &mut self.app_transition
+        {
+            *shade_tile = Some(source);
+            *duration = 0.50 * f64::from(self.sys.anim_scale());
+        }
+    }
+
     fn default_launch_origin(&self) -> Rect {
         let phone = self.last_phone_rect;
         Rect {
@@ -2741,16 +4157,37 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
     }
 
+    fn dismiss_drawer_for_launch(&mut self, from_icon: bool) {
+        let keep_visible = from_icon && self.drawer_open && self.sys.anim_scale() > 0.01;
+        self.drawer_open = false;
+        if keep_visible {
+            // Keep the drawer behind the expanding app while disabling its input.
+            self.drawer_anim.snap(self.drawer_anim.value);
+        } else {
+            self.drawer_anim.snap(0.0);
+        }
+    }
+
     fn finish_app_opening(&mut self, now: f64, reduced: bool) {
         let timing = match self.app_transition {
-            AppTransition::Opening { start, duration, from_shade, .. } => (start, duration, from_shade),
-            AppTransition::OpeningDesktop { start, duration, .. } => (start, duration, false),
+            AppTransition::Opening {
+                start,
+                duration,
+                from_shade,
+                ..
+            } => (start, duration, from_shade),
+            AppTransition::OpeningDesktop {
+                start, duration, ..
+            } => (start, duration, false),
             _ => return,
         };
         let (start, duration, from_shade) = timing;
         if self.preview_transition_t.is_none() && (reduced || now - start >= duration) {
             self.app_transition = AppTransition::None;
             self.wayland_launch_frame = None;
+            if !self.drawer_open {
+                self.drawer_anim.snap(0.0);
+            }
             if from_shade {
                 self.shade_stage = 0;
                 self.shade_anim.snap(0.0);
@@ -2763,14 +4200,26 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     }
 
     fn open_advanced_radio_settings(&mut self, panel: &'static str, now: f64) {
-        if let Some(idx) = self.desktop_registry.apps.iter().position(|app| app.id == "org.gnome.Settings.desktop") {
+        if let Some(idx) = self
+            .desktop_registry
+            .apps
+            .iter()
+            .position(|app| app.id == "org.gnome.Settings.desktop")
+        {
             self.open_desktop_app_from(idx, Some(panel), None, false, now);
         } else {
             self.show_toast("Advanced radio settings are unavailable", now);
         }
     }
 
-    fn open_desktop_app_from(&mut self, idx: usize, argument: Option<&'static str>, origin: Option<Rect>, from_overview: bool, now: f64) {
+    fn open_desktop_app_from(
+        &mut self,
+        idx: usize,
+        argument: Option<&'static str>,
+        origin: Option<Rect>,
+        from_overview: bool,
+        now: f64,
+    ) {
         let Some(entry) = self.desktop_registry.apps.get(idx) else {
             return;
         };
@@ -2779,8 +4228,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let shiraz_pkg = entry.shiraz_package.clone();
         self.shade_stage = 0;
         self.shade_anim.set(0.0, now, 0.24, 0.18);
-        self.drawer_open = false;
-        self.drawer_anim.set(0.0, now, 0.24, 0.18);
+        self.dismiss_drawer_for_launch(origin.is_some() && !from_overview);
         self.widgets_open = false;
         self.widgets_anim.set(0.0, now, 0.24, 0.18);
         self.home_popup = HomePopup::None;
@@ -2802,8 +4250,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
 
         self.active_wayland_app = None;
         self.active_wayland_desktop = None;
-        self.tasks.retain(|t| *t != TaskEntry::Desktop(idx));
-        if self.native_compositor {
+        let task = TaskEntry::Desktop(idx);
+        if !self.recent_task_is_pending(task) && self.native_compositor {
             let dup_builtin: Vec<AppId> = AppId::ALL
                 .iter()
                 .copied()
@@ -2817,10 +4265,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 self.tasks.retain(|t| *t != TaskEntry::Single(a));
             }
         }
-        self.tasks.insert(0, TaskEntry::Desktop(idx));
-        if self.tasks.len() > 8 {
-            self.tasks.truncate(8);
-        }
+        self.record_recent_task(task);
         self.mode = ShellMode::FullscreenDesktop(idx);
         self.app_anim.snap(1.0);
         let scale = f64::from(self.sys.anim_scale());
@@ -2880,12 +4325,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
 
         self.settings_apps = None;
-        self.active_wayland_desktop = active_id.and_then(|id| {
-            self.desktop_registry
-                .apps
-                .iter()
-                .position(|a| a.id == id)
-        });
+        self.active_wayland_desktop =
+            active_id.and_then(|id| self.desktop_registry.apps.iter().position(|a| a.id == id));
         if let Some(mid) = mode_id {
             if let Some(new_idx) = self.desktop_registry.apps.iter().position(|a| a.id == mid) {
                 self.mode = ShellMode::FullscreenDesktop(new_idx);
@@ -2917,8 +4358,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             self.open_app(top, now);
             return;
         }
-        self.tasks.retain(|t| *t != TaskEntry::SplitPair(top, bottom));
-        self.tasks.insert(0, TaskEntry::SplitPair(top, bottom));
+        self.record_recent_task(TaskEntry::SplitPair(top, bottom));
         self.split_ratio = 0.50;
         self.mode = ShellMode::Split { top, bottom };
         self.task_menu_idx = None;
@@ -2948,9 +4388,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     }
 
     fn go_home_with_rect(&mut self, from_override: Option<(Rect, f32)>, now: f64) {
+        self.open_home_folder = None;
+        self.pending_recent_task = None;
         if self.mode == ShellMode::Overview && !self.tasks.is_empty() {
             self.overview_exiting = true;
             self.overview_enter_from = None;
+            self.overview_entering_from_home = false;
             self.overview_vertical_settle = None;
         }
         let closing_app = match self.mode {
@@ -2962,7 +4405,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.shade_stage = 0;
         self.shade_anim.set(0.0, now, 0.26, 0.20);
         self.qs_edit_open = false;
-        self.qs_edit_anim.set(0.0, now, 0.24, 0.20);
+        self.qs_edit_anim.set(
+            0.0,
+            now,
+            qs_editor::REVEAL_DURATION,
+            qs_editor::REVEAL_DURATION,
+        );
         self.qs_edit_drag = None;
         self.active_apps_open = false;
         self.power_open = false;
@@ -2971,8 +4419,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.vol_expanded = false;
         self.vol_anim.set(0.0, now, 0.20, 0.16);
         self.vol_expand_anim.set(0.0, now, 0.20, 0.16);
+        if !self.drawer_open && self.drawer_anim.target > 0.0 {
+            // An interrupted launch should return straight to the workspace.
+            self.drawer_anim.snap(0.0);
+        } else {
+            self.drawer_anim.set(0.0, now, 0.28, 0.20);
+        }
         self.drawer_open = false;
-        self.drawer_anim.set(0.0, now, 0.28, 0.20);
         self.ime_target = None;
         self.ime_anim.set(0.0, now, 0.20, 0.18);
         self.widgets_open = false;
@@ -3029,31 +4482,145 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let up = (-delta[1]).max(0.0);
         let drag = (up / 300.0).clamp(0.0, 1.0);
         let hold = smoothstep(0.02, 0.18, hold_time as f32) * smoothstep(68.0, 155.0, up);
-        let scale = lerp(lerp(1.0, 0.67, drag), 0.52, hold);
+        let held_scale = lerp(0.67, 0.52, smoothstep(68.0, 240.0, up));
+        let scale = lerp(lerp(1.0, 0.67, drag), held_scale, hold);
         let width = phone.width * scale;
         let height = phone.height * scale;
-        (Rect {
-            x: phone.x + (phone.width - width) * 0.5 + delta[0] * 0.44,
-            y: phone.y + (phone.height - height) * 0.5 - 44.0 * drag * (1.0 - hold),
+        (
+            Rect {
+                x: phone.x
+                    + (phone.width - width) * 0.5
+                    + delta[0] * 0.44 * smoothstep(0.0, 44.0, -delta[1]),
+                y: phone.y + (phone.height - height) * 0.5 - 44.0 * drag * (1.0 - hold),
+                width,
+                height,
+            },
+            lerp(
+                self.display_corner_radius * drag,
+                self.display_corner_radius,
+                hold,
+            ),
+        )
+    }
+
+    fn overview_card_size(phone: Rect, content_top: f32, nav_h: f32) -> [f32; 2] {
+        let aspect = phone.height / phone.width.max(1.0);
+        let max_height = (phone.height - (content_top - phone.y) - nav_h - 116.0).max(280.0);
+        let width = (phone.width * 0.67)
+            .clamp(220.0, 286.0)
+            .min(max_height / aspect);
+        [width, width * aspect]
+    }
+
+    fn nav_app_preview(&self, phone: Rect, delta: [f32; 2], hold_time: f64) -> (Rect, f32) {
+        let (current, radius) = self.nav_app_drag_geometry(phone, delta, hold_time);
+        let hold = smoothstep(0.0, 0.14, hold_time as f32) * smoothstep(42.0, 68.0, -delta[1]);
+        if hold <= 0.0 {
+            return (current, radius);
+        }
+        let content_top = phone.y + 31.0 + 22.0;
+        let [width, height] = Self::overview_card_size(phone, content_top, self.nav_bar_height());
+        let settled = Rect {
+            x: phone.x + (phone.width - width) * 0.5,
+            y: content_top + 56.0,
             width,
             height,
-        }, lerp(22.0 * drag, 22.0, hold))
+        };
+        (
+            lerp_rect(current, settled, hold, hold),
+            lerp(radius, self.display_corner_radius, hold),
+        )
+    }
+
+    fn nav_app_drag_geometry(&self, phone: Rect, delta: [f32; 2], hold_time: f64) -> (Rect, f32) {
+        if self.mode == ShellMode::Fullscreen(AppId::Settings) {
+            return self.settings_nav_preview(phone, delta, hold_time);
+        }
+        let progress = (-delta[1] / 300.0).clamp(0.0, 1.0);
+        let scale = lerp(0.90 + 0.10 * self.app_anim.value, 0.67, progress);
+        let width = phone.width * scale;
+        let height = phone.height * scale;
+        (
+            Rect {
+                x: phone.x
+                    + (phone.width - width) * 0.5
+                    + delta[0] * 0.44 * smoothstep(0.0, 44.0, -delta[1]),
+                y: phone.y + (phone.height - height) * 0.5 - 44.0 * progress,
+                width,
+                height,
+            },
+            self.display_corner_radius * progress,
+        )
+    }
+
+    fn nav_preview_drag(&self) -> Option<([f32; 2], f64)> {
+        if let ActiveGesture::NavGesture {
+            delta,
+            from_app: true,
+            hold_time,
+            ..
+        } = self.gesture
+        {
+            return Some((delta, hold_time));
+        }
+        self.nav_preview_return
+            .as_ref()
+            .filter(|preview| self.fullscreen_task() == Some(preview.task))
+            .map(|preview| {
+                (
+                    preview.delta.map(|value| value * preview.progress.value),
+                    preview.hold_time,
+                )
+            })
+    }
+
+    fn nav_overview_peek(delta_y: f32, hold_time: f64) -> f32 {
+        let drag = (-delta_y / 300.0).clamp(0.0, 1.0);
+        let hold = (hold_time as f32 / 0.18).clamp(0.0, 1.0) * smoothstep(20.0, 140.0, -delta_y);
+        smoothstep(0.14, 0.78, drag).max(hold)
+    }
+
+    fn nav_neighbor_x(phone: Rect, card: Rect, peek: f32, hold_time: f64) -> f32 {
+        let reveal = smoothstep(0.04, 0.85, peek).max(smoothstep(0.0, 0.14, hold_time as f32));
+        lerp(
+            phone.x - card.width - 16.0,
+            card.x - card.width - 22.0,
+            reveal,
+        )
     }
 
     fn overview_drag_progress(offset: f32, phone: Rect) -> f32 {
         (offset / (phone.height * 0.16).max(1.0)).clamp(0.0, 1.0)
     }
 
-    fn overview_drag_tint(progress: f32) -> f32 {
-        1.0 - smoothstep(0.0, 1.0, progress)
+    const OVERVIEW_SCRIM: Color = Color(44, 44, 44, 217);
+
+    fn paint_overview_wallpaper(&mut self, f: &mut Frame<'_>, phone: Rect, now: f64) {
+        self.paint_home_wallpaper_with_scrim(
+            f,
+            phone,
+            now,
+            wallpaper_service::WallpaperDepthController::MAX_SCRIM_ALPHA,
+        );
     }
 
-    fn reopen_overview_task(&mut self, task: TaskEntry, origin: Rect, drag_progress: f32, now: f64) {
+    fn reopen_overview_task(
+        &mut self,
+        task: TaskEntry,
+        origin: Rect,
+        drag_progress: f32,
+        now: f64,
+    ) {
         self.overview_vertical_settle = None;
         match task {
             TaskEntry::Single(app) => {
                 self.open_app_from(app, Some(origin), false, false, false, now);
-                if let AppTransition::Opening { from_overview, duration, .. } = &mut self.app_transition {
+                if let AppTransition::Opening {
+                    from_overview,
+                    duration,
+                    ..
+                } = &mut self.app_transition
+                {
                     *from_overview = true;
                     let remaining = 1.0 - drag_progress;
                     *duration = if remaining < 0.001 {
@@ -3085,9 +4652,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 }
                 TaskEntry::Desktop(idx) => {
                     if let Some(entry) = self.desktop_registry.apps.get(idx) {
-                        self.host_commands.push(HostCommand::CloseDesktopApp(
-                            entry.id.clone(),
-                        ));
+                        self.host_commands
+                            .push(HostCommand::CloseDesktopApp(entry.id.clone()));
                     }
                 }
             }
@@ -3109,9 +4675,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             self.go_home(now);
         } else {
             let step = self.last_overview_step.max(220.0);
-            let new_max = ((self.tasks.len().saturating_sub(1)) as f32 * step
-                + 116.0)
-                .max(0.0);
+            let new_max = ((self.tasks.len().saturating_sub(1)) as f32 * step + 116.0).max(0.0);
             let clamped = self.overview_scroll.clamp(0.0, new_max);
             let snapped = ((clamped / step).round() * step).clamp(0.0, new_max);
             self.overview_glide = Some(OverviewGlide::start(
@@ -3127,8 +4691,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.open_overview_from(None, now);
     }
 
-    fn open_overview_from(&mut self, from_rect: Option<(Rect, f32)>, now: f64) {
-        let from_empty_home = self.mode == ShellMode::Home && self.tasks.is_empty();
+    fn open_overview_from(&mut self, entry: Option<OverviewEntry>, now: f64) {
+        let from_home = self.mode == ShellMode::Home;
+        self.overview_focus_task = self.fullscreen_task();
+        let from_empty_home = from_home && self.tasks.is_empty();
+        self.overview_entering_from_home = from_home && !from_empty_home;
         self.overview_exiting = false;
         self.shade_stage = 0;
         self.shade_anim.set(0.0, now, 0.24, 0.18);
@@ -3149,9 +4716,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.power_anim.set(0.0, now, 0.18, 0.16);
         self.task_menu_idx = None;
         if let ShellMode::Split { top, bottom } = self.mode {
-            self.tasks.retain(|t| *t != TaskEntry::SplitPair(top, bottom));
-            self.tasks.insert(0, TaskEntry::SplitPair(top, bottom));
+            self.record_recent_task(TaskEntry::SplitPair(top, bottom));
         }
+        self.pending_recent_task = None;
         self.mode = ShellMode::Overview;
         self.active_wayland_app = None;
         self.active_wayland_desktop = None;
@@ -3160,35 +4727,66 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
         self.overview_scroll = 0.0;
         self.overview_edge_spring.reset();
-        self.overview_enter_from = from_rect;
+        self.overview_enter_from = entry;
         if !from_empty_home {
             self.overview_anim.snap(0.0);
         }
-        self.overview_anim.set(1.0, now, 0.32, 0.24);
+        let enter_duration = if self.overview_entering_from_home {
+            0.38
+        } else {
+            0.32
+        };
+        self.overview_anim.set(1.0, now, enter_duration, 0.24);
     }
 
     fn compact_notification_sheet_top(phone: Rect, status_h: f32) -> f32 {
         phone.y + status_h + 12.0 + 2.0 * QS_COMPACT_TILE_HEIGHT + QS_ROW_GAP + 28.0
     }
 
+    fn reset_notification_scroll(&mut self) {
+        self.shade_scroll = 0.0;
+        self.scroll_stretches[ScrollTarget::ShadeNotifs as usize].reset();
+        if self
+            .scroll_fling
+            .is_some_and(|(target, _)| target == ScrollTarget::ShadeNotifs)
+        {
+            self.scroll_fling = None;
+        }
+    }
+
     fn settle_shade(&mut self, stage: u8, now: f64) {
+        self.settle_shade_with_velocity(stage, 0.0, now);
+    }
+
+    fn settle_shade_with_velocity(&mut self, stage: u8, velocity_px_s: f32, now: f64) {
+        if self.shade_stage == 0 && stage > 0 {
+            self.reset_notification_scroll();
+        }
+        let from = self.shade_anim.value;
+        let target = stage as f32;
+        let open_duration = if stage == 2 {
+            motion::shade_fling_duration(from, target, velocity_px_s, 0.38, 0.18)
+        } else {
+            motion::shade_fling_duration(from, target, velocity_px_s, 0.30, 0.15)
+        };
+        let close_duration = if stage == 1 && from > 1.0 {
+            motion::shade_fling_duration(from, target, velocity_px_s, 0.28, 0.14)
+        } else {
+            motion::shade_fling_duration(from, target, velocity_px_s, 0.26, 0.13)
+        };
         if stage == 1 && self.shade_stage == 0 {
-            let delay = if self.shade_anim.value < 1.0 {
-                0.22 * f64::from(self.sys.anim_scale())
+            let delay = if from < 1.0 {
+                (open_duration * 0.78) * f64::from(self.sys.anim_scale())
             } else {
                 0.0
             };
             self.notification_sheet_bounce.snap(0.0);
-            self.notification_sheet_bounce.set(1.0, now + delay, 0.16, 0.16);
+            self.notification_sheet_bounce
+                .set(1.0, now + delay, 0.16, 0.16);
         }
-        let open_duration = if stage == 2 { 0.40 } else { 0.28 };
-        let close_duration = if stage == 1 && self.shade_anim.value > 1.0 {
-            0.24 * f64::from((self.shade_anim.value - 1.0).clamp(0.15, 1.0))
-        } else {
-            0.24
-        };
         self.shade_stage = stage;
-        self.shade_anim.set(stage as f32, now, open_duration, close_duration);
+        self.shade_anim
+            .set(target, now, open_duration, close_duration);
     }
 
     fn tap_shade_header(&mut self, now: f64) {
@@ -3200,6 +4798,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     }
 
     fn go_back_with_rect(&mut self, from_override: Option<(Rect, f32)>, now: f64) {
+        if self.lockscreen.bouncer_open {
+            self.lockscreen.back_from_bouncer();
+            return;
+        }
         if self.power_open {
             self.power_open = false;
             self.power_anim.set(0.0, now, 0.20, 0.16);
@@ -3209,6 +4811,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             self.active_apps_open = false;
             return;
         }
+        if self.shade_stage == 0 && self.open_home_folder.take().is_some() {
+            return;
+        }
         if self.ime_target.is_some() {
             self.ime_target = None;
             self.ime_anim.set(0.0, now, 0.20, 0.18);
@@ -3216,7 +4821,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
         if self.qs_edit_open {
             self.qs_edit_open = false;
-            self.qs_edit_anim.set(0.0, now, 0.28, 0.24);
+            self.qs_edit_anim.set(
+                0.0,
+                now,
+                qs_editor::REVEAL_DURATION,
+                qs_editor::REVEAL_DURATION,
+            );
             self.qs_edit_drag = None;
             return;
         }
@@ -3260,9 +4870,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
         if self.launcher_sub != LauncherSub::None {
             let next = match self.launcher_sub {
-                LauncherSub::WallpaperPicker | LauncherSub::WallpaperSettings(_) => LauncherSub::WallpaperStyle,
+                LauncherSub::WallpaperPicker | LauncherSub::WallpaperSettings(_) => {
+                    LauncherSub::WallpaperStyle
+                }
                 LauncherSub::WallpaperFiles => {
-                    if self.wallpaper_load.is_none() && self.wallpaper_files.back() { return; }
+                    if self.wallpaper_load.is_none() && self.wallpaper_files.back() {
+                        return;
+                    }
                     self.leave_wallpaper_files(now);
                     return;
                 }
@@ -3278,12 +4892,18 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             return;
                         }
                     }
-                    self.wallpaper_pending.as_ref().map_or(LauncherSub::WallpaperStyle, |pending| pending.return_to)
+                    self.wallpaper_pending
+                        .as_ref()
+                        .map_or(LauncherSub::WallpaperStyle, |pending| pending.return_to)
                 }
                 LauncherSub::HiddenApps => LauncherSub::HomeSettings,
                 _ => LauncherSub::None,
             };
-            self.set_launcher_sub(next, false, now);
+            if next == LauncherSub::None && self.mode == ShellMode::Fullscreen(AppId::Wallpaper) {
+                self.go_home_with_rect(from_override, now);
+            } else {
+                self.set_launcher_sub(next, false, now);
+            }
             return;
         }
         match self.mode {
@@ -3335,17 +4955,31 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         match action {
             ShellAction::None => {}
             ShellAction::OpenApp(app) => self.open_app(app, now),
-            ShellAction::JoinWifi(network) => self.host_commands.push(HostCommand::JoinWifi(network)),
-            ShellAction::ConnectBluetooth(address, connect) => self.host_commands.push(HostCommand::ConnectBluetooth(address, connect)),
-            ShellAction::AdvancedRadioSettings(panel) => self.open_advanced_radio_settings(panel, now),
+            ShellAction::JoinWifi(network, password) => {
+                self.host_commands.push(HostCommand::JoinWifi(network, password))
+            }
+            ShellAction::ConnectBluetooth(address, connect) => self
+                .host_commands
+                .push(HostCommand::ConnectBluetooth(address, connect)),
+            ShellAction::AdvancedRadioSettings(panel) => {
+                self.open_advanced_radio_settings(panel, now)
+            }
             ShellAction::FocusTextField(id) => self.open_ime_for(id),
             ShellAction::BlurTextField => self.blur_app_text_field(now),
             ShellAction::LaunchFilesWindow(folder) => {
-                if self.native_compositor { self.host_commands.push(HostCommand::LaunchFilesWindow(folder)); }
-                else { self.show_toast("Open Files in a Wayland session to use another window", now); }
+                if self.native_compositor {
+                    self.host_commands
+                        .push(HostCommand::LaunchFilesWindow(folder));
+                } else {
+                    self.show_toast("Open Files in a Wayland session to use another window", now);
+                }
             }
-            ShellAction::OpenFile(path) if self.native_compositor => self.host_commands.push(HostCommand::OpenFile(path)),
-            ShellAction::ShareFiles(paths) if self.native_compositor => self.host_commands.push(HostCommand::ShareFiles(paths)),
+            ShellAction::OpenFile(path) if self.native_compositor => {
+                self.host_commands.push(HostCommand::OpenFile(path))
+            }
+            ShellAction::ShareFiles(paths) if self.native_compositor => {
+                self.host_commands.push(HostCommand::ShareFiles(paths))
+            }
             ShellAction::OpenFile(path) => {
                 if let Err(error) = std::process::Command::new("xdg-open").arg(path).spawn() {
                     self.show_toast(format!("Could not open file: {error}"), now);
@@ -3381,6 +5015,16 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 self.vol_open = true;
                 self.vol_anim.set(1.0, now, 0.22, 0.18);
                 self.vol_hide_at = now + 4.5;
+            }
+            ShellAction::OpenWallpaperStyle => {
+                if self.native_compositor {
+                    self.host_commands.push(HostCommand::LaunchWallpaperApp {
+                        preview_path: None,
+                        destination: None,
+                    });
+                } else {
+                    self.open_embedded_wallpaper_style(now);
+                }
             }
             ShellAction::GoHome => self.go_home(now),
             ShellAction::GoBack => self.go_back(now),
@@ -3441,8 +5085,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             ScrollTarget::Drawer => (&mut self.drawer_scroll, self.last_scroll_max[0]),
             ScrollTarget::ShadeNotifs => (&mut self.shade_scroll, self.last_scroll_max[1]),
             ScrollTarget::Widgets => (&mut self.widgets_scroll, self.last_scroll_max[2]),
-            ScrollTarget::WallpaperStyle if self.launcher_sub == LauncherSub::WallpaperPicker =>
-                (&mut self.wallpaper_picker_scroll, self.last_scroll_max[3]),
+            ScrollTarget::WallpaperStyle if self.launcher_sub == LauncherSub::WallpaperPicker => {
+                (&mut self.wallpaper_picker_scroll, self.last_scroll_max[3])
+            }
             ScrollTarget::WallpaperStyle => (&mut self.wallpaper_scroll, self.last_scroll_max[3]),
             ScrollTarget::HomeSettings => (&mut self.home_settings_scroll, self.last_scroll_max[4]),
             ScrollTarget::QsEdit => (&mut self.qs_edit_scroll, self.last_scroll_max[5]),
@@ -3506,14 +5151,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         phone: Rect,
         status_h: f32,
         nav_h: f32,
+        now: f64,
     ) -> (PressContext, ActiveGesture) {
         if !phone.contains(pt) {
             return (PressContext::None, ActiveGesture::None);
         }
-        if self.power_open
-            || self.power_anim.value > 0.08
-            || self.active_apps_open
-        {
+        if self.power_open || self.power_anim.value > 0.08 || self.active_apps_open {
             return (PressContext::None, ActiveGesture::None);
         }
 
@@ -3539,12 +5182,31 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
         }
 
+        if self
+            .last_heads_up_rect
+            .is_some_and(|rect| rect.contains(pt))
+            && let Some(idx) = self.heads_up_index(now)
+        {
+            let notification = &self.notifications[idx];
+            return (
+                PressContext::HeadsUp {
+                    notif_id: notification.id,
+                    ongoing: notification.ongoing,
+                },
+                ActiveGesture::None,
+            );
+        }
+
         // 1b. Android 13 Edge-Back gesture zone on left/right phone edges (works everywhere on WebXDC!)
         let on_qs_edit_btn = self.shade_anim.value > 1.45
             && !self.qs_edit_open
             && self.last_qs_edit_btn.width > 0.0
             && self.last_qs_edit_btn.contains(pt);
-        let edge_strip = if self.shows_wayland_surface() { 22.0 } else { 18.0 };
+        let edge_strip = if self.shows_wayland_surface() {
+            22.0
+        } else {
+            18.0
+        };
         if self.can_go_back()
             && !on_qs_edit_btn
             && !self.vol_open
@@ -3553,10 +5215,16 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             && pt[1] <= phone.y + phone.height - nav_h - 14.0
         {
             if pt[0] <= phone.x + edge_strip {
-                return (PressContext::EdgeBack { right_edge: false }, ActiveGesture::None);
+                return (
+                    PressContext::EdgeBack { right_edge: false },
+                    ActiveGesture::None,
+                );
             }
             if pt[0] >= phone.x + phone.width - edge_strip {
-                return (PressContext::EdgeBack { right_edge: true }, ActiveGesture::None);
+                return (
+                    PressContext::EdgeBack { right_edge: true },
+                    ActiveGesture::None,
+                );
             }
         }
 
@@ -3582,7 +5250,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         if self.shade_anim.value > 0.05 || self.shade_stage > 0 {
             let s2 = (self.shade_anim.value - 1.0).clamp(0.0, 1.0);
             // Direct capture on Brightness slider when expanded enough
-            if s2 > 0.35 && self.last_brightness_rect.width > 0.0 && self.last_brightness_rect.contains(pt) {
+            if s2 > 0.35
+                && self.last_brightness_rect.width > 0.0
+                && self.last_brightness_rect.contains(pt)
+            {
                 return (
                     PressContext::None,
                     ActiveGesture::BrightnessSlider {
@@ -3591,13 +5262,16 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 );
             }
             // Horizontal page swipe or vertical collapse on 2x4 QS grid
-            if s2 > 0.45 && self.last_qs_grid_rect.width > 0.0 && self.last_qs_grid_rect.contains(pt) {
+            if s2 > 0.45
+                && self.last_qs_grid_rect.width > 0.0
+                && self.last_qs_grid_rect.contains(pt)
+            {
                 return (PressContext::QsGrid, ActiveGesture::None);
             }
             // Notification list / card swipe in Stage 1
             if s2 < 0.55 {
-                let in_notifs = self.last_notif_container.width > 0.0
-                    && self.last_notif_container.contains(pt);
+                let in_notifs =
+                    self.last_notif_container.width > 0.0 && self.last_notif_container.contains(pt);
                 let mut hit_notif = None;
                 if in_notifs {
                     for &(id, ongoing, rect) in &self.last_notif_rects {
@@ -3740,6 +5414,22 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             );
         }
 
+        if self.mode == ShellMode::Fullscreen(AppId::Wallpaper) {
+            let target = match self.launcher_sub {
+                LauncherSub::WallpaperStyle | LauncherSub::WallpaperPicker => {
+                    PressContext::ScrollList {
+                        target: ScrollTarget::WallpaperStyle,
+                    }
+                }
+                _ => PressContext::None,
+            };
+            return (target, ActiveGesture::None);
+        }
+
+        if self.open_home_folder.is_some() {
+            return (PressContext::None, ActiveGesture::None);
+        }
+
         // 10. Home Screen & Launcher Overlays
         if self.mode == ShellMode::Home {
             if self.home_popup != HomePopup::None {
@@ -3762,7 +5452,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         ActiveGesture::None,
                     );
                 }
-                LauncherSub::WallpaperFiles | LauncherSub::WallpaperPreview | LauncherSub::WallpaperSettings(_) => {
+                LauncherSub::WallpaperFiles
+                | LauncherSub::WallpaperPreview
+                | LauncherSub::WallpaperSettings(_) => {
                     return (PressContext::None, ActiveGesture::None);
                 }
                 LauncherSub::None => {}
@@ -3797,19 +5489,20 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     return (
                         PressContext::HomeIcon {
                             ws_idx,
-                            anchor: [cell_center[0], cell_center[1] - 15.0],
+                            anchor: rect,
                             cell_center,
                         },
                         ActiveGesture::None,
                     );
                 }
             }
-            for &(app, rect) in &self.last_dock_icon_rects {
-                if rect.contains(pt) {
+            for &(index, rect) in &self.last_dock_icon_rects {
+                if self.home_dock[index].is_some() && rect.contains(pt) {
                     return (
                         PressContext::DockIcon {
-                            app,
-                            anchor: [rect.x + rect.width * 0.5, rect.y + 8.0],
+                            index,
+                            anchor: rect,
+                            center: [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5],
                         },
                         ActiveGesture::None,
                     );
@@ -3854,6 +5547,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             && let Some(pt) = input.pointer
         {
             self.scroll_fling = None;
+            self.wallpaper_wheel.cancel();
             if self.ime_target.is_some() {
                 let kb_top = phone.y + phone.height - nav_h - 236.0;
                 let in_top_search = pt[1] <= phone.y + status_h + 76.0;
@@ -3868,12 +5562,14 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             self.preview_stretch = None;
             self.pointer_down = true;
             self.press_origin = pt;
+            self.home_landing = None;
+            self.wallpaper_palette_swipe = false;
             self.press_time = now;
             self.long_press_fired = false;
             self.vel_tracker.clear();
             self.vel_tracker.push(now, pt);
 
-            let (ctx, immediate) = self.classify_press(pt, phone, status_h, nav_h);
+            let (ctx, immediate) = self.classify_press(pt, phone, status_h, nav_h, now);
             // Trigger authentic Android radial ink ripple immediately on notification touch-down!
             if let PressContext::ShadeBody {
                 notif: Some((nid, _)),
@@ -3885,8 +5581,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
             self.pressed_drawer_icon = None;
             if matches!(ctx, PressContext::DrawerBody { in_header: false })
-                && self.drawer_open && !self.sys.lock_layout
-                && let Some((app, _, center)) = self.last_drawer_icon_rects.iter().find(|(_, rect, _)| rect.contains(pt))
+                && self.drawer_open
+                && !self.sys.lock_layout
+                && let Some((app, _, center)) = self
+                    .last_drawer_icon_rects
+                    .iter()
+                    .find(|(_, rect, _)| rect.contains(pt))
             {
                 self.pressed_drawer_icon = Some((app.clone(), *center));
             }
@@ -3919,17 +5619,29 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 let dist = dx.hypot(dy);
 
                 // A stationary hold on a radio tile opens the corresponding Settings page.
-                if self.gesture == ActiveGesture::None && !self.long_press_fired
-                    && !self.lockscreen.locked && !self.qs_edit_open && dist < 12.0
-                    && matches!(self.press_ctx, PressContext::QsGrid | PressContext::ShadeBody { notif: None, .. })
-                    && let Some(slot) = self.last_radio_tile_rects.iter().position(|rect| rect.is_some_and(|r| r.contains(self.press_origin)))
+                if self.gesture == ActiveGesture::None
+                    && !self.long_press_fired
+                    && !self.lockscreen.locked
+                    && !self.qs_edit_open
+                    && dist < 12.0
+                    && matches!(
+                        self.press_ctx,
+                        PressContext::QsGrid | PressContext::ShadeBody { notif: None, .. }
+                    )
+                    && let Some((slot, &Some(tile))) =
+                        self.last_radio_tiles.iter().enumerate().find(|(_, tile)| {
+                            tile.is_some_and(|tile| tile.bounds.contains(self.press_origin))
+                        })
                 {
                     if now - self.press_time >= 0.45 {
                         self.long_press_fired = true;
                         suppress_child_input = true;
-                        let page = if slot == 0 { settings::SettingsPage::Internet } else { settings::SettingsPage::Connected };
-                        self.settings_app.navigate(page, now);
-                        self.open_app_from(AppId::Settings, None, false, true, false, now);
+                        let page = if slot == 0 {
+                            settings::SettingsPage::Internet
+                        } else {
+                            settings::SettingsPage::Connected
+                        };
+                        self.open_settings_from_qs(page, tile, now);
                     } else {
                         f.continuous(phone);
                     }
@@ -3982,7 +5694,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                 } else {
                                     f.continuous(phone);
                                 }
-                            } else if self.long_press_fired && dist >= TOUCH_SLOP
+                            } else if self.long_press_fired
+                                && dist >= TOUCH_SLOP
                                 && !input.released
                                 && let Some((_, center)) = self.pressed_drawer_icon.as_ref()
                             {
@@ -3993,8 +5706,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                 self.scroll_fling = None;
                                 self.gesture = ActiveGesture::HomeIconDrag {
                                     ws_idx: None,
+                                    dock_idx: None,
                                     pos: pt,
-                                    offset: [self.press_origin[0] - center[0], self.press_origin[1] - center[1]],
+                                    offset: [
+                                        self.press_origin[0] - center[0],
+                                        self.press_origin[1] - center[1],
+                                    ],
                                 };
                             }
                         }
@@ -4006,7 +5723,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             if !self.long_press_fired && dist < 14.0 {
                                 if now - self.press_time >= 0.36 {
                                     self.long_press_fired = true;
-                                    if let Some((_, _, HomeApp::Builtin(app))) = self.home_icons.get(ws_idx) {
+                                    if let Some((_, _, HomeApp::Builtin(app))) =
+                                        self.home_icons.get(ws_idx)
+                                    {
                                         let popup = HomePopup::AppShortcuts { app: *app, anchor };
                                         self.home_popup = popup;
                                         self.last_home_popup = popup;
@@ -4025,6 +5744,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                 self.home_reorder_anim.set(1.0, now, 0.26, 0.20);
                                 self.gesture = ActiveGesture::HomeIconDrag {
                                     ws_idx: Some(ws_idx),
+                                    dock_idx: None,
                                     pos: pt,
                                     offset: [
                                         self.press_origin[0] - cell_center[0],
@@ -4033,19 +5753,39 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                 };
                             }
                         }
-                        PressContext::DockIcon { app, anchor } => {
+                        PressContext::DockIcon {
+                            index,
+                            anchor,
+                            center,
+                        } => {
                             if !self.long_press_fired && dist < 14.0 {
                                 if now - self.press_time >= 0.36 {
                                     self.long_press_fired = true;
-                                    let popup = HomePopup::AppShortcuts { app, anchor };
-                                    self.home_popup = popup;
-                                    self.last_home_popup = popup;
-                                    self.popup_anim.snap(0.0);
-                                    self.popup_anim.set(1.0, now, 0.18, 0.13);
+                                    if let Some(HomeApp::Builtin(app)) = self.home_dock[index] {
+                                        let popup = HomePopup::AppShortcuts { app, anchor };
+                                        self.home_popup = popup;
+                                        self.last_home_popup = popup;
+                                        self.popup_anim.snap(0.0);
+                                        self.popup_anim.set(1.0, now, 0.18, 0.13);
+                                    }
                                     suppress_child_input = true;
                                 } else {
                                     f.continuous(phone);
                                 }
+                            } else if self.long_press_fired && !self.sys.lock_layout && dist >= 12.0
+                            {
+                                self.home_popup = HomePopup::None;
+                                self.popup_anim.snap(0.0);
+                                self.home_reorder_anim.set(1.0, now, 0.26, 0.20);
+                                self.gesture = ActiveGesture::HomeIconDrag {
+                                    ws_idx: None,
+                                    dock_idx: Some(index),
+                                    pos: pt,
+                                    offset: [
+                                        self.press_origin[0] - center[0],
+                                        self.press_origin[1] - center[1],
+                                    ],
+                                };
                             }
                         }
                         PressContext::ShadeBody {
@@ -4078,7 +5818,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 }
 
                 // Intercept drag once movement exceeds TOUCH_SLOP (Android onInterceptTouchEvent!)
-                if self.gesture == ActiveGesture::None && !self.long_press_fired && dist >= TOUCH_SLOP
+                if self.gesture == ActiveGesture::None
+                    && !self.long_press_fired
+                    && dist >= TOUCH_SLOP
                 {
                     let anchor_x = self.press_origin[0] + dx.signum() * TOUCH_SLOP.min(dx.abs());
                     let anchor_y = self.press_origin[1] + dy.signum() * TOUCH_SLOP.min(dy.abs());
@@ -4102,6 +5844,16 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                     start_val: self.shade_anim.value,
                                     anchor_y,
                                     span: shade_span,
+                                };
+                            }
+                        }
+                        PressContext::HeadsUp { notif_id, ongoing } => {
+                            if dx.abs() > dy.abs() * 1.15 {
+                                self.gesture = ActiveGesture::NotifSwipe {
+                                    notif_id,
+                                    ongoing,
+                                    anchor_x,
+                                    offset_x: 0.0,
                                 };
                             }
                         }
@@ -4235,6 +5987,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                 delta: [dx, dy],
                                 from_app,
                                 hold_time: 0.0,
+                                peak_up: 0.0,
                             };
                         }
                         PressContext::OverviewCard {
@@ -4267,19 +6020,34 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             }
                         }
                         PressContext::ScrollList { target } => {
-                            let (_cur_s, max_s) = self.current_scroll_and_max(target);
-                            // ALWAYS engage ListScroll on vertical drags past TOUCH_SLOP (even if max_s == 0!)
-                            // so top/bottom EdgeEffect stretch works everywhere AND held ripples cancel cleanly!
-                            if dy.abs() >= dx.abs() * 1.05 {
+                            let palette = matches!(target, ScrollTarget::WallpaperStyle)
+                                && self.launcher_sub == LauncherSub::WallpaperStyle
+                                && self.wallpaper_tab_basic
+                                && self.wallpaper_palette_bounds.contains(self.press_origin);
+                            if palette && dx.abs() > 8.0 && dx.abs() > dy.abs() {
+                                // Keep this drag with the pager even if it later drifts vertically.
+                                self.wallpaper_palette_swipe = true;
+                                self.press_ctx = PressContext::None;
+                            } else if (palette && dy.abs() > 8.0 && dy.abs() >= dx.abs())
+                                || (!palette && dy.abs() >= dx.abs() * 1.05)
+                            {
+                                let (_, max_scroll) = self.current_scroll_and_max(target);
                                 self.gesture = ActiveGesture::ListScroll {
                                     target,
                                     last_y: anchor_y,
-                                    max_scroll: max_s,
+                                    max_scroll,
                                 };
                             }
                         }
                         PressContext::None | PressContext::QsEditTile { .. } => {}
                     }
+                }
+
+                if matches!(
+                    self.gesture,
+                    ActiveGesture::ShadeScrub { start_stage: 0, .. }
+                ) {
+                    self.reset_notification_scroll();
                 }
 
                 // Update active gesture 1:1 with finger/cursor!
@@ -4295,7 +6063,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             pull,
                             committed,
                         } => {
-                            *y = pt[1].clamp(phone.y + status_h + 28.0, phone.y + phone.height - nav_h - 28.0);
+                            *y = pt[1].clamp(
+                                phone.y + status_h + 28.0,
+                                phone.y + phone.height - nav_h - 28.0,
+                            );
                             let raw = if *right_edge {
                                 *anchor_x - pt[0]
                             } else {
@@ -4312,14 +6083,17 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         } => {
                             let dy = pt[1] - *anchor_y;
                             let sheet_travel = (phone.y + phone.height
-                                - Self::compact_notification_sheet_top(phone, status_h)).max(1.0);
+                                - Self::compact_notification_sheet_top(phone, status_h))
+                            .max(1.0);
                             // Convert progress to distance first so the sheet moves 1:1 with touch.
                             let start = *start_val - 1.0;
-                            let offset = start * if start > 0.0 { sheet_travel } else { *span } + dy;
+                            let offset =
+                                start * if start > 0.0 { sheet_travel } else { *span } + dy;
                             let travel = if offset > 0.0 { sheet_travel } else { *span };
                             let min_v = start_stage.saturating_sub(1) as f32;
                             let max_v = (*start_stage + 1).min(2) as f32;
                             let val = (1.0 + offset / travel).clamp(min_v, max_v);
+                            self.shade_dismiss_motion = *start_stage == 1 && val < 1.0;
                             self.shade_anim.snap(val);
                         }
                         ActiveGesture::DrawerScrub {
@@ -4343,27 +6117,31 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             delta,
                             from_app,
                             hold_time,
+                            peak_up,
                         } => {
                             *delta = [pt[0] - origin[0], pt[1] - origin[1]];
-                            let vel = self.vel_tracker.velocity(now);
-                            if *from_app && delta[1] < -64.0 && vel[1].abs() < 85.0 {
-                                *hold_time += dt as f64;
-                            } else if vel[1].abs() > 140.0 {
-                                *hold_time = (*hold_time - dt as f64 * 2.0).max(0.0);
+                            let up = -delta[1];
+                            if *peak_up > 0.0 || up > delta[0].abs() * 1.1 {
+                                *peak_up = peak_up.max(up);
                             }
-                            // The bottom pill previews empty Recents without pulling up the drawer.
+                            let vel = self.vel_tracker.velocity(now);
+                            if *from_app && up > 64.0 && vel[1].abs() < 85.0 {
+                                *hold_time = (*hold_time + dt as f64).min(0.18);
+                            }
+                            // Like Launcher3 HintState, a drag from the home pill scales the workspace.
                             if !*from_app
                                 && self.mode == ShellMode::Home
                                 && !self.drawer_open
+                                && self.launcher_sub == LauncherSub::None
                             {
                                 let upward = -delta[1];
                                 let vertical = upward > delta[0].abs() * 1.1;
-                                if self.tasks.is_empty() {
-                                    let preview = if vertical { 0.86 * smoothstep(65.0, 270.0, upward) } else { 0.0 };
-                                    self.overview_anim.snap(preview);
-                                } else if upward > 12.0 && vertical {
-                                    self.drawer_anim.snap((upward / drawer_span).clamp(0.0, 1.0));
-                                }
+                                let preview = if vertical {
+                                    0.86 * smoothstep(8.0, 270.0, upward)
+                                } else {
+                                    0.0
+                                };
+                                self.overview_anim.snap(preview);
                             }
                         }
                         ActiveGesture::OverviewHorizontal {
@@ -4378,20 +6156,24 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             let raw = *start_scroll + (pt[0] - *anchor_x);
                             if raw < 0.0 {
                                 self.overview_scroll = 0.0;
-                                let _ = self.overview_edge_spring.pull(raw - self.overview_edge_spring.distance() * phone.width, phone.width);
+                                let _ = self.overview_edge_spring.pull(
+                                    raw - self.overview_edge_spring.distance() * phone.width,
+                                    phone.width,
+                                );
                             } else if raw > *max_scroll {
                                 self.overview_scroll = *max_scroll;
                                 let excess = raw - *max_scroll;
-                                let _ = self.overview_edge_spring.pull(excess - self.overview_edge_spring.distance() * phone.width, phone.width);
+                                let _ = self.overview_edge_spring.pull(
+                                    excess - self.overview_edge_spring.distance() * phone.width,
+                                    phone.width,
+                                );
                             } else {
                                 self.overview_edge_spring.reset();
                                 self.overview_scroll = raw;
                             }
                         }
                         ActiveGesture::OverviewVertical {
-                            anchor_y,
-                            offset_y,
-                            ..
+                            anchor_y, offset_y, ..
                         } => {
                             *offset_y = pt[1] - *anchor_y;
                         }
@@ -4401,7 +6183,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             width,
                         } => {
                             let raw = *start_page - (pt[0] - *anchor_x) / *width;
-                            self.qs_page_anim.snap(raw.clamp(-0.14, self.qs_tiles.len().div_ceil(8).saturating_sub(1) as f32 + 0.14));
+                            self.qs_page_anim.snap(raw.clamp(
+                                -0.14,
+                                self.qs_tiles.len().div_ceil(8).saturating_sub(1) as f32 + 0.14,
+                            ));
                         }
                         ActiveGesture::NotifSwipe {
                             ongoing,
@@ -4435,7 +6220,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         }
                         ActiveGesture::HomeIconDrag { ws_idx, pos, .. } => {
                             *pos = pt;
-                            if self.last_ws_rect.width > 0.0 {
+                            if self.last_ws_rect.width > 0.0
+                                && pt[1] < self.last_ws_rect.y + self.last_ws_rect.height
+                            {
                                 let max_occupied = self
                                     .home_icon_pages
                                     .iter()
@@ -4445,7 +6232,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                     .max()
                                     .unwrap_or(0);
                                 if pt[0] >= self.last_ws_rect.x + self.last_ws_rect.width - 24.0
-                                    && (self.home_page_anim.value - self.home_page as f32).abs() < 0.05
+                                    && (self.home_page_anim.value - self.home_page as f32).abs()
+                                        < 0.05
                                     && self.home_page <= max_occupied
                                 {
                                     let np = self.home_page + 1;
@@ -4456,14 +6244,18 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                     self.home_page_anim.set(np as f32, now, 0.28, 0.24);
                                 } else if pt[0] <= self.last_ws_rect.x + 24.0
                                     && self.home_page > 0
-                                    && (self.home_page_anim.value - self.home_page as f32).abs() < 0.05
+                                    && (self.home_page_anim.value - self.home_page as f32).abs()
+                                        < 0.05
                                 {
                                     let pp = self.home_page - 1;
                                     self.home_page = pp;
                                     self.home_page_anim.set(pp as f32, now, 0.28, 0.24);
                                     while self.home_page_count > 1
                                         && self.home_page < self.home_page_count - 1
-                                        && !self.home_icon_pages.iter().any(|&p| p == self.home_page_count - 1)
+                                        && !self
+                                            .home_icon_pages
+                                            .iter()
+                                            .any(|&p| p == self.home_page_count - 1)
                                     {
                                         self.home_page_count -= 1;
                                     }
@@ -4475,6 +6267,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             anchor_x,
                             width,
                         } => {
+                            self.wallpaper_offset.clear_external_override();
                             let max_p = self.home_page_count.saturating_sub(1) as f32;
                             let raw = *start_page - (pt[0] - *anchor_x) / *width;
                             if raw < 0.0 {
@@ -4522,7 +6315,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                 let desired = cur_val - rem_dy;
                                 if desired < 0.0 {
                                     let excess_down = -desired; // positive (pulling down past top)
-                                    if matches!(target, ScrollTarget::ShadeNotifs) && excess_down > 3.0 {
+                                    if matches!(target, ScrollTarget::ShadeNotifs)
+                                        && excess_down > 3.0
+                                    {
                                         self.shade_scroll = 0.0;
                                         handoff = Some(ActiveGesture::ShadeScrub {
                                             start_stage: self.shade_stage,
@@ -4530,14 +6325,18 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                             anchor_y: pt[1],
                                             span: shade_span,
                                         });
-                                    } else if matches!(target, ScrollTarget::Drawer) && excess_down > 3.0 {
+                                    } else if matches!(target, ScrollTarget::Drawer)
+                                        && excess_down > 3.0
+                                    {
                                         self.drawer_scroll = 0.0;
                                         handoff = Some(ActiveGesture::DrawerScrub {
                                             start_val: self.drawer_anim.value,
                                             anchor_y: pt[1],
                                             span: drawer_span,
                                         });
-                                    } else if matches!(target, ScrollTarget::Widgets) && excess_down > 3.0 {
+                                    } else if matches!(target, ScrollTarget::Widgets)
+                                        && excess_down > 3.0
+                                    {
                                         self.widgets_scroll = 0.0;
                                         handoff = Some(ActiveGesture::WidgetsScrub {
                                             start_val: self.widgets_anim.value,
@@ -4546,7 +6345,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                         });
                                     } else {
                                         *self.scroll_mut_for(target).0 = 0.0;
-                                        let _ = self.scroll_stretches[t_idx].pull(excess_down, vp_h);
+                                        let _ =
+                                            self.scroll_stretches[t_idx].pull(excess_down, vp_h);
                                     }
                                 } else if desired > max_s {
                                     let excess_up = max_s - desired; // negative (pulling up past bottom)
@@ -4605,6 +6405,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         if self.pointer_down && (input.released || input.cancelled || input.blurred) {
             let [vx, vy] = self.vel_tracker.velocity(now);
             let active = self.gesture;
+            let prev_press_ctx = self.press_ctx;
             let was_long_press = self.long_press_fired;
             let pressed_drawer_icon = self.pressed_drawer_icon.take();
             self.pointer_down = false;
@@ -4612,6 +6413,18 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             self.gesture = ActiveGesture::None;
             self.long_press_fired = false;
             self.vel_tracker.clear();
+            if input.released
+                && !input.cancelled
+                && !input.blurred
+                && !was_long_press
+                && active == ActiveGesture::None
+                && matches!(prev_press_ctx, PressContext::HomeBlank)
+                && self.home_popup == HomePopup::None
+            {
+                let nx = (self.press_origin[0] - phone.x) / phone.width.max(1.0);
+                let ny = (self.press_origin[1] - phone.y) / phone.height.max(1.0);
+                self.record_wallpaper_tap(nx, ny);
+            }
             // Release any held notification ripple so it smoothly fades out!
             for n in &mut self.notifications {
                 if let Some((_, _, ref mut held)) = n.ripple {
@@ -4674,7 +6487,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     } else {
                         0
                     };
-                    self.settle_shade(stage.clamp(min_stage, max_stage), now);
+                    self.settle_shade_with_velocity(stage.clamp(min_stage, max_stage), vy, now);
                 }
                 ActiveGesture::DrawerScrub { .. } => {
                     let v = self.drawer_anim.value;
@@ -4706,92 +6519,105 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     delta,
                     from_app,
                     hold_time,
+                    peak_up,
                     ..
                 } => {
+                    for (anim, offset) in self
+                        .nav_pill_return
+                        .iter_mut()
+                        .zip(Self::nav_pill_offset(delta))
+                    {
+                        anim.snap(offset);
+                        anim.set(0.0, now, 0.18, 0.18);
+                    }
                     if from_app {
-                        let is_horiz_switch = delta[0].abs() > 46.0
-                            && delta[0].abs() > delta[1].abs() * 1.35
-                            && delta[1] > -50.0;
-                        if is_horiz_switch && self.tasks.len() > 1 {
-                            let target_entry = if delta[0] > 0.0 {
-                                self.tasks[1]
+                        let released = input.released && !input.cancelled && !input.blurred;
+                        let retreating = peak_up + delta[1] > 22.0;
+                        if peak_up == 0.0
+                            && let Some((outgoing, incoming)) = self.quick_switch_tasks(delta)
+                        {
+                            let displacement = delta[0].clamp(-phone.width, phone.width);
+                            let commit = input.released
+                                && !input.cancelled
+                                && !input.blurred
+                                && displacement.abs() > 46.0;
+                            let destination = if commit {
+                                phone.width.copysign(displacement)
                             } else {
-                                *self.tasks.last().unwrap_or(&self.tasks[0])
+                                0.0
                             };
-                            match target_entry {
-                                TaskEntry::Single(a) => self.open_app(a, now),
-                                TaskEntry::SplitPair(a, b) => self.open_split(a, b, now),
-                                TaskEntry::Desktop(idx) => self.open_desktop_app(idx, now),
-                            }
-                        } else if delta[1] < -68.0 && (hold_time >= 0.14 || vy > -260.0) {
-                            let up = (-delta[1]).max(0.0);
-                            let drag_p = (up / 300.0).clamp(0.0, 1.0);
-                            let final_s = lerp(1.0, 0.67, drag_p);
-                            let w = phone.width * final_s;
-                            let h = phone.height * final_s;
-                            let tx = delta[0] * 0.44;
-                            let ty = lerp(0.0, -44.0, drag_p);
-                            let cur = Rect {
-                                x: phone.x + (phone.width - w) * 0.5 + tx,
-                                y: phone.y + (phone.height - h) * 0.5 + ty,
-                                width: w,
-                                height: h,
-                            };
-                            let source = if self.mode == ShellMode::Fullscreen(AppId::Settings) {
-                                self.settings_nav_preview(phone, delta, hold_time)
-                            } else {
-                                (cur, 26.0)
-                            };
-                            self.open_overview_from(Some(source), now);
-                        } else if vy < -420.0 || delta[1] < -42.0 {
-                            let up = (-delta[1]).max(0.0);
-                            let drag_p = (up / 300.0).clamp(0.0, 1.0);
-                            let final_s = lerp(1.0, 0.67, drag_p);
-                            let w = phone.width * final_s;
-                            let h = phone.height * final_s;
-                            let tx = delta[0] * 0.44;
-                            let ty = lerp(0.0, -44.0, drag_p);
-                            let cur = Rect {
-                                x: phone.x + (phone.width - w) * 0.5 + tx,
-                                y: phone.y + (phone.height - h) * 0.5 + ty,
-                                width: w,
-                                height: h,
-                            };
-                            let source = if self.mode == ShellMode::Fullscreen(AppId::Settings) {
-                                self.settings_nav_preview(phone, delta, hold_time)
-                            } else {
-                                (cur, 26.0)
-                            };
+                            let mut offset = Anim::at(displacement);
+                            offset.set(destination, now, 0.26, 0.26);
+                            self.quick_switch = Some(QuickSwitch {
+                                outgoing,
+                                incoming,
+                                offset,
+                            });
+                        } else if released
+                            && !retreating
+                            && delta[1] < -68.0
+                            && (hold_time >= 0.14 || vy > -260.0)
+                        {
+                            let (card, radius) = self.nav_app_preview(phone, delta, hold_time);
+                            let peek = Self::nav_overview_peek(delta[1], hold_time);
+                            let neighbor_x = Self::nav_neighbor_x(phone, card, peek, hold_time);
+                            self.open_overview_from(
+                                Some(OverviewEntry {
+                                    card,
+                                    radius,
+                                    neighbor_x,
+                                }),
+                                now,
+                            );
+                        } else if released && !retreating && (vy < -420.0 || delta[1] < -42.0) {
+                            let source = self.nav_app_preview(phone, delta, hold_time);
                             self.go_home_with_rect(Some(source), now);
+                        } else if delta[1] < 0.0
+                            && let Some(task) = self.fullscreen_task()
+                        {
+                            let mut progress = Anim::at(1.0);
+                            progress.set(0.0, now, 0.20, 0.20);
+                            self.nav_preview_return = Some(NavPreviewReturn {
+                                task,
+                                delta,
+                                hold_time,
+                                progress,
+                            });
                         }
                     } else if self.mode == ShellMode::Overview {
                         if delta[1] < -36.0 || vy < -360.0 {
                             self.go_home(now);
                         }
                     } else if self.mode == ShellMode::Home {
-                        if self.drawer_open {
+                        if matches!(
+                            self.launcher_sub,
+                            LauncherSub::HomeSettings | LauncherSub::HiddenApps
+                        ) {
+                            let released = input.released && !input.cancelled && !input.blurred;
+                            let upward = -delta[1];
+                            let retreating = peak_up - upward > 22.0;
+                            if released
+                                && !retreating
+                                && upward > delta[0].abs() * 1.1
+                                && (vy < -420.0 || upward > 42.0)
+                            {
+                                self.go_home(now);
+                            }
+                        } else if self.drawer_open {
                             if delta[1] < -32.0 || vy < -340.0 {
                                 self.drawer_open = false;
                                 self.drawer_anim.set(0.0, now, 0.26, 0.20);
                             }
-                        } else if self.tasks.is_empty() {
-                            if !input.cancelled && !input.blurred
-                                && delta[1] < -110.0 && -delta[1] > delta[0].abs() * 1.1
-                                && vy.abs() < 160.0
-                            {
-                                self.open_overview(now);
-                            } else {
-                                self.overview_anim.set(0.0, now, 0.24, 0.20);
-                            }
-                        } else if delta[1] < -110.0 && vy.abs() < 160.0 {
-                            self.drawer_open = false;
-                            self.drawer_anim.set(0.0, now, 0.18, 0.16);
+                        } else if input.released
+                            && !input.cancelled
+                            && !input.blurred
+                            && delta[1] < -110.0
+                            && -delta[1] > delta[0].abs() * 1.1
+                            && vy.abs() < 160.0
+                        {
                             self.open_overview(now);
-                        } else if self.drawer_anim.value > 0.01 {
-                            let open = vy < -340.0 || self.drawer_anim.value >= 0.34;
-                            self.drawer_open = open;
-                            self.drawer_anim
-                                .set(if open { 1.0 } else { 0.0 }, now, 0.28, 0.22);
+                        } else {
+                            self.overview_anim.set(0.0, now, 0.24, 0.20);
                         }
                     }
                 }
@@ -4816,14 +6642,15 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     } else {
                         ((projected / step).round() * step).clamp(0.0, max_scroll)
                     };
-                    self.overview_glide = Some(OverviewGlide::start(
-                        self.overview_scroll,
-                        target,
-                        vx,
-                        now,
-                    ));
+                    self.overview_glide =
+                        Some(OverviewGlide::start(self.overview_scroll, target, vx, now));
                 }
-                ActiveGesture::OverviewVertical { task_idx, offset_y, original_card, .. } => {
+                ActiveGesture::OverviewVertical {
+                    task_idx,
+                    offset_y,
+                    original_card,
+                    ..
+                } => {
                     if let Some(&entry) = self.tasks.get(task_idx) {
                         let released = !input.cancelled && !input.blurred;
                         if released && (offset_y > 90.0 || (offset_y > 24.0 && vy > 480.0)) {
@@ -4831,7 +6658,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             let card = lerp_rect(original_card, phone, progress, progress);
                             self.reopen_overview_task(entry, card, progress, now);
                         } else {
-                            let dismiss = released && (offset_y < -105.0 || (offset_y < -24.0 && vy < -480.0));
+                            let dismiss = released
+                                && (offset_y < -105.0 || (offset_y < -24.0 && vy < -480.0));
                             let mut slide = Anim::at(offset_y);
                             slide.set(if dismiss { -phone.height } else { 0.0 }, now, 0.22, 0.24);
                             self.overview_vertical_settle = Some((entry, slide, dismiss));
@@ -4848,7 +6676,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         start.saturating_sub(1)
                     } else {
                         (p + 0.55).floor().max(0.0) as usize
-                    }.min(max_page);
+                    }
+                    .min(max_page);
                     self.qs_page = next_page;
                     self.qs_page_anim.set(next_page as f32, now, 0.24, 0.24);
                 }
@@ -4858,7 +6687,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     offset_x,
                     ..
                 } => {
-                    let dismiss = !ongoing
+                    let dismiss = input.released
+                        && !input.cancelled
+                        && !input.blurred
+                        && !ongoing
                         && (offset_x.abs() > phone.width * 0.30 || vx.abs() > 460.0);
                     let mut dismissed_dbus = false;
                     if let Some(n) = self.notifications.iter_mut().find(|n| n.id == notif_id) {
@@ -4878,7 +6710,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             n.swipe_anim
                                 .set(dir * (phone.width + 56.0), now, fling_dur, fling_dur);
                             n.dismiss_anim.snap(1.0);
-                            n.dismiss_anim.set(0.0, now + 0.04, 0.26, 0.26);
+                            let reflow_start = now + fling_dur * f64::from(self.sys.anim_scale());
+                            // SystemUI uses its standard 360 ms transition after swipe-out.
+                            n.dismiss_anim.set(0.0, reflow_start, 0.36, 0.36);
                         } else {
                             n.swipe_anim.set(0.0, now, 0.26, 0.24);
                         }
@@ -4895,36 +6729,81 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     }
                 }
                 ActiveGesture::QsEditDrag { .. } => {
-                    if input.released && !input.cancelled && !input.blurred
+                    if input.released
+                        && !input.cancelled
+                        && !input.blurred
                         && let Some((index, point)) = self.qs_edit_drag
                     {
                         self.drop_qs_editor_tile(phone, status_h, index, point, now);
                     }
                     self.qs_edit_drag = None;
                 }
-                ActiveGesture::HomeIconDrag { ws_idx, pos, .. } => {
+                ActiveGesture::HomeIconDrag {
+                    ws_idx,
+                    dock_idx,
+                    pos,
+                    offset,
+                } => {
                     self.home_reorder_anim.set(0.0, now, 0.26, 0.20);
+                    let source = ws_idx
+                        .map(|index| &self.home_icons[index].2)
+                        .or_else(|| dock_idx.and_then(|index| self.home_dock[index].as_ref()))
+                        .or_else(|| pressed_drawer_icon.as_ref().map(|(app, _)| app))
+                        .cloned();
                     if input.released && !input.cancelled && !input.blurred {
-                        if let Some(index) = ws_idx {
-                            if phone.contains(pos) && pos[1] <= phone.y + 84.0 {
+                        let center = [pos[0] - offset[0], pos[1] - offset[1]];
+                        let dock_target = self.dock_drop_slot(pos);
+                        if let Some(index) = dock_idx {
+                            self.drop_dock_shortcut(index, pos, dock_target, now);
+                        } else if let Some(index) = ws_idx {
+                            if let Some(target) = dock_target {
+                                if !matches!(self.home_icons[index].2, HomeApp::Folder(_))
+                                    && self.home_dock[target].as_ref().is_none_or(|app| {
+                                        self.can_place_home_shortcut(app, Some(index))
+                                    })
+                                {
+                                    let incoming = self.home_icons[index].2.clone();
+                                    if let Some(previous) = self.home_dock[target].replace(incoming)
+                                    {
+                                        self.home_icons[index].2 = previous;
+                                    } else {
+                                        self.home_icons.remove(index);
+                                        self.home_icon_pages.remove(index);
+                                    }
+                                    self.save_home_layout(now);
+                                }
+                            } else if phone.contains(pos) && pos[1] <= phone.y + 84.0 {
                                 let (_, _, app) = self.home_icons.remove(index);
                                 self.home_icon_pages.remove(index);
-                                let name = match &app {
-                                    HomeApp::Builtin(app) => app.name(),
-                                    HomeApp::Desktop(id) => self.desktop_shortcut_index(id)
-                                        .map_or(id.as_str(), |idx| self.desktop_registry.apps[idx].name.as_str()),
-                                };
-                                if matches!(app, HomeApp::Builtin(_)) && pos[0] >= phone.x + phone.width * 0.5 {
+                                let name = self.home_shortcut_name(&app);
+                                if matches!(app, HomeApp::Builtin(_))
+                                    && pos[0] >= phone.x + phone.width * 0.5
+                                {
                                     self.show_toast(format!("Uninstalled {name}"), now);
                                 } else {
                                     self.show_toast(format!("Removed {name} from Home"), now);
                                 }
                                 self.save_home_layout(now);
-                            } else if let Some((col, row)) = self.home_drop_slot(pos, Some(index), false) {
+                            } else if let Some(target) =
+                                self.home_folder_target(center, Some(index))
+                            {
+                                self.add_to_home_folder(
+                                    target,
+                                    self.home_icons[index].2.clone(),
+                                    Some(index),
+                                    now,
+                                );
+                            } else if let Some((col, row)) =
+                                self.home_drop_slot(pos, Some(index), false)
+                            {
                                 let page = self.home_page;
-                                if let Some(other) = self.home_icons.iter().enumerate().position(|(idx, &(c, r, _))| {
-                                    idx != index && self.home_icon_pages[idx] == page && (c, r) == (col, row)
-                                }) {
+                                if let Some(other) = self.home_icons.iter().enumerate().position(
+                                    |(idx, &(c, r, _))| {
+                                        idx != index
+                                            && self.home_icon_pages[idx] == page
+                                            && (c, r) == (col, row)
+                                    },
+                                ) {
                                     self.home_icons[other].0 = self.home_icons[index].0;
                                     self.home_icons[other].1 = self.home_icons[index].1;
                                     self.home_icon_pages[other] = self.home_icon_pages[index];
@@ -4934,9 +6813,17 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                 self.home_icon_pages[index] = page;
                                 self.save_home_layout(now);
                             }
-                        } else if let Some((app, _)) = pressed_drawer_icon {
+                        } else if let Some((app, _)) = pressed_drawer_icon
+                            && !self.home_folder_contains(&app)
+                        {
                             let existing = self.home_shortcut_index(&app);
-                            if let Some((col, row)) = self.home_drop_slot(pos, existing, true) {
+                            if pos[1] > phone.y + 84.0
+                                && let Some(target) = self.home_folder_target(center, existing)
+                            {
+                                self.add_to_home_folder(target, app, existing, now);
+                            } else if let Some((col, row)) =
+                                self.home_drop_slot(pos, existing, true)
+                            {
                                 if let Some(index) = existing {
                                     self.home_icons[index] = (col, row, app);
                                     self.home_icon_pages[index] = self.home_page;
@@ -4945,14 +6832,43 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                     self.home_icon_pages.push(self.home_page);
                                 }
                                 self.save_home_layout(now);
-                            } else if self.last_ws_rect.contains(pos) {
+                            } else if self.last_home_drop_rect.contains(pos) {
                                 self.show_toast("No room on this Home screen", now);
                             }
                         }
                     }
                     self.trim_home_pages(now);
+                    if input.released
+                        && !input.cancelled
+                        && !input.blurred
+                        && self.sys.anim_scale() > 0.0
+                        && let Some(app) = source
+                    {
+                        let dock = self
+                            .dock_drop_slot(pos)
+                            .or(dock_idx)
+                            .filter(|&index| self.home_dock[index].as_ref() == Some(&app));
+                        let slot = dock.map(HomeLandingSlot::Dock).or_else(|| {
+                            self.home_icons
+                                .iter()
+                                .enumerate()
+                                .position(|(i, (_, _, item))| {
+                                    self.home_icon_pages[i] == self.home_page && *item == app
+                                })
+                                .map(HomeLandingSlot::Workspace)
+                        });
+                        if let Some(slot) = slot {
+                            self.home_landing = Some(HomeLanding {
+                                slot,
+                                from: self.lifted_home_icon_rect(phone, pos, offset),
+                                start: now,
+                                duration: 0.24 * f64::from(self.sys.anim_scale()),
+                            });
+                        }
+                    }
                 }
                 ActiveGesture::HomePageSwipe { .. } => {
+                    self.home_page_line_hold_until = now + 0.65;
                     self.home_stretch.release();
                     let max_p = self.home_page_count.saturating_sub(1);
                     let cur = self.home_page_anim.value;
@@ -4998,7 +6914,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             && self.task_menu_idx.is_none()
             && self.shade_anim.value < 0.05
             && !self.power_open
-            && input.pointer.is_some_and(|p| self.last_overview_rect.contains(p))
+            && input
+                .pointer
+                .is_some_and(|p| self.last_overview_rect.contains(p))
             && (input.scroll[0].abs() > 0.01 || input.scroll[1].abs() > 0.01)
         {
             let delta = if input.scroll[0].abs() > 0.01 {
@@ -5007,7 +6925,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 input.scroll[1]
             };
             self.overview_glide = None;
-            self.overview_scroll = (self.overview_scroll + delta).clamp(0.0, self.last_overview_max);
+            self.overview_scroll =
+                (self.overview_scroll + delta).clamp(0.0, self.last_overview_max);
         }
 
         suppress_child_input
@@ -5021,6 +6940,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         input: Input,
         gmail_text: &mut String,
     ) {
+        self.status_layout_bounds.fill(None);
+        f.set_system_font(bhoo::SystemFont::from_index(self.sys.font_style));
         self.clock = self.time_service.now();
         f.wake_at(f.time() + self.clock.until_minute());
         let width = width.max(1.0);
@@ -5097,6 +7018,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     | ID_WIDGETS_SEARCH
                     | ID_SETTINGS_SEARCH
                     | ID_DNS_HOSTNAME
+                    | ID_DEVICE_NAME
+                    | ID_WIFI_PASSWORD
                     | ID_BROWSER_URL
                     | ID_CHAT_COMPOSER
             )
@@ -5141,19 +7064,43 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         };
 
         self.last_phone_rect = phone;
-        self.last_heads_up_rect = None;
+
+        if self.has_transparent_background() {
+            f.clear(Color(0, 0, 0, 0));
+        }
 
         if self.lockscreen.locked {
+            self.last_heads_up_rect = None;
+            self.quick_switch = None;
+            self.pending_recent_task = None;
             let p = self.sys.palette();
-            let lock_act = self
-                .lockscreen
-                .show(f, phone, input, &mut self.sys, &self.notifications, p, &self.wallpapers.lock, self.clock);
+            let eff_scale = if reduced { 0.0 } else { self.sys.anim_scale() };
+            let live_lock = self.is_live_wallpaper_visible();
+            let (lock_act, lock_xfade) = self.lockscreen.show(
+                f,
+                phone,
+                input,
+                &mut self.sys,
+                &self.notifications,
+                p,
+                &self.wallpapers.lock,
+                self.lock_prev_wallpaper.as_ref(),
+                live_lock,
+                now,
+                eff_scale,
+                self.clock,
+            );
+            if !lock_xfade {
+                self.lock_prev_wallpaper = None;
+            }
             if !self.lockscreen.pending_haptics.is_empty() {
                 self.pending_haptics
                     .extend(self.lockscreen.pending_haptics.drain(..));
             }
             match lock_act {
-                lockscreen::LockAction::OpenShortcut(shortcut) => self.open_lock_shortcut(shortcut, now),
+                lockscreen::LockAction::OpenShortcut(shortcut) => {
+                    self.open_lock_shortcut(shortcut, now)
+                }
                 lockscreen::LockAction::DismissNotification(id) => {
                     self.trigger_haptic(services::HapticEffect::Tick);
                     self.dismiss_notification(id, notifications::CLOSE_REASON_DISMISSED);
@@ -5179,18 +7126,76 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
         }
 
-        self.lockscreen.advance_unlock(now, self.sys.anim_scale(), reduced);
+        self.lockscreen
+            .advance_unlock(now, self.sys.anim_scale(), reduced);
         self.finish_app_opening(now, reduced);
         let status_h = 31.0;
         let nav_h = self.nav_bar_height();
-        let suppress_child_input = self.lockscreen.is_unlocking()
+        let mut quick_switch_arrival = None;
+        if let Some(mut switch) = self.quick_switch.take()
+            && self.fullscreen_task() == Some(switch.outgoing)
+            && self.tasks.contains(&switch.incoming)
+        {
+            if switch.offset.step_with_easing(
+                now,
+                reduced,
+                f64::from(self.sys.anim_scale()),
+                emphasized_decelerate,
+            ) {
+                self.quick_switch = Some(switch);
+            } else if switch.offset.target != 0.0 {
+                self.pending_recent_task = Some((switch.incoming, now + 60.0));
+                match switch.incoming {
+                    TaskEntry::Single(app) => {
+                        self.open_app_from(app, None, false, false, false, now)
+                    }
+                    TaskEntry::SplitPair(top, bottom) => self.open_split(top, bottom, now),
+                    TaskEntry::Desktop(idx) => self.open_desktop_app(idx, now),
+                }
+                self.app_transition = AppTransition::None;
+                self.app_anim.snap(1.0);
+                quick_switch_arrival = self.wayland_task_frame(switch.incoming).cloned();
+            }
+        }
+        let suppress_child_input = self.quick_switch.is_some()
+            || self.lockscreen.is_unlocking()
             || (matches!(self.power_state, PowerState::Running)
                 && self.process_pointer_gestures(f, input, phone, status_h, nav_h, now, dt));
+        self.last_heads_up_rect = None;
+
+        if let Some((task, deadline)) = self.pending_recent_task {
+            if self.fullscreen_task() != Some(task) || !self.tasks.contains(&task) {
+                self.pending_recent_task = None;
+            } else if now < deadline {
+                f.wake_at(deadline);
+            } else if self.quick_switch_frame(phone.width).is_none() {
+                self.pending_recent_task = None;
+                self.record_recent_task(task);
+            }
+        }
 
         // Step animations (skip stepping whichever property is actively scrubbed 1:1!)
         let mut animating = false;
         let duration_scale = self.sys.anim_scale() as f64;
-        if !matches!(self.gesture, ActiveGesture::DrawerScrub { .. } | ActiveGesture::NavGesture { .. }) {
+        for anim in &mut self.nav_pill_return {
+            animating |= anim.step_with_easing(now, reduced, duration_scale, emphasized_decelerate);
+        }
+        if let Some(mut preview) = self.nav_preview_return.take()
+            && self.fullscreen_task() == Some(preview.task)
+            && preview.progress.step_with_easing(
+                now,
+                reduced,
+                duration_scale,
+                emphasized_decelerate,
+            )
+        {
+            self.nav_preview_return = Some(preview);
+            animating = true;
+        }
+        if !matches!(
+            self.gesture,
+            ActiveGesture::DrawerScrub { .. } | ActiveGesture::NavGesture { .. }
+        ) {
             animating |= self.drawer_anim.step(now, reduced, duration_scale);
         }
         if !matches!(self.gesture, ActiveGesture::WidgetsScrub { .. }) {
@@ -5200,20 +7205,40 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         if self.home_popup == HomePopup::None && self.popup_anim.value <= 0.005 {
             self.last_home_popup = HomePopup::None;
         }
-        animating |= self.launcher_sub_anim.step(now, reduced, duration_scale);
+        if self.wallpaper_launch_origin.is_some() {
+            animating |=
+                self.launcher_sub_anim
+                    .step_with_easing(now, reduced, duration_scale, |t| t);
+        } else {
+            animating |= self.launcher_sub_anim.step(now, reduced, duration_scale);
+        }
         if self.launcher_sub_anim.value >= 0.999 {
             self.prev_launcher_sub = LauncherSub::None;
         }
         animating |= self.app_anim.step(now, reduced, duration_scale);
         if !matches!(self.gesture, ActiveGesture::ShadeScrub { .. }) {
-            animating |= if self.shade_stage == 1 && self.shade_anim.from > 1.0 {
-                self.shade_anim.step_with_easing(now, reduced, duration_scale, emphasized_decelerate)
+            // AOSP Android 13 SystemUI PanelViewController / Interpolators curves:
+            // - Expanding: TOUCH_RESPONSE (crisp initial acceleration, long smooth settle)
+            // - Collapsing QS -> Shade: FAST_OUT_SLOW_IN
+            // - Collapsing to closed: PANEL_CLOSE_ACCELERATED
+            let shade_easing = if self.shade_anim.target > self.shade_anim.from {
+                motion::touch_response
+            } else if self.shade_stage == 1 && self.shade_anim.from > 1.0 {
+                motion::fast_out_slow_in
             } else {
-                self.shade_anim.step(now, reduced, duration_scale)
+                motion::panel_close_accelerated
             };
+            animating |=
+                self.shade_anim
+                    .step_with_easing(now, reduced, duration_scale, shade_easing);
         }
         if self.shade_stage == 1 && !matches!(self.gesture, ActiveGesture::ShadeScrub { .. }) {
-            animating |= self.notification_sheet_bounce.step_with_easing(now, reduced, duration_scale, |t| t);
+            animating |= self.notification_sheet_bounce.step_with_easing(
+                now,
+                reduced,
+                duration_scale,
+                |t| t,
+            );
         } else {
             self.notification_sheet_bounce.snap(1.0);
         }
@@ -5224,12 +7249,24 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         } else if !matches!(self.gesture, ActiveGesture::QsPageSwipe { .. }) {
             animating |= self.qs_page_anim.step(now, reduced, duration_scale);
         }
-        animating |= self.qs_edit_anim.step(now, reduced, duration_scale);
+        animating |= self
+            .qs_edit_anim
+            .step_with_easing(now, reduced, duration_scale, |t| {
+                (1.0 - (std::f32::consts::PI * t).cos()) * 0.5
+            });
+        self.active_apps_anim
+            .set(f32::from(self.active_apps_open), now, 0.36, 0.30);
+        animating |= self.active_apps_anim.step(now, reduced, duration_scale);
         animating |= self.power_anim.step(now, reduced, duration_scale);
         animating |= self.vol_anim.step(now, reduced, duration_scale);
         animating |= self.vol_expand_anim.step(now, reduced, duration_scale);
         if self.overview_exiting && self.mode == ShellMode::Home {
-            animating |= self.overview_anim.step_with_easing(now, reduced, duration_scale, emphasized_decelerate);
+            animating |= self.overview_anim.step_with_easing(
+                now,
+                reduced,
+                duration_scale,
+                emphasized_decelerate,
+            );
             self.overview_exiting = self.overview_anim.value > 0.0;
         } else {
             self.overview_exiting = false;
@@ -5241,12 +7278,14 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             if slide.step(now, reduced, duration_scale) {
                 self.overview_vertical_settle = Some((task, slide, dismiss));
                 animating = true;
-            } else if dismiss && let Some(idx) = self.tasks.iter().position(|&entry| entry == task) {
+            } else if dismiss && let Some(idx) = self.tasks.iter().position(|&entry| entry == task)
+            {
                 self.dismiss_overview_task(idx, now);
             }
         }
-        if self.overview_anim.value >= 0.995 {
+        if self.overview_anim.value >= 1.0 {
             self.overview_enter_from = None;
+            self.overview_entering_from_home = false;
         }
         let active_swipe_id = match self.gesture {
             ActiveGesture::NotifSwipe { notif_id, .. } => Some(notif_id),
@@ -5259,7 +7298,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 animating |= n.swipe_anim.step(now, reduced, duration_scale);
             }
             if n.dismissing {
-                animating |= n.dismiss_anim.step(now, reduced, duration_scale);
+                animating |= n.dismiss_anim.step_with_easing(
+                    now,
+                    reduced,
+                    duration_scale,
+                    motion::fast_out_slow_in,
+                );
             }
             if let Some((_, t_start, held)) = n.ripple {
                 if !held && now - t_start >= 0.42 {
@@ -5272,17 +7316,28 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.notifications
             .retain(|n| !(n.dismissing && n.dismiss_anim.value <= 0.005));
         self.finish_app_opening(now, reduced);
+        if matches!(self.app_transition, AppTransition::Closing { .. })
+            && (self.drawer_open
+                || (self.drawer_anim.value > 0.0
+                    && matches!(self.gesture, ActiveGesture::DrawerScrub { .. })))
+        {
+            self.app_transition = AppTransition::None;
+            self.preview_transition_t = None;
+        }
         let active_transition_t: Option<f32> = match self.app_transition {
             AppTransition::None => None,
             AppTransition::Opening {
-                start,
-                duration,
-                ..
-            } | AppTransition::OpeningDesktop { start, duration, .. } => {
+                start, duration, ..
+            }
+            | AppTransition::OpeningDesktop {
+                start, duration, ..
+            } => {
                 animating = true;
-                Some(self.preview_transition_t
-                    .unwrap_or_else(|| ((now - start) / duration) as f32)
-                    .clamp(0.0, 1.0))
+                Some(
+                    self.preview_transition_t
+                        .unwrap_or_else(|| ((now - start) / duration) as f32)
+                        .clamp(0.0, 1.0),
+                )
             }
             AppTransition::Closing {
                 start, duration, ..
@@ -5316,6 +7371,17 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
         let vp_h = (phone.height - status_h - nav_h).max(200.0);
         animating |= self.step_scroll_fling(dt, vp_h, reduced);
+        if self.launcher_sub == LauncherSub::WallpaperStyle {
+            self.wallpaper_wheel.offset = self.wallpaper_scroll;
+            animating |= self.wallpaper_wheel.advance(
+                now,
+                self.last_scroll_max[3],
+                reduced || duration_scale == 0.0,
+            );
+            self.wallpaper_scroll = self.wallpaper_wheel.offset;
+        } else {
+            self.wallpaper_wheel.cancel();
+        }
         for st in &mut self.scroll_stretches {
             animating |= st.step(dt, vp_h, reduced);
         }
@@ -5324,9 +7390,73 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             phone.width,
             reduced || duration_scale == 0.0,
         );
-        animating |= self.home_page_anim.step(now, reduced, duration_scale);
+        let home_page_moving = self.home_page_anim.step(now, reduced, duration_scale);
+        animating |= home_page_moving;
+        if home_page_moving || matches!(self.gesture, ActiveGesture::HomePageSwipe { .. }) {
+            self.home_page_line_hold_until = now + 0.65;
+        }
         animating |= self.home_reorder_anim.step(now, reduced, duration_scale);
         animating |= self.home_stretch.step(dt, phone.width, reduced);
+
+        // Drive AOSP 13 WallpaperOffsetInterpolator from workspace page scroll &
+        // WallpaperDepthController from Drawer / Overview / Shade / App transitions.
+        let eff_anim_scale = if reduced { 0.0 } else { self.sys.anim_scale() };
+        let max_home_page = self.home_page_count.saturating_sub(1);
+        let page_scroll_norm = if max_home_page > 0 {
+            (self.home_page_anim.value / max_home_page as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let home_is_live = matches!(self.wallpapers.home, wallpaper::Wallpaper::Live { .. });
+        let _ = self.wallpaper_offset.sync_with_scroll(
+            page_scroll_norm,
+            self.home_page_count,
+            home_is_live,
+            now,
+            eff_anim_scale,
+        );
+        if self.wallpaper_offset.is_animating() {
+            animating = true;
+        }
+        let app_depth = match self.app_transition {
+            AppTransition::Opening {
+                start, duration, ..
+            }
+            | AppTransition::OpeningDesktop {
+                start, duration, ..
+            } => {
+                if duration > 0.0 {
+                    ((now - start) / duration).clamp(0.0, 1.0) as f32
+                } else {
+                    1.0
+                }
+            }
+            AppTransition::Closing {
+                start, duration, ..
+            } => {
+                if duration > 0.0 {
+                    (1.0 - ((now - start) / duration).clamp(0.0, 1.0)) as f32
+                } else {
+                    0.0
+                }
+            }
+            AppTransition::None => match self.mode {
+                ShellMode::Fullscreen(_)
+                | ShellMode::FullscreenDesktop(_)
+                | ShellMode::Split { .. } => 1.0,
+                ShellMode::SplitSelect(_) => 1.0,
+                ShellMode::Home | ShellMode::Overview => 0.0,
+            },
+        };
+        let target_depth = self
+            .drawer_anim
+            .value
+            .clamp(0.0, 1.0)
+            .max(self.overview_anim.value.clamp(0.0, 1.0))
+            .max(self.shade_anim.value.clamp(0.0, 1.0))
+            .max(self.widgets_anim.value.clamp(0.0, 1.0))
+            .max(app_depth);
+        self.wallpaper_depth.set_depth(target_depth);
         if self.ime_pending_open {
             self.ime_pending_open = false;
             self.ime_anim.set(1.0, now, 0.24, 0.20);
@@ -5492,40 +7622,65 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     && py >= phone.y + phone.height * 0.25
                     && py <= phone.y + phone.height * 0.78
             });
+        if self.shade_anim.value <= 0.0 || self.shade_anim.value >= 1.0 {
+            self.shade_dismiss_motion = false;
+        }
         let shade_visible = self.notification_shade_visible();
         let live_wayland = self.shows_wayland_surface();
-        if self.composites_wayland_surface() {
+        if self.has_transparent_background() {
             f.clear(Color(0, 0, 0, 0));
         }
         let top_overlay_blocks = shade_visible
             || self.power_open
             || self.power_anim.value > 0.05
-            || self.active_apps_open;
+            || self.active_apps_open
+            || self.active_apps_anim.value > 0.0;
         let modal_over_shade = self.power_open
             || self.power_anim.value > 0.05
-            || self.active_apps_open;
+            || self.active_apps_open
+            || self.active_apps_anim.value > 0.0;
+
+        let screenshot_scale = if reduced {
+            0.0
+        } else {
+            f64::from(self.sys.anim_scale())
+        };
+        if let Some(shot) = &mut self.recents_screenshot
+            && self.mode == ShellMode::Overview
+            && !self.lockscreen.locked
+            && !top_overlay_blocks
+            && shot.dismissed.is_none()
+            && now >= shot.started + 0.633 * screenshot_scale
+        {
+            let close =
+                RecentsScreenshot::close_bounds(RecentsScreenshot::destination(phone, nav_h));
+            if f.target(
+                MULTI_ID + 403,
+                close,
+                "Dismiss screenshot preview",
+                true,
+                Role::Button,
+            )
+            .clicked
+            {
+                shot.dismissed = Some(now);
+            }
+        }
 
         // Reset cached hit-geometry for this frame before painting layers
         self.last_vol_tracks = [None; 4];
         self.last_brightness_rect = Rect::default();
         self.last_qs_grid_rect = Rect::default();
-        self.last_radio_tile_rects = [None; 2];
+        self.last_radio_tiles = [None; 2];
         self.last_qs_edit_btn = Rect::default();
         self.last_notif_container = Rect::default();
         self.last_notif_rects.clear();
         self.last_overview_cards.clear();
         self.last_overview_rect = Rect::default();
 
-        // Live bottom-pill swipe transform when dragging up from a Fullscreen/Split app
-        let (nav_dx, nav_dy, nav_hold) = match self.gesture {
-            ActiveGesture::NavGesture {
-                delta,
-                from_app: true,
-                hold_time,
-                ..
-            } => (delta[0], delta[1], hold_time),
-            _ => (0.0, 0.0, 0.0),
-        };
+        let ([nav_dx, nav_dy], nav_hold) = self.nav_preview_drag().unwrap_or(([0.0; 2], 0.0));
+
+        let quick_switch = self.quick_switch_frame(phone.width);
 
         // Active Edge-Back state (live drag OR deterministic capture preview)
         let active_edge_back: Option<(bool, f32, f32, f32, bool)> = match self.gesture {
@@ -5567,22 +7722,74 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         };
         let opening_from_shade = matches!(
             (self.app_transition, active_transition_t),
-            (AppTransition::Opening { from_shade: true, .. }, Some(_))
+            (
+                AppTransition::Opening {
+                    from_shade: true,
+                    ..
+                },
+                Some(_)
+            )
         );
+
+        let shade_stage = self.shade_anim.value.clamp(0.0, 2.0);
+        let shade_s1 = shade_stage.clamp(0.0, 1.0);
+        let shade_dismissing = shade_s1 < 1.0
+            && (self.shade_dismiss_motion
+                || (self.shade_anim.target == 0.0 && self.shade_anim.from > 0.0));
+        let shade_occludes_below = shade_visible
+            && !opening_from_shade
+            && !live_wayland
+            && active_transition_t.is_none()
+            && quick_switch.is_none()
+            && quick_switch_arrival.is_none()
+            && self.ime_target.is_none()
+            && self.sys.palette().qs_backdrop.3 == 255
+            && ((self.qs_edit_open && self.qs_edit_anim.value >= 1.0)
+                || (!shade_dismissing && shade_s1 >= 0.5));
 
         // Clip entire phone display cleanly inside `phone`; suppress child pointer input whenever
         // our unified gesture engine has intercepted a drag (zero stray clicks on release!)
         f.within(phone, |f| {
             f.cancel_pointer_input(suppress_child_input, |f| {
                 // === LAYER 1 / 2 / 3: Main Shell Content & App Open/Close Transitions ===
+                if !shade_occludes_below {
                 f.without_input(top_overlay_blocks || active_transition_t.is_some(), |f| {
                     f.without_pointer_input(vol_hovered || ime_hovered, |f| {
-                        if let Some(raw_t) = active_transition_t {
+                        if let Some((outgoing, incoming, offset, span)) = quick_switch {
+                            f.without_input(true, |f| {
+                                self.paint_quick_switch_task(
+                                    f, outgoing, offset, phone, app_rect, now, gmail_text,
+                                );
+                                self.paint_quick_switch_task(
+                                    f,
+                                    incoming,
+                                    offset - span,
+                                    phone,
+                                    app_rect,
+                                    now,
+                                    gmail_text,
+                                );
+                            });
+                        } else if let Some(frame) = &quick_switch_arrival {
+                            self.paint_wayland_window_frame(f, phone, app_rect, frame);
+                        } else if let Some(raw_t) = active_transition_t {
                             match self.app_transition {
                                 AppTransition::Opening {
-                                    app, origin, from_overview: true, ..
+                                    app,
+                                    origin,
+                                    from_overview: true,
+                                    ..
                                 } => self.render_overview_reopen(
-                                    f, LaunchTarget::Builtin(app), origin, raw_t, phone, app_rect, status_h, nav_h, now, gmail_text,
+                                    f,
+                                    LaunchTarget::Builtin(app),
+                                    origin,
+                                    raw_t,
+                                    phone,
+                                    app_rect,
+                                    status_h,
+                                    nav_h,
+                                    now,
+                                    gmail_text,
                                 ),
                                 AppTransition::Opening {
                                     app,
@@ -5609,23 +7816,32 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                         hidden_home_app,
                                     );
                                 }
-                                AppTransition::Opening { from_shade: true, .. } => {
+                                AppTransition::Opening {
+                                    from_shade: true, ..
+                                } => {
                                     // Shade stays underneath while notification card expands over it (Layer 4b!)
                                     self.render_home_layer(
                                         f, phone, status_h, nav_h, pointer, now, gmail_text, None,
                                     );
                                 }
-                                AppTransition::OpeningDesktop { origin, from_icon, from_overview, .. } => {
+                                AppTransition::OpeningDesktop {
+                                    origin,
+                                    from_icon,
+                                    from_overview,
+                                    ..
+                                } => {
                                     if let ShellMode::FullscreenDesktop(idx) = self.mode {
                                         let target = LaunchTarget::Desktop(idx);
                                         if from_overview {
                                             self.render_overview_reopen(
-                                                f, target, origin, raw_t, phone, app_rect, status_h, nav_h, now, gmail_text,
+                                                f, target, origin, raw_t, phone, app_rect,
+                                                status_h, nav_h, now, gmail_text,
                                             );
                                         } else {
                                             self.render_app_open_transition(
-                                                f, target, origin, from_icon, false, raw_t, phone, app_rect,
-                                                status_h, nav_h, pointer, now, gmail_text, None,
+                                                f, target, origin, from_icon, false, raw_t, phone,
+                                                app_rect, status_h, nav_h, pointer, now,
+                                                gmail_text, None,
                                             );
                                         }
                                     }
@@ -5658,155 +7874,173 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                 }
                                 AppTransition::None => {}
                             }
+                        } else if self.mode == ShellMode::Fullscreen(AppId::Wallpaper)
+                            && self.wallpaper_launch_origin.is_some()
+                        {
+                            self.render_home_layer(
+                                f, phone, status_h, nav_h, None, now, gmail_text, None,
+                            );
                         } else if live_wayland {
                             // While the shade owns the display, keep the app's last view fixed.
                             if shade_visible && let Some(frame) = &self.wayland_shade_frame {
                                 self.paint_wayland_window_frame(f, phone, app_rect, frame);
                             }
                             f.paint_rect(status_rect, 0.0, Color(0x0E, 0x11, 0x17, 245));
-                            let nav_surface = self.active_wayland_app.map_or(
-                                self.sys.palette().settings_bg,
-                                |app| self.app_backdrop_color(app),
-                            );
+                            let nav_surface = self
+                                .active_wayland_app
+                                .map_or(self.sys.palette().settings_bg, |app| {
+                                    self.app_backdrop_color(app)
+                                });
                             f.paint_rect(nav_rect, 0.0, nav_surface);
                         } else {
                             match self.mode {
                                 ShellMode::Home => {
                                     if self.tasks.is_empty() && self.overview_anim.value > 0.0 {
-                                        self.render_empty_overview(f, phone, status_h, nav_h, now, gmail_text);
+                                        self.render_empty_overview(
+                                            f, phone, status_h, nav_h, now, gmail_text,
+                                        );
                                     } else if self.overview_exiting {
-                                        let home_alpha = smoothstep(0.10, 0.95, 1.0 - self.overview_anim.value);
-                                        self.wallpapers.home.paint(f, phone, self.sys.wallpaper_idx);
-                                        f.without_input(true, |f| {
-                                            if home_alpha > 0.0 {
-                                                f.push_layer(phone, home_alpha);
-                                                self.render_home_layer(f, phone, status_h, nav_h, None, now, gmail_text, None);
-                                                f.pop_layer();
+                                        let home_alpha =
+                                            smoothstep(0.10, 0.95, 1.0 - self.overview_anim.value);
+                                        if matches!(
+                                            self.wallpapers.home,
+                                            wallpaper::Wallpaper::Photo { .. }
+                                                | wallpaper::Wallpaper::Original(Some(_))
+                                        ) && self.home_prev_wallpaper.is_none()
+                                            && !self.is_live_wallpaper_visible()
+                                        {
+                                            let occ = self.overview_exiting_occluders(
+                                                phone, status_h, nav_h,
+                                            );
+                                            for region in subtract_rects(phone, &occ) {
+                                                f.within(region, |f| {
+                                                    self.paint_home_wallpaper(f, phone, now);
+                                                });
                                             }
-                                            self.render_overview(f, phone, app_rect, status_h, nav_h, None, None, gmail_text, now);
+                                        } else {
+                                            self.paint_home_wallpaper(f, phone, now);
+                                        }
+                                        f.without_input(true, |f| {
+                                            if home_alpha > 0.01 {
+                                                self.render_home_layer_inner(
+                                                    f, phone, status_h, nav_h, None, now,
+                                                    gmail_text, None, false, home_alpha,
+                                                );
+                                            }
+                                            self.render_overview(
+                                                f, phone, app_rect, status_h, nav_h, None, None,
+                                                gmail_text, now,
+                                            );
                                         });
                                     } else {
                                         self.render_home_layer(
-                                            f, phone, status_h, nav_h, pointer, now, gmail_text, None,
+                                            f, phone, status_h, nav_h, pointer, now, gmail_text,
+                                            None,
                                         );
                                     }
                                 }
                                 ShellMode::Fullscreen(app) => {
-                                    let s = 0.90 + 0.10 * self.app_anim.value;
-                                    let up = (-nav_dy).max(0.0);
-                                    let drag_p = (up / 300.0).clamp(0.0, 1.0);
-                                    let (final_s, tx, ty, card_rad, show_home_under) =
-                                        if let Some((ps, ptx, pty, prad)) = pred_back {
-                                            (ps, ptx, pty, prad, true)
-                                        } else {
-                                            let fs = lerp(s, 0.67, drag_p).clamp(0.62, 1.0);
-                                            let dx = nav_dx * 0.44;
-                                            let dy = lerp(0.0, -44.0, drag_p);
-                                            let moved = fs < 0.999 || dy.abs() > 0.5 || dx.abs() > 0.5;
-                                            (fs, dx, dy, lerp(0.0, 26.0, drag_p), moved)
-                                        };
+                                    let (preview_r, card_rad) =
+                                        self.nav_app_preview(phone, [nav_dx, nav_dy], nav_hold);
+                                    let show_home_under = preview_r != phone;
                                     let mut painted_settings_snapshot = false;
                                     if show_home_under {
-                                        f.without_input(true, |f| {
-                                            self.render_home_layer(
-                                                f, phone, status_h, nav_h, pointer, now, gmail_text, None,
-                                            );
-                                        });
-                                        let p = self.sys.palette();
+                                        let pulling_up = nav_dy < 0.0 && pred_back.is_none();
+                                        if pulling_up {
+                                            self.paint_overview_wallpaper(f, phone, now);
+                                        } else {
+                                            f.without_input(true, |f| {
+                                                self.render_home_layer(
+                                                    f, phone, status_h, nav_h, pointer, now,
+                                                    gmail_text, None,
+                                                );
+                                            });
+                                        }
                                         let ov_peek = if pred_back.is_none() {
-                                            smoothstep(0.14, 0.78, drag_p)
-                                                .max((nav_hold as f32 / 0.18).clamp(0.0, 1.0))
+                                            Self::nav_overview_peek(nav_dy, nav_hold)
                                         } else {
                                             0.0
                                         };
-                                        if app != AppId::Settings {
-                                            f.paint_rect(
-                                                phone,
-                                                0.0,
-                                                Color(0, 0, 0, 42).mix(p.recents_bg, ov_peek * 0.75),
-                                            );
+                                        if pulling_up {
+                                            f.paint_rect(phone, 0.0, Self::OVERVIEW_SCRIM);
+                                        } else if app != AppId::Settings {
+                                            f.paint_rect(phone, 0.0, Color(0, 0, 0, 42));
                                         }
-                                        let w = phone.width * final_s;
-                                        let h = phone.height * final_s;
-                                        let mut preview_r = Rect {
-                                            x: phone.x + (phone.width - w) * 0.5 + tx,
-                                            y: phone.y + (phone.height - h) * 0.5 + ty,
-                                            width: w,
-                                            height: h,
-                                        };
-                                        if app == AppId::Settings && pred_back.is_none() {
-                                            let (bounds, radius) =
-                                                self.settings_nav_preview(phone, [nav_dx, nav_dy], nav_hold);
-                                            preview_r = bounds;
-                                            if let Some(image) = &self.settings_return_snapshot {
-                                                painted_settings_snapshot =
-                                                    f.paint_image(bounds, image, ImageFit::Contain, radius);
-                                            }
+                                        if app == AppId::Settings
+                                            && let Some(image) = &self.settings_return_snapshot
+                                        {
+                                            painted_settings_snapshot = f.paint_image(
+                                                preview_r,
+                                                image,
+                                                ImageFit::Contain,
+                                                card_rad,
+                                            );
                                         }
                                         // Slide previous task preview card in from left edge when pulling up / holding (`strip-g4`)!
                                         if ov_peek > 0.04 && self.tasks.len() > 1 {
-                                            let prev_app = match self.tasks[1] {
-                                                TaskEntry::Single(a) => a,
-                                                TaskEntry::SplitPair(a, _) => a,
-                                                TaskEntry::Desktop(_) => AppId::Settings,
-                                            };
-                                            let gap = 20.0;
-                                            let slide = smoothstep(0.04, 0.85, ov_peek);
                                             let prev_r = Rect {
-                                                x: lerp(phone.x - w - 16.0, preview_r.x - w - gap, slide),
-                                                y: preview_r.y,
-                                                width: w,
-                                                height: h,
+                                                x: Self::nav_neighbor_x(
+                                                    phone, preview_r, ov_peek, nav_hold,
+                                                ),
+                                                ..preview_r
                                             };
                                             if prev_r.x + prev_r.width > phone.x {
-                                                if app != AppId::Settings {
-                                                    f.elevation(prev_r, 26.0, 3);
+                                                match self.tasks[1] {
+                                                    TaskEntry::Single(previous) => self
+                                                        .paint_overview_app(
+                                                            f, previous, phone, app_rect, prev_r,
+                                                            card_rad, gmail_text,
+                                                        ),
+                                                    entry => {
+                                                        let app = match entry {
+                                                            TaskEntry::SplitPair(top, _) => top,
+                                                            _ => AppId::Settings,
+                                                        };
+                                                        f.within(prev_r, |f| {
+                                                            self.builtin_apps.paint_preview(
+                                                                f, app, prev_r, card_rad, &self.sys,
+                                                            );
+                                                        });
+                                                    }
                                                 }
-                                                f.within(prev_r, |f| {
-                                                    self.builtin_apps.paint_preview(
-                                                        f, prev_app, prev_r, 26.0, &self.sys,
-                                                    );
-                                                });
                                             }
-                                        }
-                                        if app != AppId::Settings {
-                                            f.shadow(
-                                                preview_r,
-                                                card_rad,
-                                                [0.0, 10.0],
-                                                26.0,
-                                                0.0,
-                                                Color(0, 0, 0, 96),
-                                            );
-                                        }
-                                        if !painted_settings_snapshot {
-                                            let sx = preview_r.width / phone.width;
-                                            let sy = preview_r.height / phone.height;
-                                            f.push_transform(
-                                                [phone.x + phone.width * 0.5, phone.y + phone.height * 0.5],
-                                                [
-                                                    preview_r.x + preview_r.width * 0.5 - (phone.x + phone.width * 0.5),
-                                                    preview_r.y + preview_r.height * 0.5 - (phone.y + phone.height * 0.5),
-                                                ],
-                                                [sx, sy],
-                                                0.0,
-                                            );
                                         }
                                     }
                                     if !painted_settings_snapshot {
-                                        self.paint_app_backdrop(f, app, phone);
-                                        let action = self.render_live_app(
-                                            f,
-                                            app,
-                                            app_rect,
-                                            APP_ID_BASE + ((app as u64) << 28),
-                                            pointer,
-                                            gmail_text,
-                                        );
                                         if show_home_under {
-                                            f.pop_transform();
+                                            f.within_rounded_layer(preview_r, card_rad, |f| {
+                                                f.push_transform(
+                                                    [phone.x, phone.y],
+                                                    [preview_r.x - phone.x, preview_r.y - phone.y],
+                                                    [
+                                                        preview_r.width / phone.width,
+                                                        preview_r.height / phone.height,
+                                                    ],
+                                                    0.0,
+                                                );
+                                                self.paint_app_backdrop(f, app, phone);
+                                                let _ = self.render_live_app(
+                                                    f,
+                                                    app,
+                                                    app_rect,
+                                                    APP_ID_BASE + ((app as u64) << 28),
+                                                    None,
+                                                    gmail_text,
+                                                );
+                                                f.pop_transform();
+                                            });
+                                        } else {
+                                            self.paint_app_backdrop(f, app, phone);
+                                            let action = self.render_live_app(
+                                                f,
+                                                app,
+                                                app_rect,
+                                                APP_ID_BASE + ((app as u64) << 28),
+                                                pointer,
+                                                gmail_text,
+                                            );
+                                            self.apply_shell_action(action, now);
                                         }
-                                        self.apply_shell_action(action, now);
                                     }
                                 }
                                 ShellMode::FullscreenDesktop(idx) => {
@@ -5815,20 +8049,38 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                 ShellMode::Split { top, bottom } => {
                                     let up = (-nav_dy).max(0.0);
                                     let drag_p = (up / 300.0).clamp(0.0, 1.0);
-                                    let (final_s, tx, ty) = if let Some((ps, ptx, pty, _)) = pred_back {
-                                        (ps, ptx, pty)
-                                    } else {
-                                        (lerp(1.0, 0.67, drag_p).clamp(0.62, 1.0), nav_dx * 0.42, lerp(0.0, -40.0, drag_p))
-                                    };
+                                    let (final_s, tx, ty) =
+                                        if let Some((ps, ptx, pty, _)) = pred_back {
+                                            (ps, ptx, pty)
+                                        } else {
+                                            (
+                                                lerp(1.0, 0.67, drag_p).clamp(0.62, 1.0),
+                                                nav_dx * 0.42,
+                                                lerp(0.0, -40.0, drag_p),
+                                            )
+                                        };
                                     if final_s < 0.999 {
-                                        f.without_input(true, |f| {
-                                            self.render_home_layer(
-                                                f, phone, status_h, nav_h, pointer, now, gmail_text, None,
-                                            );
-                                        });
-                                        f.paint_rect(phone, 0.0, Color(0, 0, 0, 42));
+                                        if up > 0.0 && pred_back.is_none() {
+                                            self.paint_overview_wallpaper(f, phone, now);
+                                        } else {
+                                            f.without_input(true, |f| {
+                                                self.render_home_layer(
+                                                    f, phone, status_h, nav_h, pointer, now,
+                                                    gmail_text, None,
+                                                );
+                                            });
+                                        }
+                                        let scrim = if up > 0.0 && pred_back.is_none() {
+                                            Self::OVERVIEW_SCRIM
+                                        } else {
+                                            Color(0, 0, 0, 42)
+                                        };
+                                        f.paint_rect(phone, 0.0, scrim);
                                         f.push_transform(
-                                            [phone.x + phone.width * 0.5, phone.y + phone.height * 0.5],
+                                            [
+                                                phone.x + phone.width * 0.5,
+                                                phone.y + phone.height * 0.5,
+                                            ],
                                             [tx, ty],
                                             [final_s, final_s],
                                             0.0,
@@ -5842,15 +8094,29 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                     }
                                 }
                                 ShellMode::Overview => {
-                                    self.render_overview(f, phone, app_rect, status_h, nav_h, None, pointer, gmail_text, now);
+                                    self.render_overview(
+                                        f, phone, app_rect, status_h, nav_h, None, pointer,
+                                        gmail_text, now,
+                                    );
                                 }
                                 ShellMode::SplitSelect(first) => {
-                                    self.render_overview(f, phone, app_rect, status_h, nav_h, Some(first), pointer, gmail_text, now);
+                                    self.render_overview(
+                                        f,
+                                        phone,
+                                        app_rect,
+                                        status_h,
+                                        nav_h,
+                                        Some(first),
+                                        pointer,
+                                        gmail_text,
+                                        now,
+                                    );
                                 }
                             }
                         }
                     });
                 });
+                }
 
                 // === LAYER 4: True Slow-Mo Morphing Notification Shade & Quick Settings ===
                 if shade_visible {
@@ -5870,8 +8136,30 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     });
                 }
 
-                // === LAYER 4c: Google Keyboard (Gboard Material You) ===
-                if self.ime_target.is_some() || self.ime_anim.value > 0.01 {
+                if let Some((id, field)) = f.take_text_input_request() {
+                    self.last_ime_field_rect = field;
+                    if self.native_compositor || self.ime_target != Some(id) {
+                        self.open_ime_for(id);
+                        f.continuous(phone);
+                    }
+                } else if let Some(id) = self.ime_target {
+                    if let Some(field) = f.text_input_bounds(id) {
+                        self.last_ime_field_rect = field;
+                    } else {
+                        self.ime_target = None;
+                        self.ime_pending_open = false;
+                        self.ime_anim.set(0.0, now, 0.20, 0.18);
+                        if self.native_compositor {
+                            self.host_commands.push(HostCommand::SetOskVisible(false));
+                        }
+                    }
+                }
+
+                // === LAYER 4c: Google Keyboard (Gboard Material You) — preview/demo only;
+                // native SpectreOS always uses the single `spectre-keyboard` service ===
+                if !self.native_compositor
+                    && (self.ime_target.is_some() || self.ime_anim.value > 0.01)
+                {
                     self.render_gboard(f, phone, nav_h, now);
                 }
 
@@ -5881,42 +8169,46 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         app,
                         origin,
                         from_shade: true,
+                        shade_tile,
                         ..
                     },
                     Some(raw_t),
                 ) = (self.app_transition, active_transition_t)
                 {
                     self.render_notif_launch_transition(
-                        f,
-                        app,
-                        origin,
-                        raw_t,
-                        phone,
-                        app_rect,
-                        pointer,
-                        gmail_text,
+                        f, app, origin, shade_tile, raw_t, phone, app_rect, gmail_text,
                     );
                 }
 
                 // === Persistent Status Bar (when shade is closed or QS editor open) ===
-                if (!shade_visible || self.qs_edit_open || self.qs_edit_anim.value > 0.35)
+                if (!shade_visible || (self.qs_edit_open && self.qs_edit_anim.value >= 1.0))
                     && !opening_from_shade
                 {
                     let status_light_ink = self.status_bar_light_ink();
                     f.without_input(modal_over_shade, |f| {
-                        if live_wayland {
-                            self.render_wayland_status_bar(f, status_rect, now);
-                        } else {
-                            self.render_status_bar(f, status_rect, status_light_ink, now);
-                        }
+                        self.render_status_bar(
+                            f,
+                            status_rect,
+                            live_wayland || status_light_ink,
+                            now,
+                        );
                     });
                 }
 
                 // === Bottom Navigation Bar (Gesture pill or 3-Button bar) ===
                 let nav_light_ink = self.nav_bar_light_ink();
+                let nav_seam = quick_switch.map(|(outgoing, incoming, offset, span)| {
+                    let outgoing_ink = self.task_nav_light_ink(outgoing, true);
+                    let incoming_ink = self.task_nav_light_ink(incoming, true);
+                    if span > 0.0 {
+                        (phone.x + offset, incoming_ink, outgoing_ink)
+                    } else {
+                        (phone.x + phone.width + offset, outgoing_ink, incoming_ink)
+                    }
+                });
                 if self.shade_anim.value < 0.45 && !self.power_open && !opening_from_shade {
                     f.without_input(modal_over_shade, |f| {
-                        self.render_nav_bar(f, nav_rect, nav_light_ink, now);
+                        self.render_nav_bar(f, nav_rect, nav_light_ink, nav_seam, now);
                     });
                 }
 
@@ -5924,7 +8216,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 if self.vol_anim.value > 0.005 || self.vol_open {
                     self.render_volume_panel(f, phone, now);
                 }
-                if self.active_apps_open {
+                if self.active_apps_open || self.active_apps_anim.value > 0.0 {
                     self.render_active_apps_dialog(f, phone, now);
                 }
                 if self.power_anim.value > 0.005 || self.power_open {
@@ -5940,7 +8232,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 self.render_edge_back_indicator(f, phone, from_left, cur_y, pull, committed);
             }
 
-            self.lockscreen.paint_unlock_reveal(f, phone, self.sys.palette(), self.sys.lock_method);
+            self.lockscreen
+                .paint_unlock_reveal(f, phone, self.sys.palette(), self.sys.lock_method);
+            if !top_overlay_blocks {
+                self.render_recents_screenshot(f, phone, nav_h, now);
+            }
             self.paint_display_effects(f, phone, now);
 
             // Show taps developer feedback dot
@@ -5988,11 +8284,115 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
 
         // Clean anti-aliased rounded screen corners inside the desktop phone bezel (ZERO corner overflow!)
         if desktop_frame {
-            icons::paint_rounded_screen_mask(f, phone, 22.0, Color(0x0B, 0x0C, 0x10, 255));
+            icons::paint_rounded_screen_mask(
+                f,
+                phone,
+                self.display_corner_radius,
+                Color(0x0B, 0x0C, 0x10, 255),
+            );
         }
 
         if animating || self.has_pending_animation() {
             f.continuous(viewport);
+        }
+    }
+
+    fn render_recents_screenshot(&mut self, f: &mut Frame<'_>, phone: Rect, nav_h: f32, now: f64) {
+        let Some(shot) = &self.recents_screenshot else {
+            return;
+        };
+        if self.mode != ShellMode::Overview || self.lockscreen.locked {
+            self.recents_screenshot = None;
+            return;
+        }
+
+        let motion_scale = if f.reduced_motion() {
+            0.0
+        } else {
+            f64::from(self.sys.anim_scale())
+        };
+        let elapsed = now - shot.started;
+        let moving = ((elapsed - 0.133 * motion_scale).max(0.0)
+            / (0.5 * motion_scale).max(f64::EPSILON)) as f32;
+        let progress = if motion_scale > 0.0 {
+            moving.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let settle_at = shot.started + 0.633 * motion_scale;
+        let dismiss_at = shot.dismissed.unwrap_or(settle_at + 3.0);
+        let dismiss = if now < dismiss_at {
+            0.0
+        } else if motion_scale > 0.0 {
+            ((now - dismiss_at) / (0.35 * motion_scale)).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        };
+        if dismiss >= 1.0 {
+            self.recents_screenshot = None;
+            return;
+        }
+
+        let target = RecentsScreenshot::destination(phone, nav_h);
+        let position_x = motion::fast_out_slow_in((progress / 0.468).min(1.0));
+        let position_y = motion::fast_out_slow_in(progress);
+        let mut preview = lerp_rect(shot.bounds, target, position_x, position_x);
+        preview.y = lerp(
+            shot.bounds.y + shot.bounds.height * 0.5,
+            target.y + target.height * 0.5,
+            position_y,
+        ) - preview.height * 0.5;
+        preview.x -= dismiss * (target.width + 24.0);
+        let radius = lerp(self.display_corner_radius, 14.0, position_x);
+        let opacity = 1.0 - dismiss;
+        if dismiss > 0.0 {
+            f.push_layer(phone, opacity);
+        }
+        let chrome = smoothstep(0.72, 1.0, progress);
+        if chrome > 0.0 {
+            f.paint_rect(
+                preview.inset(-1.0),
+                radius + 1.0,
+                Color(255, 255, 255, 140).opacity(chrome),
+            );
+        }
+        f.within_rounded_layer(preview, radius, |f| {
+            f.push_transform(
+                [shot.bounds.x, shot.bounds.y],
+                [preview.x - shot.bounds.x, preview.y - shot.bounds.y],
+                [
+                    preview.width / shot.bounds.width,
+                    preview.height / shot.bounds.height,
+                ],
+                0.0,
+            );
+            f.replay_paint(&shot.commands);
+            f.pop_transform();
+            if motion_scale > 0.0 {
+                let t = (elapsed / motion_scale) as f32;
+                let flash = smoothstep(0.0, 0.133, t) * (1.0 - smoothstep(0.133, 0.350, t));
+                if flash > 0.0 {
+                    f.paint_rect(preview, radius, Color(255, 255, 255, 210).opacity(flash));
+                }
+            }
+        });
+        if chrome > 0.0 {
+            let close = RecentsScreenshot::close_bounds(preview);
+            f.paint_rect(close, 16.0, Color(47, 48, 54, 255).opacity(chrome));
+            f.styled_text(
+                close,
+                "×",
+                Color(255, 255, 255, 255).opacity(chrome),
+                text_style(19.0, 500, 1),
+            );
+        }
+        if dismiss > 0.0 {
+            f.pop_layer();
+        }
+        if progress < 1.0 || now >= dismiss_at {
+            f.continuous(phone);
+        } else {
+            f.wake_at(dismiss_at);
         }
     }
 
@@ -6026,6 +8426,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             || active(self.qs_page_anim)
             || active(self.qs_edit_anim)
             || active(self.power_anim)
+            || active(self.active_apps_anim)
             || active(self.vol_anim)
             || active(self.vol_expand_anim)
             || active(self.overview_anim)
@@ -6033,8 +8434,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             || active(self.home_reorder_anim)
             || active(self.ime_anim)
             || !matches!(self.app_transition, AppTransition::None)
+            || self.quick_switch.is_some()
             || self.overview_glide.is_some()
             || self.scroll_fling.is_some()
+            || self.home_prev_wallpaper.is_some()
+            || self.lock_prev_wallpaper.is_some()
+            || self.wallpaper_offset.is_animating()
             || !matches!(self.power_state, PowerState::Running)
     }
 
@@ -6077,11 +8482,41 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     true
                 }
             }
-            ShellMode::Fullscreen(app) => app.uses_light_status_ink(self.sys.dark_theme),
-            ShellMode::FullscreenDesktop(_) => self.sys.dark_theme,
-            ShellMode::Split { bottom, .. } => bottom.uses_light_status_ink(self.sys.dark_theme),
+            ShellMode::Fullscreen(_)
+            | ShellMode::FullscreenDesktop(_)
+            | ShellMode::Split { .. } => self
+                .fullscreen_task()
+                .is_some_and(|task| self.task_nav_light_ink(task, false)),
             ShellMode::Overview => true,
             ShellMode::SplitSelect(_) => self.sys.dark_theme,
+        }
+    }
+
+    fn task_nav_light_ink(&self, task: TaskEntry, use_snapshot: bool) -> bool {
+        let background = if use_snapshot && self.wayland_task_frame(task).is_some() {
+            self.sys.palette().settings_bg
+        } else {
+            match task {
+                TaskEntry::Single(app)
+                    if self.shows_wayland_surface() && self.fullscreen_task() == Some(task) =>
+                {
+                    self.app_backdrop_color(app)
+                }
+                TaskEntry::Single(app) | TaskEntry::SplitPair(_, app) => {
+                    self.app_nav_backdrop_color(app)
+                }
+                TaskEntry::Desktop(_) => self.sys.palette().settings_bg,
+            }
+        };
+        let Color(r, g, b, _) = background;
+        0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b) < 140.0
+    }
+
+    fn app_nav_backdrop_color(&self, app: AppId) -> Color {
+        if app == AppId::Contacts {
+            Color(0xF7, 0xF8, 0xFC, 255)
+        } else {
+            self.app_backdrop_color(app)
         }
     }
 
@@ -6101,7 +8536,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         if app == AppId::Contacts {
             // Contacts has navy status/toolbar header and clean light list surface below!
             let hdr_h = 88.0_f32.min(phone.height);
-            f.paint_rect(phone, 0.0, Color(0xF7, 0xF8, 0xFC, 255));
+            f.paint_rect(phone, 0.0, self.app_nav_backdrop_color(app));
             f.paint_rect(
                 Rect {
                     height: hdr_h,
@@ -6128,33 +8563,81 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         radius: f32,
         gmail_text: &mut String,
     ) {
-        f.paint_rect(card, radius, self.app_backdrop_color(app));
+        let backdrop = match app {
+            AppId::Contacts | AppId::Gmail => f.theme().background,
+            _ => self.app_backdrop_color(app),
+        };
         if let Some(frame) = self.wayland_task_frame(TaskEntry::Single(app)) {
+            f.paint_rect(card, radius, backdrop);
             f.paint_image(card, frame, ImageFit::Contain, radius);
-            return;
-        }
-        if app == AppId::Settings && let Some(snapshot) = &self.settings_return_snapshot {
+        } else if app == AppId::Settings
+            && let Some(snapshot) = &self.settings_return_snapshot
+        {
+            f.paint_rect(card, radius, backdrop);
             f.paint_image(card, snapshot, ImageFit::Contain, radius);
-            return;
-        }
-
-        // Scale the whole live frame into the rounded card's safe area.
-        let safe = card.inset(radius * 0.30);
-        let scale = (safe.width / phone.width).min(safe.height / phone.height);
-        let center = [phone.x + phone.width * 0.5, phone.y + phone.height * 0.5];
-        let translate = [
-            card.x + card.width * 0.5 - center[0],
-            card.y + card.height * 0.5 - center[1],
-        ];
-        f.without_input(true, |f| {
-            f.push_transform(center, translate, [scale, scale], 0.0);
-            f.within(phone, |f| {
-                self.paint_app_backdrop(f, app, phone);
-                let _ = self.render_live_app(f, app, app_rect,
-                    APP_ID_BASE + ((app as u64) << 28), None, gmail_text);
+        } else {
+            f.within_rounded_layer(card, radius, |f| {
+                f.paint_rect(card, 0.0, backdrop);
+                f.without_input(true, |f| {
+                    f.push_transform(
+                        [phone.x, phone.y],
+                        [card.x - phone.x, card.y - phone.y],
+                        [card.width / phone.width, card.height / phone.height],
+                        0.0,
+                    );
+                    f.within(phone, |f| {
+                        let _ = self.render_live_app(
+                            f,
+                            app,
+                            app_rect,
+                            APP_ID_BASE + ((app as u64) << 28),
+                            None,
+                            gmail_text,
+                        );
+                    });
+                    f.pop_transform();
+                });
             });
-            f.pop_transform();
-        });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_quick_switch_task(
+        &mut self,
+        f: &mut Frame<'_>,
+        task: TaskEntry,
+        offset: f32,
+        phone: Rect,
+        app_rect: Rect,
+        now: f64,
+        gmail_text: &mut String,
+    ) {
+        f.push_transform([phone.x, phone.y], [offset, 0.0], [1.0, 1.0], 0.0);
+        if let Some(frame) = self.wayland_task_frame(task) {
+            self.paint_wayland_window_frame(f, phone, app_rect, frame);
+        } else {
+            match task {
+                TaskEntry::Single(app) => {
+                    self.paint_app_backdrop(f, app, phone);
+                    let _ = self.render_live_app(
+                        f,
+                        app,
+                        app_rect,
+                        APP_ID_BASE + ((app as u64) << 28),
+                        None,
+                        gmail_text,
+                    );
+                }
+                TaskEntry::Desktop(idx) => self.paint_desktop_launch_splash(f, idx, phone),
+                TaskEntry::SplitPair(top, bottom) => {
+                    f.paint_rect(phone, 0.0, self.sys.palette().settings_bg);
+                    self.render_split_screen(
+                        f, app_rect, phone, top, bottom, None, now, gmail_text,
+                    );
+                }
+            }
+        }
+        f.pop_transform();
     }
 
     fn render_overview_reopen(
@@ -6170,17 +8653,23 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         now: f64,
         gmail_text: &mut String,
     ) {
-        self.wallpapers.home.paint(f, phone, self.sys.wallpaper_idx);
+        self.paint_home_wallpaper(f, phone, now);
         let chrome_alpha = 1.0 - smoothstep(0.0, 0.60, raw_t);
         if chrome_alpha > 0.01 {
             f.push_layer(phone, chrome_alpha);
-            self.render_overview(f, phone, app_rect, status_h, nav_h, None, None, gmail_text, now);
+            self.render_overview(
+                f, phone, app_rect, status_h, nav_h, None, None, gmail_text, now,
+            );
             f.pop_layer();
         }
 
         let progress = cubic_bezier(0.22, 0.0, 0.12, 1.0, raw_t);
         let card = lerp_rect(origin, phone, progress, progress);
-        let radius = lerp(26.0 * (1.0 - self.overview_reopen_progress), 0.0, progress);
+        let radius = lerp(
+            self.display_corner_radius * (1.0 - self.overview_reopen_progress),
+            0.0,
+            progress,
+        );
         match target {
             LaunchTarget::Builtin(app) if self.wayland_launch_frame.is_none() => {
                 self.paint_overview_app(f, app, phone, app_rect, card, radius, gmail_text);
@@ -6193,7 +8682,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     [card.width / phone.width, card.height / phone.height],
                     0.0,
                 );
-                let inset = 0.30 * radius * (phone.width / card.width).max(phone.height / card.height);
+                let inset =
+                    0.30 * radius * (phone.width / card.width).max(phone.height / card.height);
                 f.within(phone.inset(inset), |f| {
                     self.paint_launch_content(f, target, phone, app_rect, gmail_text);
                 });
@@ -6205,8 +8695,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     fn paint_desktop_launch_splash(&mut self, f: &mut Frame<'_>, idx: usize, phone: Rect) {
         let p = self.sys.palette();
         f.paint_rect(phone, 0.0, p.settings_bg);
-        if let Some(entry) = self.desktop_registry.apps.get(idx).cloned()
-        {
+        if let Some(entry) = self.desktop_registry.apps.get(idx).cloned() {
             let icon_img = self.desktop_registry.icon_for(&entry.id);
             let ir = Rect {
                 x: phone.x + (phone.width - 76.0) * 0.5,
@@ -6238,9 +8727,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     settings::ShirazRuntimeState::Warming => {
                         "Optimizing Shiraz runtime & launching…"
                     }
-                    settings::ShirazRuntimeState::Starting => {
-                        "Starting Shiraz Android runtime…"
-                    }
+                    settings::ShirazRuntimeState::Starting => "Starting Shiraz Android runtime…",
                     _ => "Launching Android app via Shiraz…",
                 }
             } else if self.native_compositor {
@@ -6277,7 +8764,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 LaunchTarget::Builtin(app) => {
                     self.paint_app_backdrop(f, app, phone);
                     let _ = self.render_live_app(
-                        f, app, app_rect, APP_ID_BASE + ((app as u64) << 28), None, gmail_text,
+                        f,
+                        app,
+                        app_rect,
+                        APP_ID_BASE + ((app as u64) << 28),
+                        None,
+                        gmail_text,
                     );
                 }
                 LaunchTarget::Desktop(idx) => self.paint_desktop_launch_splash(f, idx, phone),
@@ -6285,7 +8777,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
     }
 
-    fn paint_wayland_window_frame(&self, f: &mut Frame<'_>, phone: Rect, app_rect: Rect, frame: &Image) {
+    fn paint_wayland_window_frame(
+        &self,
+        f: &mut Frame<'_>,
+        phone: Rect,
+        app_rect: Rect,
+        frame: &Image,
+    ) {
         f.paint_rect(phone, 0.0, self.sys.palette().settings_bg);
         let body = Rect {
             height: frame.height() as f32 * app_rect.width / frame.width() as f32,
@@ -6316,7 +8814,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         hidden_home_app: Option<AppId>,
     ) {
         let p = self.sys.palette();
-        let settings_icon_launch = matches!(target, LaunchTarget::Builtin(AppId::Settings)) && from_icon;
+        let settings_icon_launch =
+            matches!(target, LaunchTarget::Builtin(AppId::Settings)) && from_icon;
         let e = if settings_icon_launch {
             cubic_bezier(0.27, 0.0, 0.03, 1.0, raw_t)
         } else {
@@ -6324,7 +8823,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         };
 
         // 1. Underlying Home zooms subtly in (1.00 -> 1.05) + light scrim
-        let home_s = if settings_icon_launch { 1.0 } else { lerp(1.0, 1.05, e) };
+        let home_s = if settings_icon_launch {
+            1.0
+        } else {
+            lerp(1.0, 1.05, e)
+        };
         f.push_transform(
             [phone.x + phone.width * 0.5, phone.y + phone.height * 0.5],
             [0.0, 0.0],
@@ -6353,16 +8856,24 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         } else {
             22.0
         };
-        let rad = lerp(start_rad, 0.0, if settings_icon_launch {
-            smoothstep(0.45, 1.0, raw_t)
-        } else {
-            smoothstep(0.32, 0.94, raw_t)
-        });
+        let rad = lerp(
+            start_rad,
+            0.0,
+            if settings_icon_launch {
+                smoothstep(0.45, 1.0, raw_t)
+            } else {
+                smoothstep(0.32, 0.94, raw_t)
+            },
+        );
 
         let (icon_bg, app_bg) = match target {
             LaunchTarget::Builtin(app) => (
                 icons::app_icon_morph_bg(app, themed_icon, &p),
-                if app == AppId::Contacts { Color(0xF7, 0xF8, 0xFC, 255) } else { self.app_backdrop_color(app) },
+                if app == AppId::Contacts {
+                    Color(0xF7, 0xF8, 0xFC, 255)
+                } else {
+                    self.app_backdrop_color(app)
+                },
             ),
             LaunchTarget::Desktop(_) => (p.settings_bg, p.settings_bg),
         };
@@ -6405,12 +8916,15 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 // Keep the rectangular app content inside the rounded moving card.
                 let inset_x = rad * 0.30 / sx;
                 let inset_y = rad * 0.30 / sy;
-                f.within(Rect {
-                    x: phone.x + inset_x,
-                    y: phone.y + inset_y,
-                    width: phone.width - inset_x * 2.0,
-                    height: phone.height - inset_y * 2.0,
-                }, paint_content);
+                f.within(
+                    Rect {
+                        x: phone.x + inset_x,
+                        y: phone.y + inset_y,
+                        width: phone.width - inset_x * 2.0,
+                        height: phone.height - inset_y * 2.0,
+                    },
+                    paint_content,
+                );
             } else {
                 paint_content(f);
             }
@@ -6422,11 +8936,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
 
         // 4. Real launcher icon glyph fading rapidly out over the first ~80ms (0.04 -> 0.28)
         if from_icon {
-            let icon_alpha = 1.0 - if settings_icon_launch {
-                smoothstep(0.04, 0.18, raw_t)
-            } else {
-                smoothstep(0.04, 0.28, raw_t)
-            };
+            let icon_alpha = 1.0
+                - if settings_icon_launch {
+                    smoothstep(0.04, 0.18, raw_t)
+                } else {
+                    smoothstep(0.04, 0.28, raw_t)
+                };
             if icon_alpha > 0.01 {
                 let gsz = lerp(
                     origin.width.min(origin.height),
@@ -6443,11 +8958,20 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     f.push_layer(gr, icon_alpha);
                 }
                 match target {
-                    LaunchTarget::Builtin(app) => icons::paint_real_app_morph_glyph(self.clock, f, gr, app, themed_icon, &p),
+                    LaunchTarget::Builtin(app) => {
+                        icons::paint_real_app_morph_glyph(self.clock, f, gr, app, themed_icon, &p)
+                    }
                     LaunchTarget::Desktop(idx) => {
                         if let Some(entry) = self.desktop_registry.apps.get(idx).cloned() {
                             let icon = self.desktop_registry.icon_for(&entry.id);
-                            freedesktop::paint_desktop_app_icon(f, gr, &entry.name, &entry.id, icon.as_ref(), &p);
+                            freedesktop::paint_desktop_app_icon(
+                                f,
+                                gr,
+                                &entry.name,
+                                &entry.id,
+                                icon.as_ref(),
+                                &p,
+                            );
                         }
                     }
                 }
@@ -6497,7 +9021,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         };
 
         // 1. Underlying Home zooms smoothly OUT 1.05 -> 1.00 (static target icon hidden until t >= 0.96!)
-        let home_s = if settings_icon_return { 1.0 } else { lerp(1.05, 1.0, ex) };
+        let home_s = if settings_icon_return {
+            1.0
+        } else {
+            lerp(1.05, 1.0, ex)
+        };
         f.push_transform(
             [phone.x + phone.width * 0.5, phone.y + phone.height * 0.5],
             [0.0, 0.0],
@@ -6517,7 +9045,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         f.pop_transform();
 
         if let Some(target) = target_icon {
-            let ey = if settings_icon_return { ex } else { cubic_bezier(0.06, 0.62, 0.14, 1.0, raw_t) };
+            let ey = if settings_icon_return {
+                ex
+            } else {
+                cubic_bezier(0.06, 0.62, 0.14, 1.0, raw_t)
+            };
             let mut cur = lerp_rect(from_rect, target, ex, ey);
 
             // Final subtle elastic settle (1.04 -> 1.00) over the last 22% as icon lands in slot
@@ -6559,11 +9091,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             f.paint_rect(cur, rad, app_bg.mix(icon_bg, bg_mix));
 
             // Live app UI scales inside and fades COMPLETELY OUT by t=0.46 (zero square corner bleed!)
-            let app_alpha = 1.0 - if settings_icon_return {
-                smoothstep(0.38, 0.75, morph_t)
-            } else {
-                smoothstep(0.12, 0.46, raw_t)
-            };
+            let app_alpha = 1.0
+                - if settings_icon_return {
+                    smoothstep(0.38, 0.75, morph_t)
+                } else {
+                    smoothstep(0.12, 0.46, raw_t)
+                };
             let snapshot = if settings_icon_return {
                 self.settings_return_snapshot.as_ref()
             } else {
@@ -6572,7 +9105,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             if let Some(image) = snapshot {
                 if app_alpha > 0.01 {
                     f.paint_tinted_image(
-                        cur, image, ImageFit::Cover, rad,
+                        cur,
+                        image,
+                        ImageFit::Cover,
+                        rad,
                         Color(255, 255, 255, 255).opacity(app_alpha),
                     );
                 }
@@ -6603,12 +9139,15 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     // Keep the rectangular app content inside the rounded moving card.
                     let inset_x = rad * 0.30 / sx;
                     let inset_y = rad * 0.30 / sy;
-                    f.within(Rect {
-                        x: phone.x + inset_x,
-                        y: phone.y + inset_y,
-                        width: phone.width - inset_x * 2.0,
-                        height: phone.height - inset_y * 2.0,
-                    }, paint_content);
+                    f.within(
+                        Rect {
+                            x: phone.x + inset_x,
+                            y: phone.y + inset_y,
+                            width: phone.width - inset_x * 2.0,
+                            height: phone.height - inset_y * 2.0,
+                        },
+                        paint_content,
+                    );
                 } else {
                     paint_content(f);
                 }
@@ -6645,36 +9184,39 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 }
             }
         } else {
-            // App not on Home/Dock (`strip-swipe-up-home-clock.png`): shrinks smoothly toward
-            // bottom-center (`from_rect -> 0.24x` centered at ~68% height) while fading out!
-            let alpha = 1.0 - smoothstep(0.32, 0.92, raw_t);
+            // Launcher3's no-icon target is one icon wide, centered above the hotseat.
+            let (cols, _) = self.sys.grid_dims();
+            let size = ((phone.width - 16.0) / cols.max(1) as f32 * 0.72).clamp(44.0, 56.0);
+            let target = Rect {
+                x: phone.x + (phone.width - size) * 0.5,
+                y: phone.y + phone.height - nav_h - 88.0 - size * 0.5,
+                width: size,
+                height: size,
+            };
+            let cur = lerp_rect(from_rect, target, ex, ex);
+            let radius = lerp(from_rad, size * 0.5, ex);
+            let alpha = 1.0 - (raw_t / 0.85).clamp(0.0, 1.0).powi(3);
             if alpha > 0.01 {
-                let w = lerp(from_rect.width, phone.width * 0.24, ex);
-                let h = lerp(from_rect.height, phone.height * 0.24, ex);
-                let cur = Rect {
-                    x: lerp(from_rect.x, phone.x + (phone.width - w) * 0.5, ex),
-                    y: lerp(from_rect.y, phone.y + phone.height * 0.68, ex),
-                    width: w,
-                    height: h,
-                };
-                f.push_transform(
-                    [phone.x, phone.y],
-                    [cur.x - phone.x, cur.y - phone.y],
-                    [cur.width / phone.width, cur.height / phone.height],
-                    0.0,
-                );
-                f.push_layer(phone, alpha);
-                self.paint_app_backdrop(f, app, phone);
-                let _ = self.render_live_app(
-                    f,
-                    app,
-                    app_rect,
-                    APP_ID_BASE + ((app as u64) << 28),
-                    None,
-                    gmail_text,
-                );
+                f.push_layer(cur, alpha);
+                f.within_rounded_layer(cur, radius, |f| {
+                    f.push_transform(
+                        [phone.x, phone.y],
+                        [cur.x - phone.x, cur.y - phone.y],
+                        [cur.width / phone.width, cur.height / phone.height],
+                        0.0,
+                    );
+                    self.paint_app_backdrop(f, app, phone);
+                    let _ = self.render_live_app(
+                        f,
+                        app,
+                        app_rect,
+                        APP_ID_BASE + ((app as u64) << 28),
+                        None,
+                        gmail_text,
+                    );
+                    f.pop_transform();
+                });
                 f.pop_layer();
-                f.pop_transform();
             }
         }
     }
@@ -6690,52 +9232,85 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         f: &mut Frame<'_>,
         app: AppId,
         origin: Rect,
+        shade_tile: Option<SurfaceLaunchOrigin>,
         raw_t: f32,
         phone: Rect,
         app_rect: Rect,
-        _pointer: Option<[f32; 2]>,
         gmail_text: &mut String,
     ) {
         let p = self.sys.palette();
-        let e = emphasized_decelerate(raw_t);
-        let cur = lerp_rect(origin, phone, e, e);
-        let rad = lerp(24.0, 0.0, smoothstep(0.45, 0.96, raw_t));
+        let (e, x_progress) = if shade_tile.is_some() {
+            motion::android_launch_progress(raw_t)
+        } else {
+            let progress = emphasized_decelerate(raw_t);
+            (progress, progress)
+        };
+        let center_x = lerp(
+            origin.x + origin.width * 0.5,
+            phone.x + phone.width * 0.5,
+            x_progress,
+        );
+        let mut cur = lerp_rect(origin, phone, e, e);
+        cur.x = center_x - cur.width * 0.5;
+        let start_radius = shade_tile.map_or(24.0, |tile| tile.radius);
+        let rad = if shade_tile.is_some() {
+            lerp(start_radius, 0.0, e)
+        } else {
+            lerp(start_radius, 0.0, smoothstep(0.45, 0.96, raw_t))
+        };
 
         let sh_a = (1.0 - smoothstep(0.72, 1.0, raw_t)) * 96.0;
-        if sh_a > 2.0 {
+        if sh_a > 2.0 && shade_tile.is_none() {
             f.shadow(cur, rad, [0.0, 10.0], 28.0, 0.0, Color(0, 0, 0, sh_a as u8));
         }
-        let card_bg = p
-            .card_elevated
-            .mix(self.app_backdrop_color(app), smoothstep(0.20, 0.68, raw_t));
+        let start_color = shade_tile.map_or(p.card_elevated, |tile| tile.color);
+        let app_alpha = if shade_tile.is_some() {
+            // SystemUI starts revealing the app at 150 ms and finishes after another 183 ms.
+            let reveal = ((raw_t * 500.0 - 150.0) / 183.0).clamp(0.0, 1.0);
+            cubic_bezier(0.0, 0.0, 0.6, 1.0, reveal)
+        } else {
+            smoothstep(0.18, 0.78, raw_t)
+        };
+        let card_bg = start_color.mix(self.app_backdrop_color(app), smoothstep(0.20, 0.68, raw_t));
         f.paint_rect(cur, rad, card_bg);
+        if let Some(icon) = shade_tile.and_then(|source| source.icon) {
+            let fade = cubic_bezier(0.0, 0.0, 0.2, 1.0, (raw_t / 0.30).clamp(0.0, 1.0));
+            if fade < 1.0 {
+                let icon_bounds = Rect {
+                    x: center_x - 10.0,
+                    y: cur.y + cur.height * 0.5 - 10.0,
+                    width: 20.0,
+                    height: 20.0,
+                };
+                paint_sys_icon(f, icon_bounds, icon, p.on_surface.opacity(1.0 - fade));
+            }
+        }
 
-        let app_alpha = smoothstep(0.18, 0.78, raw_t);
         if app_alpha > 0.01 && cur.width > 12.0 && cur.height > 12.0 {
-            let sx = (cur.width / phone.width).clamp(0.08, 1.0);
-            let sy = (cur.height / phone.height).clamp(0.08, 1.0);
-            f.push_transform(
-                [phone.x, phone.y],
-                [cur.x - phone.x, cur.y - phone.y],
-                [sx, sy],
-                0.0,
-            );
-            if app_alpha < 0.995 {
-                f.push_layer(phone, app_alpha);
-            }
-            self.paint_app_backdrop(f, app, phone);
-            let _ = self.render_live_app(
-                f,
-                app,
-                app_rect,
-                APP_ID_BASE + ((app as u64) << 28),
-                None,
-                gmail_text,
-            );
-            if app_alpha < 0.995 {
-                f.pop_layer();
-            }
-            f.pop_transform();
+            f.within_rounded_layer(cur, rad, |f| {
+                if app_alpha < 0.995 {
+                    f.push_layer(cur, app_alpha);
+                }
+                f.push_transform(
+                    [phone.x, phone.y],
+                    [cur.x - phone.x, cur.y - phone.y],
+                    [cur.width / phone.width, cur.height / phone.height],
+                    0.0,
+                );
+                self.paint_app_backdrop(f, app, phone);
+                let _ = self.render_live_app(
+                    f,
+                    app,
+                    app_rect,
+                    APP_ID_BASE + ((app as u64) << 28),
+                    None,
+                    gmail_text,
+                );
+                f.pop_transform();
+                if app_alpha < 0.995 {
+                    f.pop_layer();
+                }
+            });
         }
     }
 
@@ -6951,102 +9526,83 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
     }
 
-    fn render_wayland_status_bar(&mut self, f: &mut Frame<'_>, top_bar: Rect, now: f64) {
-        if f.target(SHELL_ID + 1, top_bar, "Notification shade", true, Role::Button).clicked {
-            self.tap_shade_header(now);
-        }
-        if let Some(idx) = self.heads_up_index(now) {
-            self.render_heads_up_source(f, top_bar, idx, Color(242, 246, 255, 240));
+    fn status_network_icon(&self) -> Option<SysIcon> {
+        if self.sys.airplane_mode {
+            Some(SysIcon::Airplane)
+        } else if self.sys.wifi_enabled && self.sys.wifi_connected {
+            Some(SysIcon::Wifi)
         } else {
-            let time_s = self.clock.hm();
-            f.styled_text(
-                Rect {
-                    x: top_bar.x + 14.0,
-                    y: top_bar.y + 5.0,
-                    width: 68.0,
-                    height: 20.0,
-                },
-                &time_s,
-                Color(242, 246, 255, 240),
-                text_style(12.5, 600, 0),
-            );
-            let active_title: Option<&str> = self
-                .active_wayland_desktop
-                .and_then(|idx| self.desktop_registry.apps.get(idx))
-                .map(|a| a.name.as_str())
-                .or_else(|| self.active_wayland_app.map(AppId::name));
-            if let Some(title) = active_title {
-                f.styled_text(
-                    Rect {
-                        x: top_bar.x + 84.0,
-                        y: top_bar.y + 5.0,
-                        width: top_bar.width - 168.0,
-                        height: 20.0,
-                    },
-                    title,
-                    Color(186, 198, 220, 220),
-                    text_style(12.0, 500, 1),
-                );
-            }
+            None
         }
-        let batt = format!("{}%", self.sys.battery_level);
-        f.styled_text(
-            Rect {
-                x: top_bar.x + top_bar.width - 68.0,
-                y: top_bar.y + 5.0,
-                width: 54.0,
-                height: 20.0,
-            },
-            &batt,
-            Color(242, 246, 255, 240),
-            text_style(12.0, 600, 2),
-        );
     }
 
-    fn render_status_bar(
+    #[doc(hidden)]
+    pub fn set_status_notch(&mut self, notch: Option<Rect>, compact_shade_minimal_status: bool) {
+        self.status_notch = notch;
+        self.compact_shade_minimal_status = compact_shade_minimal_status;
+    }
+
+    /// Debugger-only preview coordinates. These do not update persistent settings.
+    pub fn set_status_layout_preview(&mut self, index: usize, values: [f32; 5]) {
+        if let Some(item) = self.status_layout.get_mut(index)
+            && values.iter().all(|value| value.is_finite())
+            && values[2] > 0.0
+            && values[3] > 0.0
+        {
+            *item = values;
+        }
+    }
+
+    pub fn status_layout_bounds(&self, index: usize) -> Option<Rect> {
+        self.status_layout_bounds.get(index).copied().flatten()
+    }
+
+    fn paint_status_layout_item(
         &mut self,
         f: &mut Frame<'_>,
-        bar: Rect,
-        light_ink: bool,
-        now: f64,
+        index: usize,
+        bounds: Rect,
+        paint: impl FnOnce(&mut Frame<'_>),
     ) {
+        self.status_layout_bounds[index] = Some(bounds);
+        let [dx, dy, sx, sy, hidden] = self.status_layout[index];
+        if hidden != 0.0 {
+            return;
+        }
+        if [dx, dy, sx, sy] == [0.0, 0.0, 1.0, 1.0] {
+            paint(f);
+        } else {
+            f.push_transform([bounds.x, bounds.y], [dx, dy], [sx, sy], 0.0);
+            paint(f);
+            f.pop_transform();
+        }
+    }
+
+    fn render_status_bar(&mut self, f: &mut Frame<'_>, bar: Rect, light_ink: bool, now: f64) {
         let ink = if light_ink {
             Color(0xFF, 0xFF, 0xFF, 255)
         } else {
             Color(0x1B, 0x1B, 0x1F, 255)
         };
         let time_str = self.clock.hm();
-
-        // Quick-tap right sound/ringer icon to open Volume panel
-        let vol_hit = Rect {
-            x: bar.x + bar.width - 108.0,
-            y: bar.y,
-            width: 30.0,
-            height: bar.height,
-        };
-        let vol_r = f.target(SHELL_ID + 2, vol_hit, "Volume HUD", true, Role::Button);
-        if vol_r.clicked {
-            self.vol_open = !self.vol_open;
-            self.vol_anim.set(f32::from(self.vol_open), now, 0.22, 0.18);
-            self.vol_hide_at = now + 4.5;
-        }
-
-        // Main status bar tap trigger (dragging is handled continuously by process_pointer_gestures!)
         let shade_hit = Rect {
-            x: bar.x,
-            y: bar.y,
-            width: bar.width,
             height: bar.height + 6.0,
+            ..bar
         };
-        let bar_r = f.without_pointer_input(vol_r.hovered || vol_r.pressed, |f| {
-            f.target(SHELL_ID + 1, shade_hit, "Notification shade", true, Role::Button)
-        });
-        if bar_r.clicked {
+        if f.target(
+            SHELL_ID + 1,
+            shade_hit,
+            "Notification shade",
+            true,
+            Role::Button,
+        )
+        .clicked
+        {
             self.tap_shade_header(now);
         }
 
         // Clock (respects LineageOS Status Bar clock position!)
-        let clock_rect = match self.sys.clock_pos {
+        let mut clock_rect = match self.sys.clock_pos {
             ClockPos::Left => Rect {
                 x: bar.x + 18.0,
                 y: bar.y,
@@ -7066,144 +9622,50 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 height: bar.height,
             },
         };
-        let clock_align = match self.sys.clock_pos {
+        let mut clock_align = match self.sys.clock_pos {
             ClockPos::Left => 0,
             ClockPos::Center => 1,
             ClockPos::Right => 2,
         };
-        let heads_up = self.heads_up_index(now);
-        if let Some(idx) = heads_up {
-            self.render_heads_up_source(f, bar, idx, ink);
-        } else {
-            f.styled_text(clock_rect, &time_str, ink, text_style(13.0, 600, clock_align));
+        let mut battery_rect = Rect {
+            x: bar.x + bar.width - 52.0,
+            width: 38.0,
+            ..clock_rect
+        };
+        let mut battery_align = 2;
+        if let Some(notch) = self.status_notch {
+            clock_rect = Rect {
+                width: notch.x,
+                height: notch.height,
+                ..bar
+            };
+            let right_start = notch.x + notch.width;
+            battery_rect = Rect {
+                x: bar.x + right_start,
+                width: bar.width - right_start,
+                height: notch.height,
+                ..bar
+            };
+            clock_align = 1;
+            battery_align = 1;
         }
+        let style = text_style(13.0, 600, clock_align);
+        self.paint_status_layout_item(f, 0, clock_rect, |f| {
+            f.styled_text(clock_rect, &time_str, ink, style);
+        });
 
-        if heads_up.is_none() && self.sys.clock_pos == ClockPos::Left {
-            let mut ix = bar.x + 62.0;
-            let unread = self
-                .notifications
-                .iter()
-                .filter(|n| {
-                    !n.snoozed
-                        && !n.dismissing
-                        && (!self.sys.hide_silent_in_status_bar || (!n.silent && n.urgency > 0))
-                })
-                .count();
-            if self.sys.usb_debugging {
-                paint_sys_icon(
-                    f,
-                    Rect {
-                        x: ix,
-                        y: bar.y + 8.5,
-                        width: 14.0,
-                        height: 14.0,
-                    },
-                    SysIcon::Usb,
-                    ink,
-                );
-                ix += 18.0;
-            }
-            if unread > 0 {
-                paint_sys_icon(
-                    f,
-                    Rect {
-                        x: ix,
-                        y: bar.y + 8.5,
-                        width: 14.0,
-                        height: 14.0,
-                    },
-                    SysIcon::Bell,
-                    ink.opacity(0.92),
-                );
-                ix += 18.0;
-            }
-            if self.sys.dnd_enabled {
-                paint_sys_icon(
-                    f,
-                    Rect {
-                        x: ix,
-                        y: bar.y + 8.5,
-                        width: 14.0,
-                        height: 14.0,
-                    },
-                    SysIcon::Dnd,
-                    ink,
-                );
-            }
-        }
-
-        // Right cluster: Ringer icon, Wi-Fi / Airplane, Battery %
-        let mut rx = bar.x + bar.width - 16.0;
-        if self.sys.show_battery_pct {
-            let pct = format!("{}%", self.sys.battery_level);
-            rx -= 36.0;
+        let percentage = format!("{}%", self.sys.battery_level);
+        self.paint_status_layout_item(f, 1, battery_rect, |f| {
             f.styled_text(
-                Rect {
-                    x: rx,
-                    y: bar.y,
-                    width: 38.0,
-                    height: bar.height,
-                },
-                &pct,
+                battery_rect,
+                &percentage,
                 ink,
-                text_style(13.0, 500, 2),
-            );
-            rx -= 6.0;
-        } else {
-            rx -= 18.0;
-            paint_sys_icon(
-                f,
-                Rect {
-                    x: rx,
-                    y: bar.y + 8.0,
-                    width: 15.0,
-                    height: 15.0,
+                bhoo::TextStyle {
+                    align: battery_align,
+                    ..style
                 },
-                SysIcon::Battery,
-                ink,
             );
-            rx -= 6.0;
-        }
-
-        // Wi-Fi or Airplane
-        rx -= 16.0;
-        let net_icon = if self.sys.airplane_mode {
-            SysIcon::Airplane
-        } else if self.sys.wifi_enabled {
-            SysIcon::Wifi
-        } else {
-            SysIcon::WifiOff
-        };
-        paint_sys_icon(
-            f,
-            Rect {
-                x: rx,
-                y: bar.y + 8.0,
-                width: 15.0,
-                height: 15.0,
-            },
-            net_icon,
-            ink,
-        );
-
-        // Ringer mode icon
-        rx -= 22.0;
-        let ringer_icon = match self.sys.ringer_mode {
-            RingerMode::Vibrate => SysIcon::Vibrate,
-            RingerMode::Silent => SysIcon::Silent,
-            RingerMode::Ring => SysIcon::Ring,
-        };
-        paint_sys_icon(
-            f,
-            Rect {
-                x: rx,
-                y: bar.y + 8.0,
-                width: 15.0,
-                height: 15.0,
-            },
-            ringer_icon,
-            ink,
-        );
+        });
     }
 
     fn render_nav_bar(
@@ -7211,28 +9673,20 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         f: &mut Frame<'_>,
         bar: Rect,
         light_ink: bool,
+        seam: Option<(f32, bool, bool)>,
         now: f64,
     ) {
-        let ink = if light_ink {
-            Color(0xFF, 0xFF, 0xFF, 225)
-        } else {
-            Color(0x1B, 0x1B, 0x1F, 210)
+        let nav_ink = |light| {
+            if light {
+                Color(0xFF, 0xFF, 0xFF, 225)
+            } else {
+                Color(0x1B, 0x1B, 0x1F, 210)
+            }
         };
+        let ink = nav_ink(light_ink);
         match self.sys.nav_mode {
             NavMode::Gestural => {
-                // Subtle left-back & right-recents tap zones + center gesture drag pill
-                let left_zone = Rect {
-                    x: bar.x,
-                    y: bar.y - 4.0,
-                    width: bar.width * 0.26,
-                    height: bar.height + 4.0,
-                };
-                let right_zone = Rect {
-                    x: bar.x + bar.width * 0.74,
-                    y: bar.y - 4.0,
-                    width: bar.width * 0.26,
-                    height: bar.height + 4.0,
-                };
+                // Gesture navigation exposes only the center handle.
                 let center_zone = Rect {
                     x: bar.x + bar.width * 0.26,
                     y: bar.y - 6.0,
@@ -7240,38 +9694,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     height: bar.height + 6.0,
                 };
 
-                let r_back = f.target(SHELL_ID + 30, left_zone, "Back gesture", true, Role::Button);
-                if r_back.hovered {
-                    f.styled_text(
-                        left_zone,
-                        "◁",
-                        ink.opacity(0.65),
-                        text_style(12.0, 500, 1),
-                    );
-                }
-                if r_back.clicked {
-                    self.go_back(now);
-                }
-
-                let r_rec =
-                    f.target(SHELL_ID + 32, right_zone, "Overview gesture", true, Role::Button);
-                if r_rec.hovered {
-                    f.styled_text(
-                        right_zone,
-                        "□",
-                        ink.opacity(0.65),
-                        text_style(12.0, 500, 1),
-                    );
-                }
-                if r_rec.clicked {
-                    if self.mode == ShellMode::Overview {
-                        self.go_home(now);
-                    } else {
-                        self.open_overview(now);
-                    }
-                }
-
-                let r_home = f.target(SHELL_ID + 31, center_zone, "Home gesture", true, Role::Button);
+                let r_home = f.target(
+                    SHELL_ID + 31,
+                    center_zone,
+                    "Home gesture",
+                    true,
+                    Role::Button,
+                );
                 if r_home.clicked {
                     if self.mode == ShellMode::Home
                         && !self.drawer_open
@@ -7285,30 +9714,49 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     }
                 }
 
-                let (pill_dx, pill_dy, nav_active) = match self.gesture {
-                    ActiveGesture::NavGesture { delta, .. } => (
-                        (delta[0] * 0.25).clamp(-36.0, 36.0),
-                        (delta[1] * 0.20).clamp(-16.0, 2.0),
-                        true,
-                    ),
-                    _ => (0.0, 0.0, false),
+                let ([pill_dx, pill_dy], nav_active) = match self.gesture {
+                    ActiveGesture::NavGesture { delta, .. } => (Self::nav_pill_offset(delta), true),
+                    _ => (self.nav_pill_return.map(|anim| anim.value), false),
                 };
                 let pill_w = 108.0;
                 let pill_h = 4.0;
-                f.paint_rect(
-                    Rect {
-                        x: bar.x + (bar.width - pill_w) * 0.5 + pill_dx,
-                        y: bar.y + (bar.height - pill_h) * 0.5 + pill_dy,
-                        width: pill_w,
-                        height: pill_h,
-                    },
-                    2.0,
-                    ink.opacity(if nav_active || r_home.hovered || r_home.pressed {
-                        0.96
+                let pill = Rect {
+                    x: bar.x + (bar.width - pill_w) * 0.5 + pill_dx,
+                    y: bar.y + (bar.height - pill_h) * 0.5 + pill_dy,
+                    width: pill_w,
+                    height: pill_h,
+                };
+                let alpha = if nav_active || r_home.hovered || r_home.pressed {
+                    0.96
+                } else {
+                    0.72
+                };
+                if let Some((x, left, right)) = seam {
+                    if left == right || x >= pill.x + pill.width {
+                        f.paint_rect(pill, 2.0, nav_ink(left).opacity(alpha));
+                    } else if x <= pill.x {
+                        f.paint_rect(pill, 2.0, nav_ink(right).opacity(alpha));
                     } else {
-                        0.72
-                    }),
-                );
+                        // Use a shared capsule outline while the background seam moves through it.
+                        let left_clip = Rect {
+                            width: x - pill.x,
+                            ..pill
+                        };
+                        let right_clip = Rect {
+                            x,
+                            width: pill.x + pill.width - x,
+                            ..pill
+                        };
+                        f.within(left_clip, |f| {
+                            f.paint_rect(pill, 2.0, nav_ink(left).opacity(alpha))
+                        });
+                        f.within(right_clip, |f| {
+                            f.paint_rect(pill, 2.0, nav_ink(right).opacity(alpha))
+                        });
+                    }
+                } else {
+                    f.paint_rect(pill, 2.0, ink.opacity(alpha));
+                }
             }
             NavMode::ThreeButton => {
                 let bg = if light_ink {
@@ -7399,10 +9847,41 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         gmail_text: &mut String,
         hidden_app: Option<AppId>,
     ) {
-        let p = self.sys.palette();
+        self.render_home_layer_inner(
+            f, phone, status_h, nav_h, pointer, now, gmail_text, hidden_app, true, 1.0,
+        );
+    }
 
-        // Wallpaper always forms the base of Layer 1
-        self.wallpapers.home.paint(f, phone, self.sys.wallpaper_idx);
+    #[allow(clippy::too_many_arguments)]
+    fn render_home_layer_inner(
+        &mut self,
+        f: &mut Frame<'_>,
+        phone: Rect,
+        status_h: f32,
+        nav_h: f32,
+        pointer: Option<[f32; 2]>,
+        now: f64,
+        gmail_text: &mut String,
+        hidden_app: Option<AppId>,
+        paint_wallpaper: bool,
+        ext_alpha: f32,
+    ) {
+        let p = self.sys.palette();
+        let drawer_occludes_home = self.drawer_anim.value >= 0.35
+            && p.settings_bg.3 == 255
+            && self.home_landing.is_none()
+            && self.home_popup == HomePopup::None
+            && self.last_home_popup == HomePopup::None
+            && self.open_home_folder.is_none()
+            && self.widgets_anim.value <= 0.005
+            && !self.widgets_open
+            && !matches!(self.gesture, ActiveGesture::HomeIconDrag { .. });
+
+        // Wallpaper always forms the base of Layer 1 unless occluded by opaque drawer
+        // or already painted underneath by overview exit.
+        if paint_wallpaper && !drawer_occludes_home {
+            self.paint_home_wallpaper(f, phone, now);
+        }
 
         let sub_blocks = self.drawer_open
             || self.drawer_anim.value > 0.05
@@ -7410,44 +9889,90 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             || self.widgets_anim.value > 0.05
             || self.launcher_sub != LauncherSub::None
             || self.freeform.is_some();
-        let popup_blocks = self.home_popup != HomePopup::None;
+        let popup_blocks = self.home_popup != HomePopup::None || self.open_home_folder.is_some();
 
-        // Subtle Android Home workspace scale-back & fade as App Drawer glides up in slow-mo!
+        // Scale the workspace and dock together for the drawer or the Recents hint.
         let drawer_p = self.drawer_anim.value.clamp(0.0, 1.0);
-        let empty_overview_p = if self.tasks.is_empty() {
+        let overview_hint = if self.mode == ShellMode::Home || self.tasks.is_empty() {
             self.overview_anim.value.clamp(0.0, 1.0)
         } else {
             0.0
         };
+        // Launcher3 ZOOM_OUT with its 0.35 focal length, normalized to 0–1.
+        let overview_zoom = 1.35 * overview_hint / (0.35 + overview_hint);
         let wake_remaining = self.lockscreen.wake_reveal_remaining();
-        let home_scale = lerp(1.0, 0.92, drawer_p.max(empty_overview_p)) * (1.0 - 0.025 * wake_remaining);
-        let (settings_return_alpha, settings_return_y, settings_label_alpha) = match self.app_transition {
-            AppTransition::Closing { app: AppId::Settings, target_icon: Some(_), start, duration, .. } => {
-                let t = self.preview_transition_t.unwrap_or(((now - start) / duration) as f32);
-                let p = ((t - 0.09) / 0.40).clamp(0.0, 1.0);
-                let travel = -22.0 * (1.0 - p * p * (3.0 - 2.0 * p));
-                (smoothstep(0.09, 0.49, t), travel + motion::settle_bounce(t, 0.46, 1.2), 1.0)
-            }
-            _ if matches!(self.mode, ShellMode::Fullscreen(AppId::Settings)) => {
-                if let ActiveGesture::NavGesture { from_app: true, delta, hold_time, .. } = self.gesture {
-                    let label = smoothstep(18.0, 64.0, -delta[1])
-                        * (1.0 - smoothstep(0.02, 0.12, hold_time as f32));
-                    (0.0, 0.0, label)
-                } else {
-                    (1.0, 0.0, 0.0)
-                }
-            }
-            _ => (1.0, 0.0, 0.0),
+        let unlock_scale = if f.reduced_motion() {
+            1.0
+        } else {
+            self.lockscreen.unlock_progress().map_or(1.0, |progress| {
+                lerp(1.12, 1.0, smoothstep(0.28, 1.0, progress))
+            })
         };
+        let home_scale = lerp(1.0, 0.92, drawer_p.max(overview_zoom))
+            * (1.0 - 0.025 * wake_remaining)
+            * unlock_scale;
+        let (settings_return_alpha, settings_return_y, settings_label_alpha) =
+            match self.app_transition {
+                AppTransition::Closing {
+                    app: AppId::Settings,
+                    target_icon: Some(_),
+                    start,
+                    duration,
+                    ..
+                } => {
+                    let t = self
+                        .preview_transition_t
+                        .unwrap_or(((now - start) / duration) as f32);
+                    let p = ((t - 0.09) / 0.40).clamp(0.0, 1.0);
+                    let travel = -22.0 * (1.0 - p * p * (3.0 - 2.0 * p));
+                    (
+                        smoothstep(0.09, 0.49, t),
+                        travel + motion::settle_bounce(t, 0.46, 1.2),
+                        1.0,
+                    )
+                }
+                _ if matches!(self.mode, ShellMode::Fullscreen(AppId::Settings)) => {
+                    if let Some((delta, hold_time)) = self.nav_preview_drag() {
+                        let label = smoothstep(18.0, 64.0, -delta[1])
+                            * (1.0 - smoothstep(0.02, 0.12, hold_time as f32));
+                        (0.0, 0.0, label)
+                    } else {
+                        (1.0, 0.0, 0.0)
+                    }
+                }
+                _ => (1.0, 0.0, 0.0),
+            };
         let home_alpha = (1.0 - smoothstep(0.08, 0.72, drawer_p))
-            * settings_return_alpha * self.lockscreen.home_reveal_alpha();
+            * settings_return_alpha
+            * self.lockscreen.home_reveal_alpha()
+            * ext_alpha;
         let translate_y = -drawer_p * 18.0 + settings_return_y + 6.0 * wake_remaining;
-        let transform_home = home_scale < 0.999 || translate_y.abs() > 0.01;
+        let transform_home = (home_scale - 1.0).abs() > 0.001 || translate_y.abs() > 0.01;
+
+        if f.reduced_motion()
+            || self.mode != ShellMode::Home
+            || self
+                .home_landing
+                .is_some_and(|landing| now - landing.start >= landing.duration)
+        {
+            self.home_landing = None;
+        }
+        let landing = self.home_landing;
+        let mut landing_target = None;
+        let to_screen = |rect: Rect| Rect {
+            x: phone.x + phone.width * 0.5 + (rect.x - phone.x - phone.width * 0.5) * home_scale,
+            y: phone.y
+                + phone.height * 0.5
+                + (rect.y - phone.y - phone.height * 0.5) * home_scale
+                + translate_y,
+            width: rect.width * home_scale,
+            height: rect.height * home_scale,
+        };
 
         self.last_home_icon_rects.clear();
         self.last_dock_icon_rects.clear();
 
-        if home_alpha > 0.01 {
+        if home_alpha > 0.01 && !drawer_occludes_home {
             if transform_home {
                 f.push_transform(
                     [phone.x + phone.width * 0.5, phone.y + phone.height * 0.5],
@@ -7527,7 +10052,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     };
                     self.last_ws_widget_rects.push(wr);
                     let rc = f.target(LAUNCHER_ID + 81, wr, "Calendar widget", true, Role::Button);
-                    let (event, time) = self.builtin_apps.calendar_upcoming()
+                    let (event, time) = self
+                        .builtin_apps
+                        .calendar_upcoming()
                         .unwrap_or_else(|| ("No upcoming events".into(), "Calendar".into()));
                     f.paint_rect(wr, 22.0, Color(0xFA, 0xF9, 0xFC, 230));
                     f.styled_text(
@@ -7557,27 +10084,15 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     }
                 }
 
-                // Preview the exact cell that will receive the shortcut on release.
-                let dragging_icon = match self.gesture {
-                    ActiveGesture::HomeIconDrag { ws_idx, pos, .. } => {
-                        let existing = ws_idx.or_else(|| {
-                            let (app, _) = self.pressed_drawer_icon.as_ref()?;
-                            self.home_shortcut_index(app)
-                        });
-                        if let Some((column, row)) = self.home_drop_slot(pos, existing, ws_idx.is_none()) {
-                            let drop_cell = Rect {
-                                x: ws_rect.x + column as f32 * cell_w,
-                                y: ws_rect.y + row as f32 * cell_h,
-                                width: cell_w,
-                                height: cell_h,
-                            }.inset(6.0);
-                            f.paint_rect(drop_cell, 18.0, Color(255, 255, 255, 110));
-                            f.paint_rect(drop_cell.inset(2.0), 16.0, Color(255, 255, 255, 36));
-                        }
-                        ws_idx.map(|index| (index, pos))
-                    }
+                let dragged_dock = match self.gesture {
+                    ActiveGesture::HomeIconDrag { dock_idx, .. } => dock_idx,
                     _ => None,
                 };
+                let drag = match self.gesture {
+                    ActiveGesture::HomeIconDrag { ws_idx, pos, .. } => Some((ws_idx, pos)),
+                    _ => None,
+                };
+                let dragging_icon = drag.and_then(|(index, pos)| index.map(|index| (index, pos)));
 
                 // Render mutable Workspace icons across all Home pages + horizontal edge-stretch overscroll!
                 let icon_size = (cell_w * 0.72).clamp(44.0, 56.0);
@@ -7592,6 +10107,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 };
                 // Android 13 Launcher3 SPRING_LOADED reorder mode (1:1 with `strip-home-reorder.png`!)
                 let re_p = self.home_reorder_anim.value.clamp(0.0, 1.0);
+                let page_dx = (self.home_page as f32 - page_f) * phone.width;
+                let mut drop_rect = Rect {
+                    x: ws_rect.x + page_dx,
+                    ..ws_rect
+                };
                 if re_p > 0.005 {
                     let bar_y = phone.y + status_h + 10.0 - 12.0 * (1.0 - re_p);
                     let pill_w = 112.0;
@@ -7599,13 +10119,29 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     let pill_gap = 16.0;
                     let total_bar_w = pill_w * 2.0 + pill_gap;
                     let bar_x = phone.x + (phone.width - total_bar_w) * 0.5;
-                    let can_uninstall = dragging_icon.is_some_and(|(idx, _)| matches!(ws_snapshot[idx].2, HomeApp::Builtin(_)));
-                    let rem_x = if can_uninstall { bar_x } else { phone.x + (phone.width - pill_w) * 0.5 };
-                    let rem_r = Rect { x: rem_x, y: bar_y, width: pill_w, height: pill_h };
-                    let uni_r = Rect { x: bar_x + pill_w + pill_gap, y: bar_y, width: pill_w, height: pill_h };
+                    let can_uninstall = dragging_icon
+                        .is_some_and(|(idx, _)| matches!(ws_snapshot[idx].2, HomeApp::Builtin(_)));
+                    let rem_x = if can_uninstall {
+                        bar_x
+                    } else {
+                        phone.x + (phone.width - pill_w) * 0.5
+                    };
+                    let rem_r = Rect {
+                        x: rem_x,
+                        y: bar_y,
+                        width: pill_w,
+                        height: pill_h,
+                    };
+                    let uni_r = Rect {
+                        x: bar_x + pill_w + pill_gap,
+                        y: bar_y,
+                        width: pill_w,
+                        height: pill_h,
+                    };
                     let (over_rem, over_uni) = if let Some((_, pos)) = dragging_icon {
                         (
-                            pos[1] <= phone.y + 84.0 && (!can_uninstall || pos[0] < phone.x + phone.width * 0.5),
+                            pos[1] <= phone.y + 84.0
+                                && (!can_uninstall || pos[0] < phone.x + phone.width * 0.5),
                             pos[1] <= phone.y + 84.0 && pos[0] >= phone.x + phone.width * 0.5,
                         )
                     } else {
@@ -7613,16 +10149,30 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     };
 
                     // Compact outlined Remove / Uninstall pills
-                    let actions = [(rem_r, "×  Remove", over_rem), (uni_r, "Uninstall", over_uni)];
-                    for (r, label, over) in actions.into_iter().take(if can_uninstall { 2 } else { 1 }) {
+                    let actions = [
+                        (rem_r, "×  Remove", over_rem),
+                        (uni_r, "Uninstall", over_uni),
+                    ];
+                    for (r, label, over) in
+                        actions.into_iter().take(if can_uninstall { 2 } else { 1 })
+                    {
                         if over {
                             f.paint_rect(r, 17.0, Color(0xDC, 0x36, 0x2E, (225.0 * re_p) as u8));
                         } else {
                             // Crisp 1.5px outline pill with transparent/subtle dark scrim
                             f.paint_rect(r, 17.0, Color(255, 255, 255, (190.0 * re_p) as u8));
-                            f.paint_rect(r.inset(1.5), 15.5, Color(0x16, 0x18, 0x1E, (145.0 * re_p) as u8));
+                            f.paint_rect(
+                                r.inset(1.5),
+                                15.5,
+                                Color(0x16, 0x18, 0x1E, (145.0 * re_p) as u8),
+                            );
                         }
-                        f.styled_text(r, label, Color(255, 255, 255, (245.0 * re_p) as u8), text_style(12.5, 500, 1));
+                        f.styled_text(
+                            r,
+                            label,
+                            Color(255, 255, 255, (245.0 * re_p) as u8),
+                            text_style(12.5, 500, 1),
+                        );
                     }
 
                     // Zoomed workspace page outline card + peeking next page card on right edge
@@ -7630,7 +10180,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         x: phone.x + 28.0,
                         y: (phone.y + status_h + 10.0) + pill_h + 18.0,
                         width: phone.width - 56.0,
-                        height: (ws_rect.y + ws_rect.height - ((phone.y + status_h + 10.0) + pill_h + 26.0)).max(200.0),
+                        height: (ws_rect.y + ws_rect.height
+                            - ((phone.y + status_h + 10.0) + pill_h + 26.0))
+                            .max(200.0),
                     };
                     let card_r = Rect {
                         x: ws_rect.x + (target_card_r.x - ws_rect.x) * re_p,
@@ -7639,7 +10191,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         height: ws_rect.height + (target_card_r.height - ws_rect.height) * re_p,
                     };
                     f.paint_rect(card_r, 22.0, Color(168, 192, 232, (165.0 * re_p) as u8));
-                    f.paint_rect(card_r.inset(1.5), 20.5, Color(0x12, 0x15, 0x1C, (68.0 * re_p) as u8));
+                    f.paint_rect(
+                        card_r.inset(1.5),
+                        20.5,
+                        Color(0x12, 0x15, 0x1C, (68.0 * re_p) as u8),
+                    );
                     let peek_r = Rect {
                         x: card_r.x + card_r.width + 14.0 + 24.0 * (1.0 - re_p),
                         y: card_r.y,
@@ -7647,160 +10203,325 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         height: card_r.height,
                     };
                     f.paint_rect(peek_r, 22.0, Color(168, 192, 232, (115.0 * re_p) as u8));
-                    f.paint_rect(peek_r.inset(1.5), 20.5, Color(0x12, 0x15, 0x1C, (42.0 * re_p) as u8));
+                    f.paint_rect(
+                        peek_r.inset(1.5),
+                        20.5,
+                        Color(0x12, 0x15, 0x1C, (42.0 * re_p) as u8),
+                    );
                     // Smoothly scale the workspace icons into `target_card_r` (0.84x, matching `strip-home-reorder.png`)!
                     let sx = target_card_r.width / ws_rect.width.max(1.0);
                     let sy = target_card_r.height / ws_rect.height.max(1.0);
                     let ws_s = sx.min(sy).clamp(0.76, 0.88);
-                    let tx = (target_card_r.x + target_card_r.width * 0.5) - (ws_rect.x + ws_rect.width * 0.5);
-                    let ty = (target_card_r.y + target_card_r.height * 0.5) - (ws_rect.y + ws_rect.height * 0.5);
+                    let tx = (target_card_r.x + target_card_r.width * 0.5)
+                        - (ws_rect.x + ws_rect.width * 0.5);
+                    let ty = (target_card_r.y + target_card_r.height * 0.5)
+                        - (ws_rect.y + ws_rect.height * 0.5);
                     let cur_s = 1.0 + (ws_s - 1.0) * re_p;
+                    drop_rect = Rect {
+                        x: ws_rect.x
+                            + ws_rect.width * (1.0 - cur_s) * 0.5
+                            + tx * re_p
+                            + page_dx * cur_s,
+                        y: ws_rect.y + ws_rect.height * (1.0 - cur_s) * 0.5 + ty * re_p,
+                        width: ws_rect.width * cur_s,
+                        height: ws_rect.height * cur_s,
+                    };
                     f.push_transform(
-                        [ws_rect.x + ws_rect.width * 0.5, ws_rect.y + ws_rect.height * 0.5],
+                        [
+                            ws_rect.x + ws_rect.width * 0.5,
+                            ws_rect.y + ws_rect.height * 0.5,
+                        ],
                         [tx * re_p, ty * re_p],
                         [cur_s, cur_s],
                         0.0,
                     );
                 }
-                f.with_edge_stretch(ws_rect, true, hs_s, hs_sign, |f| {
-                for (ws_idx, &(raw_c, raw_r, ref app)) in ws_snapshot.iter().enumerate() {
-                    let entry = match app {
-                        HomeApp::Builtin(app) if !self.is_app_hidden(*app) => TaskEntry::Single(*app),
-                        HomeApp::Desktop(id) => {
-                            let Some(index) = self.desktop_shortcut_index(id) else { continue };
-                            TaskEntry::Desktop(index)
-                        }
-                        _ => continue,
+                self.last_home_drop_rect = drop_rect;
+                let folder_hover = drag.and_then(|(source, pos)| {
+                    let ActiveGesture::HomeIconDrag { offset, .. } = self.gesture else {
+                        return None;
                     };
-                    let builtin = match entry {
-                        TaskEntry::Single(app) => Some(app),
-                        _ => None,
-                    };
-                    let name = match entry {
-                        TaskEntry::Single(app) => std::borrow::Cow::Borrowed(app.name()),
-                        TaskEntry::Desktop(index) => std::borrow::Cow::Owned(self.desktop_registry.apps[index].name.clone()),
-                        _ => unreachable!(),
-                    };
-                    let icon_hidden = builtin.is_some() && hidden_app == builtin;
-                    let icon_page = pages_snapshot.get(ws_idx).copied().unwrap_or(0);
-                    let page_dx = (icon_page as f32 - page_f) * phone.width;
-                    let c = raw_c.min(cols.saturating_sub(1));
-                    let r = raw_r.min(rows.saturating_sub(1));
-                    let cell = Rect {
-                        x: ws_rect.x + c as f32 * cell_w + page_dx,
-                        y: ws_rect.y + r as f32 * cell_h,
-                        width: cell_w,
-                        height: cell_h,
-                    };
-                    if cell.x + cell.width < phone.x - 16.0 || cell.x > phone.x + phone.width + 16.0 {
-                        continue;
+                    if pos[1] <= phone.y + 84.0 {
+                        return None;
                     }
-                    let ir = Rect {
-                        x: cell.x + (cell.width - icon_size) * 0.5,
-                        y: cell.y + (cell.height - icon_size - 20.0).max(4.0) * 0.5,
-                        width: icon_size,
-                        height: icon_size,
+                    let center = [pos[0] - offset[0], pos[1] - offset[1]];
+                    let member = if let Some(index) = source {
+                        &self.home_icons[index].2
+                    } else {
+                        &self.pressed_drawer_icon.as_ref()?.0
                     };
-                    if icon_page == self.home_page {
-                        let center = [ir.x + ir.width * 0.5, ir.y + ir.height * 0.5];
-                        self.last_home_icon_rects.push((ws_idx, cell, center));
+                    if self.home_folder_contains(member) {
+                        return None;
                     }
-                    if dragging_icon.is_some_and(|(index, _)| index == ws_idx) {
-                        continue;
-                    }
-                    let resp = f.target(
-                        LAUNCHER_ID + 0x2000 + ws_idx as u64,
-                        cell,
-                        name.as_ref(),
-                        true,
-                        Role::Button,
-                    );
-                    let scale = if resp.pressed { 0.92 } else { 1.0 };
-                    let drawn_ir = ir.inset((1.0 - scale) * icon_size * 0.5);
-                    if !icon_hidden {
-                        self.paint_home_shortcut(f, drawn_ir, app, &p);
-
-                        // Notification dot badge when enabled
-                        if self.sys.notification_dots
-                            && matches!(builtin, Some(AppId::ArcaneChat | AppId::FDroid))
-                            && self
-                                .notifications
-                                .iter()
-                                .any(|n| n.target_app == builtin && !n.snoozed)
-                        {
-                            f.paint_rect(
-                                Rect {
-                                    x: drawn_ir.x + drawn_ir.width - 11.0,
-                                    y: drawn_ir.y + 1.0,
-                                    width: 10.0,
-                                    height: 10.0,
-                                },
-                                5.0,
-                                p.primary_container,
+                    let source = source.or_else(|| self.home_shortcut_index(member));
+                    self.home_folder_target(center, source)
+                        .map(|target| (target, member.clone()))
+                });
+                let marker_slot =
+                    drag.filter(|_| folder_hover.is_none())
+                        .and_then(|(index, pos)| {
+                            let existing = index.or_else(|| {
+                                let (app, _) = self.pressed_drawer_icon.as_ref()?;
+                                self.home_shortcut_index(app)
+                            });
+                            self.home_drop_slot(
+                                pos,
+                                existing,
+                                index.is_none() && dragged_dock.is_none(),
+                            )
+                        });
+                let marker = marker_slot.map(|(column, row)| {
+                    let target = [
+                        ws_rect.x + column as f32 * cell_w + (cell_w - icon_size) * 0.5,
+                        ws_rect.y
+                            + row as f32 * cell_h
+                            + (cell_h - icon_size - 20.0).max(4.0) * 0.5,
+                    ];
+                    let axes = self
+                        .home_placement_marker
+                        .get_or_insert_with(|| target.map(Anim::at));
+                    let reduced = f.reduced_motion();
+                    let scale = f64::from(self.sys.anim_scale());
+                    for (axis, destination) in axes.iter_mut().zip(target) {
+                        let mut moving =
+                            axis.step_with_easing(now, reduced, scale, motion::fast_out_slow_in);
+                        if axis.target != destination {
+                            axis.set(destination, now, 0.14, 0.14);
+                            moving = axis.step_with_easing(
+                                now,
+                                reduced,
+                                scale,
+                                motion::fast_out_slow_in,
                             );
                         }
-                    }
-
-                    if self.sys.show_home_labels && !icon_hidden
-                        && !(builtin == Some(AppId::Settings) && settings_label_alpha > 0.0) {
-                        let lbl = Rect {
-                            x: cell.x - 4.0,
-                            y: ir.y + icon_size + 5.0,
-                            width: cell.width + 8.0,
-                            height: 18.0,
-                        };
-                        f.styled_text(
-                            Rect {
-                                y: lbl.y + 1.0,
-                                ..lbl
-                            },
-                            name.as_ref(),
-                            Color(0, 0, 0, 155),
-                            wallpaper::customize_font(text_style(11.5, 500, 1), self.sys.font_style),
-                        );
-                        f.styled_text(
-                            lbl,
-                            name.as_ref(),
-                            Color(0xFF, 0xFF, 0xFF, 250),
-                            wallpaper::customize_font(text_style(11.5, 500, 1), self.sys.font_style),
-                        );
-                    }
-
-                    if resp.clicked {
-                        match entry {
-                            TaskEntry::Single(app) => {
-                                self.open_app_from(app, Some(drawn_ir), true, false, self.sys.themed_icons, now);
-                            }
-                            TaskEntry::Desktop(index) => {
-                                self.open_desktop_app_from(index, None, Some(drawn_ir), false, now);
-                            }
-                            _ => {}
+                        if moving {
+                            f.continuous(phone);
                         }
                     }
+                    Rect {
+                        x: axes[0].value + page_dx,
+                        y: axes[1].value,
+                        width: icon_size,
+                        height: icon_size,
+                    }
+                });
+                if marker.is_none() {
+                    self.home_placement_marker = None;
                 }
+                f.with_edge_stretch(ws_rect, true, hs_s, hs_sign, |f| {
+                    if let Some(shadow) = marker {
+                        f.paint_rect(shadow, icon_size * 0.5, p.on_surface.opacity(0.22));
+                    }
+                    for (ws_idx, &(raw_c, raw_r, ref app)) in ws_snapshot.iter().enumerate() {
+                        let entry = match app {
+                            HomeApp::Builtin(app) if !self.is_app_hidden(*app) => {
+                                Some(TaskEntry::Single(*app))
+                            }
+                            HomeApp::Desktop(id) => {
+                                let Some(index) = self.desktop_shortcut_index(id) else {
+                                    continue;
+                                };
+                                Some(TaskEntry::Desktop(index))
+                            }
+                            HomeApp::Folder(_) => None,
+                            _ => continue,
+                        };
+                        let builtin = match entry {
+                            Some(TaskEntry::Single(app)) => Some(app),
+                            _ => None,
+                        };
+                        let name = self.home_shortcut_name(app).to_owned();
+                        let icon_hidden = builtin.is_some() && hidden_app == builtin;
+                        let icon_page = pages_snapshot.get(ws_idx).copied().unwrap_or(0);
+                        let page_dx = (icon_page as f32 - page_f) * phone.width;
+                        let c = raw_c.min(cols.saturating_sub(1));
+                        let r = raw_r.min(rows.saturating_sub(1));
+                        let cell = Rect {
+                            x: ws_rect.x + c as f32 * cell_w + page_dx,
+                            y: ws_rect.y + r as f32 * cell_h,
+                            width: cell_w,
+                            height: cell_h,
+                        };
+                        if cell.x + cell.width < phone.x - 16.0
+                            || cell.x > phone.x + phone.width + 16.0
+                        {
+                            continue;
+                        }
+                        let ir = Rect {
+                            x: cell.x + (cell.width - icon_size) * 0.5,
+                            y: cell.y + (cell.height - icon_size - 20.0).max(4.0) * 0.5,
+                            width: icon_size,
+                            height: icon_size,
+                        };
+                        if icon_page == self.home_page {
+                            let center = [ir.x + ir.width * 0.5, ir.y + ir.height * 0.5];
+                            self.last_home_icon_rects.push((ws_idx, cell, center));
+                        }
+                        if dragging_icon.is_some_and(|(index, _)| index == ws_idx) {
+                            continue;
+                        }
+                        let resp = f.target(
+                            LAUNCHER_ID + 0x2000 + ws_idx as u64,
+                            cell,
+                            name.as_ref(),
+                            true,
+                            Role::Button,
+                        );
+                        let scale = if resp.pressed { 0.92 } else { 1.0 };
+                        let drawn_ir = ir.inset((1.0 - scale) * icon_size * 0.5);
+                        let landing_here = landing.is_some_and(|landing| {
+                            landing.slot == HomeLandingSlot::Workspace(ws_idx)
+                        });
+                        if landing_here {
+                            let scale = drop_rect.width / ws_rect.width;
+                            landing_target = Some((
+                                app.clone(),
+                                to_screen(Rect {
+                                    x: drop_rect.x + (ir.x - ws_rect.x - page_dx) * scale,
+                                    y: drop_rect.y + (ir.y - ws_rect.y) * scale,
+                                    width: ir.width * scale,
+                                    height: ir.height * scale,
+                                }),
+                            ));
+                        }
+                        if !icon_hidden && !landing_here {
+                            if let Some((target, member)) = &folder_hover
+                                && *target == ws_idx
+                            {
+                                let mut members = match app {
+                                    HomeApp::Folder(members) => members.clone(),
+                                    _ => vec![app.clone()],
+                                };
+                                members.push(member.clone());
+                                self.paint_home_shortcut(
+                                    f,
+                                    drawn_ir.inset(-4.0),
+                                    &HomeApp::Folder(members),
+                                    &p,
+                                );
+                            } else {
+                                self.paint_home_shortcut(f, drawn_ir, app, &p);
+                            }
+
+                            // Notification dot badge when enabled
+                            if self.sys.notification_dots
+                                && matches!(builtin, Some(AppId::ArcaneChat | AppId::FDroid))
+                                && self
+                                    .notifications
+                                    .iter()
+                                    .any(|n| n.target_app == builtin && !n.snoozed)
+                            {
+                                f.paint_rect(
+                                    Rect {
+                                        x: drawn_ir.x + drawn_ir.width - 11.0,
+                                        y: drawn_ir.y + 1.0,
+                                        width: 10.0,
+                                        height: 10.0,
+                                    },
+                                    5.0,
+                                    p.primary_container,
+                                );
+                            }
+                        }
+
+                        if self.sys.show_home_labels
+                            && !icon_hidden
+                            && !(builtin == Some(AppId::Settings) && settings_label_alpha > 0.0)
+                        {
+                            let lbl = Rect {
+                                x: cell.x - 4.0,
+                                y: ir.y + icon_size + 5.0,
+                                width: cell.width + 8.0,
+                                height: 18.0,
+                            };
+                            f.styled_text(
+                                Rect {
+                                    y: lbl.y + 1.0,
+                                    ..lbl
+                                },
+                                name.as_ref(),
+                                Color(0, 0, 0, 155),
+                                wallpaper::customize_font(
+                                    text_style(11.5, 500, 1),
+                                    self.sys.font_style,
+                                ),
+                            );
+                            f.styled_text(
+                                lbl,
+                                name.as_ref(),
+                                Color(0xFF, 0xFF, 0xFF, 250),
+                                wallpaper::customize_font(
+                                    text_style(11.5, 500, 1),
+                                    self.sys.font_style,
+                                ),
+                            );
+                        }
+
+                        if resp.clicked {
+                            match entry {
+                                Some(TaskEntry::Single(app)) => {
+                                    self.open_app_from(
+                                        app,
+                                        Some(drawn_ir),
+                                        true,
+                                        false,
+                                        self.sys.themed_icons,
+                                        now,
+                                    );
+                                }
+                                Some(TaskEntry::Desktop(index)) => {
+                                    self.open_desktop_app_from(
+                                        index,
+                                        None,
+                                        Some(drawn_ir),
+                                        false,
+                                        now,
+                                    );
+                                }
+                                None => self.open_home_folder = Some(ws_idx),
+                                _ => {}
+                            }
+                        }
+                    }
                 });
                 if re_p > 0.005 {
                     f.pop_transform();
                 }
-                if self.home_page_count > 1 {
-                    let dot_bar = Rect {
-                        x: phone.x,
-                        y: ws_rect.y + ws_rect.height - 9.0,
-                        width: phone.width,
-                        height: 12.0,
+                if self.home_page_count > 1 && self.home_page_line_hold_until > 0.0 {
+                    let fade_elapsed = (now - self.home_page_line_hold_until).max(0.0) as f32;
+                    let opacity = if f.reduced_motion() || self.sys.anim_scale() <= 0.0 {
+                        f32::from(now < self.home_page_line_hold_until)
+                    } else {
+                        1.0 - smoothstep(0.0, 0.24, fade_elapsed)
                     };
-                    f.page_indicator(
-                        0,
-                        dot_bar,
-                        self.home_page_count,
-                        page_f,
-                        PageIndicatorOptions {
-                            dot_size: 6.0,
-                            gap: 12.0,
-                            active_color: Some(Color(255, 255, 255, 235)),
-                            inactive_color: Some(Color(255, 255, 255, 105)),
-                            interactive: false,
+                    if opacity > 0.0 {
+                        let width = (phone.width - 28.0) / self.home_page_count as f32;
+                        let page = page_f.clamp(0.0, (self.home_page_count - 1) as f32);
+                        let line = Rect {
+                            x: phone.x + 14.0 + width * page,
+                            y: ws_rect.y + ws_rect.height - 8.0,
+                            width,
+                            height: 3.0,
+                        };
+                        f.paint_rect(line, 1.5, Color(255, 255, 255, 205).opacity(opacity));
+                        if now < self.home_page_line_hold_until {
+                            f.wake_at(self.home_page_line_hold_until);
+                        } else {
+                            f.continuous(line);
+                        }
+                    }
+                }
+
+                if home_alpha < 0.999 {
+                    f.pop_layer();
+                    f.push_layer(
+                        Rect {
+                            x: phone.x,
+                            y: (dock_y - 20.0).max(phone.y),
+                            width: phone.width,
+                            height: (phone.y + phone.height - (dock_y - 20.0).max(phone.y)).max(0.0),
                         },
+                        home_alpha,
                     );
                 }
 
@@ -7822,47 +10543,80 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     self.drawer_anim.set(1.0, now, 0.32, 0.22);
                 }
 
-                // 5-Icon Hotseat Dock matching 01-home-main.png (Phone, Messaging, Contacts, Browser, Camera)
-                let dock_apps = [
-                    AppId::Phone,
-                    AppId::Messaging,
-                    AppId::Contacts,
-                    AppId::Browser,
-                    AppId::Camera,
-                ];
-                let d_cell_w = (phone.width - 16.0) / dock_apps.iter().filter(|&&a| !self.is_app_hidden(a)).count().max(1) as f32;
+                let dock_slots = self.visible_dock_slots();
+                let d_cell_w = (phone.width - 16.0) / dock_slots.len().max(1) as f32;
                 let d_icon = (d_cell_w * 0.72).clamp(44.0, 56.0);
-                let dock_apps: Vec<_> = dock_apps.into_iter().filter(|&a| !self.is_app_hidden(a)).collect();
-                for (i, app) in dock_apps.into_iter().enumerate() {
+                for (position, i) in dock_slots.into_iter().enumerate() {
+                    let app = self.home_dock[i].clone();
                     let cell = Rect {
-                        x: phone.x + 8.0 + i as f32 * d_cell_w,
+                        x: phone.x + 8.0 + position as f32 * d_cell_w,
                         y: dock_y,
                         width: d_cell_w,
                         height: dock_h,
                     };
-                    self.last_dock_icon_rects.push((app, cell));
+                    self.last_dock_icon_rects.push((i, cell));
                     let ir = Rect {
                         x: cell.x + (cell.width - d_icon) * 0.5,
                         y: cell.y + (cell.height - d_icon) * 0.5,
                         width: d_icon,
                         height: d_icon,
                     };
+                    if drag.is_some_and(|(ws, pos)| {
+                        (dragged_dock.is_some()
+                            || ws.is_some_and(|index| {
+                                !matches!(self.home_icons[index].2, HomeApp::Folder(_))
+                            }))
+                            && cell.contains(pos)
+                    }) {
+                        f.paint_rect(
+                            ir.inset(-3.0),
+                            d_icon * 0.5 + 3.0,
+                            p.on_surface.opacity(0.22),
+                        );
+                    }
+                    let Some(app) = app else { continue };
+                    if dragged_dock == Some(i) {
+                        continue;
+                    }
+                    let name = self.home_shortcut_name(&app).to_owned();
                     let resp = f.target(
                         LAUNCHER_ID + 150 + i as u64,
                         cell,
-                        app.name(),
+                        &name,
                         true,
                         Role::Button,
                     );
                     let drawn_ir = ir.inset(if resp.pressed { 2.5 } else { 0.0 });
-                    if hidden_app != Some(app) {
-                        icons::paint_styled_app_icon(self.clock, f, drawn_ir, app, self.sys.themed_icons, &p, self.sys.icon_shape);
+                    if landing.is_some_and(|landing| landing.slot == HomeLandingSlot::Dock(i)) {
+                        landing_target = Some((app.clone(), to_screen(ir)));
+                    } else if !matches!(app, HomeApp::Builtin(app) if hidden_app == Some(app)) {
+                        self.paint_home_shortcut(f, drawn_ir, &app, &p);
                     }
                     if resp.clicked {
-                        self.open_app_from(app, Some(drawn_ir), true, false, self.sys.themed_icons, now);
+                        match app {
+                            HomeApp::Builtin(app) => self.open_app_from(
+                                app,
+                                Some(drawn_ir),
+                                true,
+                                false,
+                                self.sys.themed_icons,
+                                now,
+                            ),
+                            HomeApp::Desktop(id) => {
+                                if let Some(index) = self.desktop_shortcut_index(&id) {
+                                    self.open_desktop_app_from(
+                                        index,
+                                        None,
+                                        Some(drawn_ir),
+                                        false,
+                                        now,
+                                    );
+                                }
+                            }
+                            HomeApp::Folder(_) => {}
+                        }
                     }
                 }
-
             });
             if home_alpha < 0.999 {
                 f.pop_layer();
@@ -7870,6 +10624,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             if transform_home {
                 f.pop_transform();
             }
+        }
+
+        if !sub_blocks && self.mode == ShellMode::Home {
+            self.paint_open_home_folder(f, phone, &p, now);
         }
 
         // Long-press popups (Blank Home Options & App Icon Shortcuts — animated enter & exit!)
@@ -7884,22 +10642,36 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             self.render_app_drawer(f, phone, status_h, nav_h, pointer, now);
         }
 
-        if let ActiveGesture::HomeIconDrag { ws_idx, pos, offset } = self.gesture {
+        if let ActiveGesture::HomeIconDrag {
+            ws_idx,
+            dock_idx,
+            pos,
+            offset,
+        } = self.gesture
+        {
             let app = match ws_idx {
                 Some(index) => self.home_icons.get(index).map(|(_, _, app)| app),
-                None => self.pressed_drawer_icon.as_ref().map(|(app, _)| app),
+                None => match dock_idx {
+                    Some(index) => self.home_dock[index].as_ref(),
+                    None => self.pressed_drawer_icon.as_ref().map(|(app, _)| app),
+                },
             };
             if let Some(app) = app.cloned() {
-                let (columns, _) = self.sys.grid_dims();
-                let lifted = ((phone.width - 16.0) / columns as f32 * 0.72).clamp(44.0, 56.0) * 1.16;
-                let rect = Rect {
-                    x: pos[0] - offset[0] - lifted * 0.5,
-                    y: pos[1] - offset[1] - lifted * 0.5,
-                    width: lifted,
-                    height: lifted,
-                };
+                let rect = self.lifted_home_icon_rect(phone, pos, offset);
                 self.paint_home_shortcut(f, rect, &app, &p);
             }
+        }
+
+        if let (Some(landing), Some((app, target))) = (landing, landing_target) {
+            let elapsed = ((now - landing.start) / landing.duration).clamp(0.0, 1.0) as f32;
+            let progress = emphasized_decelerate(elapsed);
+            self.paint_home_shortcut(
+                f,
+                lerp_rect(landing.from, target, progress, progress),
+                &app,
+                &p,
+            );
+            f.continuous(phone);
         }
 
         // Widgets Bottom Sheet (true 1:1 drag-to-dismiss)
@@ -7908,8 +10680,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
 
         // Keep the returning app name at its destination while the icons move.
-        if settings_label_alpha > 0.0 && self.sys.show_home_labels
-            && let Some(icon) = self.find_home_or_dock_icon_rect(AppId::Settings, phone, status_h, nav_h)
+        if settings_label_alpha > 0.0
+            && self.sys.show_home_labels
+            && let Some(icon) =
+                self.find_home_or_dock_icon_rect(AppId::Settings, phone, status_h, nav_h)
         {
             let label = Rect {
                 x: icon.x + icon.width * 0.5 - 48.0,
@@ -7919,21 +10693,35 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             };
             let style = text_style(11.5, 500, 1);
             f.styled_text(
-                Rect { y: label.y + 1.0, ..label },
+                Rect {
+                    y: label.y + 1.0,
+                    ..label
+                },
                 AppId::Settings.name(),
                 Color(0, 0, 0, 155).opacity(settings_label_alpha),
                 style,
             );
             f.styled_text(
-                label, AppId::Settings.name(),
+                label,
+                AppId::Settings.name(),
                 Color(255, 255, 255, 250).opacity(settings_label_alpha),
                 style,
             );
         }
 
         // Wallpaper & Style / Home Settings sub-screens (smooth dual-page push/pop!)
-        if self.launcher_sub != LauncherSub::None
-            || (self.prev_launcher_sub != LauncherSub::None && self.launcher_sub_anim.value < 0.995)
+        let closing_wallpaper = matches!(
+            self.app_transition,
+            AppTransition::Closing {
+                app: AppId::Wallpaper,
+                ..
+            }
+        );
+        if (self.mode == ShellMode::Home && !closing_wallpaper
+            || self.wallpaper_launch_origin.is_some())
+            && (self.launcher_sub != LauncherSub::None
+                || (self.prev_launcher_sub != LauncherSub::None
+                    && self.launcher_sub_anim.value < 0.995))
         {
             self.render_launcher_subscreen(f, phone, status_h, nav_h, now);
         }
@@ -7968,8 +10756,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 let total_h = row_h * 3.0 + gap * 2.0;
                 let px = (ax - card_w * 0.25)
                     .clamp(phone.x + 16.0, phone.x + phone.width - card_w - 16.0);
-                let py = (ay - 12.0)
-                    .clamp(phone.y + 84.0, phone.y + phone.height - total_h - 140.0);
+                let py =
+                    (ay - 12.0).clamp(phone.y + 84.0, phone.y + phone.height - total_h - 140.0);
                 popup_box = Rect {
                     x: px,
                     y: py,
@@ -7987,9 +10775,21 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     f.push_layer(popup_box.inset(-18.0), prog);
                 }
                 let items = [
-                    (SysIcon::Palette, "Wallpaper & style", 0_usize, 26.0_f32, 4.0_f32),
+                    (
+                        SysIcon::Palette,
+                        "Wallpaper & style",
+                        0_usize,
+                        26.0_f32,
+                        4.0_f32,
+                    ),
                     (SysIcon::Widgets, "Widgets", 1_usize, 4.0_f32, 4.0_f32),
-                    (SysIcon::Settings, "Home settings", 2_usize, 4.0_f32, 26.0_f32),
+                    (
+                        SysIcon::Settings,
+                        "Home settings",
+                        2_usize,
+                        4.0_f32,
+                        26.0_f32,
+                    ),
                 ];
                 for (icon, label, idx, top_rad, bot_rad) in items {
                     let ry = py + idx as f32 * (row_h + gap);
@@ -8044,7 +10844,24 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         self.home_popup = HomePopup::None;
                         self.popup_anim.set(0.0, now, 0.16, 0.12);
                         match idx {
-                            0 => self.set_launcher_sub(LauncherSub::WallpaperStyle, true, now),
+                            0 => {
+                                if self.native_compositor {
+                                    self.host_commands.push(HostCommand::LaunchWallpaperApp {
+                                        preview_path: None,
+                                        destination: None,
+                                    });
+                                } else {
+                                    self.open_embedded_wallpaper_style(now);
+                                    self.launcher_sub_anim.snap(0.0);
+                                    self.launcher_sub_anim.set(1.0, now, 0.50, 0.50);
+                                    self.wallpaper_launch_origin = Some(SurfaceLaunchOrigin {
+                                        bounds: rr,
+                                        radius: top_rad,
+                                        color: fill,
+                                        icon: None,
+                                    });
+                                }
+                            }
                             1 => {
                                 self.widgets_open = true;
                                 self.widgets_anim.set(1.0, now, 0.30, 0.22);
@@ -8059,19 +10876,41 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 f.pop_transform();
             }
             HomePopup::AppShortcuts { app, anchor } => {
-                // Exact match to 21-app-icon-popup-contacts.png!
                 let card_w = 224.0_f32.min(phone.width - 28.0);
-                let row_h = 52.0;
-                let has_shortcut = app.shortcut_label().is_some();
-                let count = if has_shortcut { 3 } else { 2 };
-                let total_h = count as f32 * (row_h + 4.0);
-                let px = (anchor[0] - 42.0).clamp(phone.x + 14.0, phone.x + phone.width - card_w - 14.0);
-                let py = (anchor[1] - total_h - 14.0).clamp(phone.y + 44.0, phone.y + phone.height - total_h - 90.0);
-                popup_box = Rect { x: px, y: py, width: card_w, height: total_h };
+                let count = if app.shortcut_label().is_some() { 3 } else { 2 };
+                let gap = 4.0;
+                let preferred_height = count as f32 * 52.0 + (count - 1) as f32 * gap;
+                let top = phone.y + 44.0;
+                let bottom = phone.y + phone.height - 34.0;
+                let above = (anchor.y - 8.0).min(bottom);
+                let below = (anchor.y + anchor.height + 8.0).max(top);
+                let space_above = (above - top).max(0.0);
+                let space_below = (bottom - below).max(0.0);
+                let opens_above = space_above >= preferred_height || space_above > space_below;
+                let space = if opens_above {
+                    space_above
+                } else {
+                    space_below
+                };
+                let row_h = ((space - (count - 1) as f32 * gap) / count as f32).clamp(0.0, 52.0);
+                let total_h = count as f32 * row_h + (count - 1) as f32 * gap;
+                let anchor_x = anchor.x + anchor.width * 0.5;
+                let px =
+                    (anchor_x - 42.0).clamp(phone.x + 14.0, phone.x + phone.width - card_w - 14.0);
+                let py = if opens_above { above - total_h } else { below };
+                popup_box = Rect {
+                    x: px,
+                    y: py,
+                    width: card_w,
+                    height: total_h,
+                };
 
                 f.push_transform(
-                    [anchor[0], py + total_h],
-                    [0.0, (1.0 - prog) * 12.0],
+                    [
+                        anchor_x.clamp(px, px + card_w),
+                        if opens_above { above } else { below },
+                    ],
+                    [0.0, 0.0],
                     [0.88 + 0.12 * prog, 0.88 + 0.12 * prog],
                     0.0,
                 );
@@ -8079,7 +10918,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     f.push_layer(popup_box.inset(-18.0), prog);
                 }
                 for idx in 0..count {
-                    let ry = py + idx as f32 * (row_h + 4.0);
+                    let ry = py + idx as f32 * (row_h + gap);
                     let rr = Rect {
                         x: px,
                         y: ry,
@@ -8091,7 +10930,6 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         1 => p.card_elevated.mix(p.primary_container, 0.20),
                         _ => p.card_elevated.mix(p.primary_container, 0.42),
                     };
-                    f.shadow(rr, 26.0, [0.0, 4.0], 14.0, 0.0, Color(0, 0, 0, (prog * 50.0) as u8));
                     let label = match idx {
                         0 => "App info",
                         1 => "Widgets",
@@ -8195,19 +11033,6 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         }
                     }
                 }
-                // Little downward arrow tip pointing at icon
-                let tip_x = anchor[0].clamp(px + 24.0, px + card_w - 24.0);
-                let tip_y = py + total_h - 4.0;
-                f.paint_rect(
-                    Rect {
-                        x: tip_x - 5.0,
-                        y: tip_y,
-                        width: 10.0,
-                        height: 8.0,
-                    },
-                    3.0,
-                    p.card_elevated.mix(p.primary_container, 0.42),
-                );
                 if prog < 0.995 {
                     f.pop_layer();
                 }
@@ -8219,7 +11044,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         if !closing {
             let over_popup = f.pointer_in(popup_box);
             let dismiss = f.without_pointer_input(over_popup, |f| {
-                f.target(LAUNCHER_ID + 200, phone, "Dismiss popup", true, Role::Button)
+                f.target(
+                    LAUNCHER_ID + 200,
+                    phone,
+                    "Dismiss popup",
+                    true,
+                    Role::Button,
+                )
             });
             if dismiss.clicked && !action_taken {
                 self.last_home_popup = self.home_popup;
@@ -8251,11 +11082,17 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             f.paint_rect(phone, 0.0, p.settings_bg.opacity(bg_alpha));
         }
 
+        if content_alpha <= 0.005 && self.ime_target != Some(ID_DRAWER_SEARCH) {
+            return;
+        }
+
         f.push_transform([phone.x, phone.y], [0.0, sheet_dy], [1.0, 1.0], 0.0);
         if content_alpha < 0.999 {
             f.push_layer(phone, content_alpha);
         }
-        f.paint_rect(phone, top_rad, p.settings_bg);
+        if bg_alpha < 0.999 || p.settings_bg.3 < 255 {
+            f.paint_rect(phone, top_rad, p.settings_bg);
+        }
 
         // Top search bar pill (matches 17-app-drawer.png)
         let search_r = Rect {
@@ -8282,10 +11119,20 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             width: search_r.width - 88.0,
             height: 44.0,
         };
-        let sf = f.target(ID_DRAWER_SEARCH, field_rect, "Search apps", true, Role::TextField);
+        let sf = f.target(
+            ID_DRAWER_SEARCH,
+            field_rect,
+            "Search apps",
+            true,
+            Role::TextField,
+        );
         let search_style = text_style(16.0, 400, 0);
         if sf.clicked || (sf.pressed && self.ime_target == Some(ID_DRAWER_SEARCH)) {
-            self.ime_target = Some(ID_DRAWER_SEARCH);
+            if sf.clicked {
+                self.open_ime_for(ID_DRAWER_SEARCH);
+            } else {
+                self.ime_target = Some(ID_DRAWER_SEARCH);
+            }
             self.last_ime_field_rect = search_r;
             self.ime_anim.set(1.0, now, 0.24, 0.20);
             if let Some(pt) = pointer {
@@ -8320,7 +11167,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         if self.ime_target == Some(ID_DRAWER_SEARCH) {
             f.continuous(phone);
             let prefix: String = self.drawer_search.chars().take(self.ime_cursor).collect();
-            let caret_x = field_rect.x + f.text_width(&prefix, search_style).min(field_rect.width - 4.0) + 1.0;
+            let caret_x = field_rect.x
+                + f.text_width(&prefix, search_style)
+                    .min(field_rect.width - 4.0)
+                + 1.0;
             if sf.pressed || ((now * 2.0) as u64).is_multiple_of(2) {
                 f.paint_rect(
                     Rect {
@@ -8401,18 +11251,29 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 _ if self.desktop_registry.find_for_builtin(a).is_some() => continue,
                 _ => None,
             };
-            if q.is_empty() || a.name().to_ascii_lowercase().contains(&q)
+            if q.is_empty()
+                || a.name().to_ascii_lowercase().contains(&q)
                 || backend.is_some_and(|entry| entry.matches_query(&q))
             {
                 drawer_items.push(DrawerItem::Builtin(a));
             }
         }
-        let other_files_id = self.desktop_registry.find_for_builtin(AppId::Files).map(|app| app.id.as_str());
+        let other_files_id = self
+            .desktop_registry
+            .find_for_builtin(AppId::Files)
+            .map(|app| app.id.as_str());
         for (idx, dapp) in self.desktop_registry.apps.iter().enumerate() {
             // Fingerprint Lab is a hardware diagnostic, separate from launcher apps.
-            if ![phone_backend, messages_backend].into_iter().flatten().any(|entry| entry.id == dapp.id)
+            if ![phone_backend, messages_backend]
+                .into_iter()
+                .flatten()
+                .any(|entry| entry.id == dapp.id)
                 && Some(dapp.id.as_str()) != other_files_id
                 && dapp.id != "org.spectreos.Files.desktop"
+                && !dapp
+                    .id
+                    .eq_ignore_ascii_case("org.spectreos.Settings.desktop")
+                && !dapp.id.eq_ignore_ascii_case("org.gnome.Settings.desktop")
                 && dapp.id != "org.spectre.Fingerprint"
                 && dapp.id != "org.spectre.Fingerprint.desktop"
                 && dapp.matches_query(&q)
@@ -8445,12 +11306,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let max_s = (content_h - grid_area.height).max(0.0);
         self.last_scroll_max[0] = max_s;
         self.drawer_scroll = self.drawer_scroll.clamp(0.0, max_s);
-        f.scroll_viewport(
-            LAUNCHER_ID + 305,
-            grid_area,
-            &mut self.drawer_scroll,
-            max_s,
-        );
+        f.scroll_viewport(LAUNCHER_ID + 305, grid_area, &mut self.drawer_scroll, max_s);
 
         let mut clicked_builtin: Option<(AppId, Rect)> = None;
         let mut clicked_desktop: Option<(usize, Rect)> = None;
@@ -8458,146 +11314,176 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let (dr_s, dr_sign) = self.target_stretch(ScrollTarget::Drawer);
         f.within(grid_area, |f| {
             f.with_edge_stretch(grid_area, false, dr_s, dr_sign, |f| {
-            if drawer_items.is_empty() {
-                f.styled_text(
-                    Rect {
-                        x: grid_area.x,
-                        y: grid_area.y + 64.0,
-                        width: grid_area.width,
-                        height: 28.0,
-                    },
-                    "No results found",
-                    p.on_surface_variant,
-                    text_style(16.0, 500, 1),
-                );
-                f.styled_text(
-                    Rect {
-                        x: grid_area.x,
-                        y: grid_area.y + 96.0,
-                        width: grid_area.width,
-                        height: 22.0,
-                    },
-                    "Try searching for Clock or Settings",
-                    p.on_surface_variant.opacity(0.8),
-                    text_style(13.0, 400, 1),
-                );
-            } else {
-                let icon_sz = (cell_w * 0.68).clamp(42.0, 52.0);
-                for (i, item) in drawer_items.iter().enumerate() {
-                    let c = i % cols;
-                    let r = i / cols;
-                    let cell = Rect {
-                        x: grid_area.x + c as f32 * cell_w,
-                        y: grid_area.y + r as f32 * cell_h - self.drawer_scroll,
-                        width: cell_w,
-                        height: cell_h,
-                    };
-                    if cell.y + cell.height < grid_area.y - 20.0
-                        || cell.y > grid_area.y + grid_area.height + 20.0
-                    {
-                        continue;
-                    }
-                    let ir = Rect {
-                        x: cell.x + (cell.width - icon_sz) * 0.5,
-                        y: cell.y + 8.0,
-                        width: icon_sz,
-                        height: icon_sz,
-                    };
-                    let app_key = match item {
-                        DrawerItem::Builtin(app) => HomeApp::Builtin(*app),
-                        DrawerItem::Desktop { id, .. } => HomeApp::Desktop(id.clone()),
-                    };
-                    let mut hit = cell.intersect(grid_area);
-                    hit.y += sheet_dy;
-                    hit = hit.intersect(phone);
-                    let center = [ir.x + ir.width * 0.5, ir.y + ir.height * 0.5 + sheet_dy];
-                    let held = self.long_press_fired && self.pressed_drawer_icon.as_ref().is_some_and(|(app, _)| app == &app_key);
-                    if hit.width > 0.0 && hit.height > 0.0 {
-                        self.last_drawer_icon_rects.push((app_key, hit, center));
-                    }
-                    match item {
-                        DrawerItem::Builtin(app) => {
-                            let app = *app;
-                            let resp = f.target(
-                                LAUNCHER_ID + 320 + app as u64,
-                                cell,
-                                app.name(),
-                                true,
-                                Role::Button,
-                            );
-                            icons::paint_styled_app_icon(self.clock,
-                                f,
-                                ir.inset(if held { 3.5 } else if resp.pressed { 2.0 } else { 0.0 }),
-                                app,
-                                self.sys.themed_drawer_icons,
-                                &p,
-                                self.sys.icon_shape,
-                            );
-                            if self.sys.show_drawer_labels {
-                                f.styled_text(
-                                    Rect {
-                                        x: cell.x - 2.0,
-                                        y: ir.y + icon_sz + 8.0,
-                                        width: cell.width + 4.0,
-                                        height: 18.0,
-                                    },
-                                    app.name(),
-                                    p.on_surface,
-                                    wallpaper::customize_font(text_style(10.5, 400, 1), self.sys.font_style),
-                                );
-                            }
-                            if resp.clicked {
-                                clicked_builtin = Some((app, ir));
-                            }
+                if drawer_items.is_empty() {
+                    f.styled_text(
+                        Rect {
+                            x: grid_area.x,
+                            y: grid_area.y + 64.0,
+                            width: grid_area.width,
+                            height: 28.0,
+                        },
+                        "No results found",
+                        p.on_surface_variant,
+                        text_style(16.0, 500, 1),
+                    );
+                    f.styled_text(
+                        Rect {
+                            x: grid_area.x,
+                            y: grid_area.y + 96.0,
+                            width: grid_area.width,
+                            height: 22.0,
+                        },
+                        "Try searching for Clock or Settings",
+                        p.on_surface_variant.opacity(0.8),
+                        text_style(13.0, 400, 1),
+                    );
+                } else {
+                    let icon_sz = (cell_w * 0.68).clamp(42.0, 52.0);
+                    for (i, item) in drawer_items.iter().enumerate() {
+                        let c = i % cols;
+                        let r = i / cols;
+                        let cell = Rect {
+                            x: grid_area.x + c as f32 * cell_w,
+                            y: grid_area.y + r as f32 * cell_h - self.drawer_scroll,
+                            width: cell_w,
+                            height: cell_h,
+                        };
+                        if cell.y + cell.height < grid_area.y - 20.0
+                            || cell.y > grid_area.y + grid_area.height + 20.0
+                        {
+                            continue;
                         }
-                        DrawerItem::Desktop {
-                            idx,
-                            id,
-                            name,
-                            icon_name,
-                        } => {
-                            let resp = f.target(
-                                LAUNCHER_ID + 1024 + *idx as u64,
-                                cell,
-                                name,
-                                true,
-                                Role::Button,
-                            );
-                            let icon_img = icon_name
-                                .as_deref()
-                                .and_then(|n| self.desktop_registry.icon_resolver.load_icon_image(n));
-                            freedesktop::paint_desktop_app_icon(
-                                f,
-                                ir.inset(if held { 3.5 } else if resp.pressed { 2.0 } else { 0.0 }),
-                                name,
-                                id,
-                                icon_img.as_ref(),
-                                &p,
-                            );
-                            if self.sys.show_drawer_labels {
-                                f.styled_text(
-                                    Rect {
-                                        x: cell.x - 2.0,
-                                        y: ir.y + icon_sz + 8.0,
-                                        width: cell.width + 4.0,
-                                        height: 18.0,
-                                    },
-                                    name,
-                                    p.on_surface,
-                                    wallpaper::customize_font(text_style(10.5, 400, 1), self.sys.font_style),
+                        let ir = Rect {
+                            x: cell.x + (cell.width - icon_sz) * 0.5,
+                            y: cell.y + 8.0,
+                            width: icon_sz,
+                            height: icon_sz,
+                        };
+                        let app_key = match item {
+                            DrawerItem::Builtin(app) => HomeApp::Builtin(*app),
+                            DrawerItem::Desktop { id, .. } => HomeApp::Desktop(id.clone()),
+                        };
+                        let mut hit = cell.intersect(grid_area);
+                        hit.y += sheet_dy;
+                        hit = hit.intersect(phone);
+                        let center = [ir.x + ir.width * 0.5, ir.y + ir.height * 0.5 + sheet_dy];
+                        let held = self.long_press_fired
+                            && self
+                                .pressed_drawer_icon
+                                .as_ref()
+                                .is_some_and(|(app, _)| app == &app_key);
+                        if hit.width > 0.0 && hit.height > 0.0 {
+                            self.last_drawer_icon_rects.push((app_key, hit, center));
+                        }
+                        match item {
+                            DrawerItem::Builtin(app) => {
+                                let app = *app;
+                                let resp = f.target(
+                                    LAUNCHER_ID + 320 + app as u64,
+                                    cell,
+                                    app.name(),
+                                    true,
+                                    Role::Button,
                                 );
+                                icons::paint_styled_app_icon(
+                                    self.clock,
+                                    f,
+                                    ir.inset(if held {
+                                        3.5
+                                    } else if resp.pressed {
+                                        2.0
+                                    } else {
+                                        0.0
+                                    }),
+                                    app,
+                                    self.sys.themed_drawer_icons,
+                                    &p,
+                                    self.sys.icon_shape,
+                                );
+                                if self.sys.show_drawer_labels {
+                                    f.styled_text(
+                                        Rect {
+                                            x: cell.x - 2.0,
+                                            y: ir.y + icon_sz + 8.0,
+                                            width: cell.width + 4.0,
+                                            height: 18.0,
+                                        },
+                                        app.name(),
+                                        p.on_surface,
+                                        wallpaper::customize_font(
+                                            text_style(10.5, 400, 1),
+                                            self.sys.font_style,
+                                        ),
+                                    );
+                                }
+                                if resp.clicked {
+                                    clicked_builtin = Some((app, ir));
+                                }
                             }
-                            if resp.clicked {
-                                clicked_desktop = Some((*idx, ir));
+                            DrawerItem::Desktop {
+                                idx,
+                                id,
+                                name,
+                                icon_name,
+                            } => {
+                                let resp = f.target(
+                                    LAUNCHER_ID + 1024 + *idx as u64,
+                                    cell,
+                                    name,
+                                    true,
+                                    Role::Button,
+                                );
+                                let icon_img = icon_name.as_deref().and_then(|n| {
+                                    self.desktop_registry.icon_resolver.load_icon_image(n)
+                                });
+                                freedesktop::paint_desktop_app_icon(
+                                    f,
+                                    ir.inset(if held {
+                                        3.5
+                                    } else if resp.pressed {
+                                        2.0
+                                    } else {
+                                        0.0
+                                    }),
+                                    name,
+                                    id,
+                                    icon_img.as_ref(),
+                                    &p,
+                                );
+                                if self.sys.show_drawer_labels {
+                                    f.styled_text(
+                                        Rect {
+                                            x: cell.x - 2.0,
+                                            y: ir.y + icon_sz + 8.0,
+                                            width: cell.width + 4.0,
+                                            height: 18.0,
+                                        },
+                                        name,
+                                        p.on_surface,
+                                        wallpaper::customize_font(
+                                            text_style(10.5, 400, 1),
+                                            self.sys.font_style,
+                                        ),
+                                    );
+                                }
+                                if resp.clicked {
+                                    clicked_desktop = Some((*idx, ir));
+                                }
                             }
                         }
                     }
                 }
-            }
             });
         });
         if let Some((app, ir)) = clicked_builtin {
-            self.open_app_from(app, Some(ir), true, false, self.sys.themed_drawer_icons, now);
+            self.open_app_from(
+                app,
+                Some(ir),
+                true,
+                false,
+                self.sys.themed_drawer_icons,
+                now,
+            );
         } else if let Some((idx, ir)) = clicked_desktop {
             self.open_desktop_app_from(idx, None, Some(ir), false, now);
         }
@@ -8634,7 +11520,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             width: 96.0,
             height: 22.0,
         };
-        let rh = f.target(LAUNCHER_ID + 400, handle_hit, "Close widgets", true, Role::Button);
+        let rh = f.target(
+            LAUNCHER_ID + 400,
+            handle_hit,
+            "Close widgets",
+            true,
+            Role::Button,
+        );
         f.paint_rect(
             Rect {
                 x: sheet.x + sheet.width * 0.5 - 18.0,
@@ -8686,7 +11578,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             width: search_r.width - 64.0,
             height: 42.0,
         };
-        f.target(ID_WIDGETS_SEARCH, sf, "Search widgets", true, Role::TextField);
+        f.target(
+            ID_WIDGETS_SEARCH,
+            sf,
+            "Search widgets",
+            true,
+            Role::TextField,
+        );
         f.styled_text(
             sf,
             if self.widgets_search.is_empty() {
@@ -8712,13 +11610,21 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let groups: &[(AppId, &str, &str, &str)] = &[
             (AppId::Calendar, "Calendar", "1 widget", "Agenda · 4×2"),
             (AppId::Clock, "Clock", "2 widgets", "Digital Clock · 4×2"),
-            (AppId::Contacts, "Contacts", "3 shortcuts", "Quick Contact · 2×2"),
+            (
+                AppId::Contacts,
+                "Contacts",
+                "3 shortcuts",
+                "Quick Contact · 2×2",
+            ),
             (AppId::Music, "Music", "3 widgets", "Now Playing · 4×1"),
         ];
         let q = self.widgets_search.trim().to_ascii_lowercase();
         let mut total_h = 0.0_f32;
         for (i, (_, name, _, preview)) in groups.iter().enumerate() {
-            if !q.is_empty() && !name.to_ascii_lowercase().contains(&q) && !preview.to_ascii_lowercase().contains(&q) {
+            if !q.is_empty()
+                && !name.to_ascii_lowercase().contains(&q)
+                && !preview.to_ascii_lowercase().contains(&q)
+            {
                 continue;
             }
             total_h += 76.0 + if self.widgets_expanded[i] { 94.0 } else { 0.0 };
@@ -8757,7 +11663,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 };
                 let r = f.target(LAUNCHER_ID + 410 + i as u64, hdr, name, true, Role::Button);
                 f.state_layer(r, 18.0, p.on_surface);
-                icons::paint_real_app_icon(self.clock,
+                icons::paint_real_app_icon(
+                    self.clock,
                     f,
                     Rect {
                         x: hdr.x + 14.0,
@@ -8849,7 +11756,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     f.paint_rect(
                         add_btn,
                         18.0,
-                        if is_added { p.primary_container } else { p.primary },
+                        if is_added {
+                            p.primary_container
+                        } else {
+                            p.primary
+                        },
                     );
                     f.styled_text(
                         add_btn,
@@ -8908,6 +11819,49 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let prev = self.prev_launcher_sub;
         let curr = self.launcher_sub;
         let gutter = 12.0;
+
+        if let Some(origin) = self.wallpaper_launch_origin.take()
+            && curr == LauncherSub::WallpaperStyle
+            && prog < 0.995
+        {
+            self.wallpaper_launch_origin = Some(origin);
+            let (geometry, horizontal) = motion::android_launch_progress(prog);
+            let center_x = lerp(
+                origin.bounds.x + origin.bounds.width * 0.5,
+                phone.x + phone.width * 0.5,
+                horizontal,
+            );
+            let mut cur = lerp_rect(origin.bounds, phone, geometry, geometry);
+            cur.x = center_x - cur.width * 0.5;
+            let radius = lerp(origin.radius, 0.0, geometry);
+            let alpha = smoothstep(0.16, 0.74, prog);
+            f.paint_rect(
+                cur,
+                radius,
+                origin.color.mix(self.sys.palette().settings_bg, alpha),
+            );
+            if alpha > 0.01 {
+                f.without_input(true, |f| {
+                    f.within_rounded_layer(cur, radius, |f| {
+                        if alpha < 0.995 {
+                            f.push_layer(cur, alpha);
+                        }
+                        f.push_transform(
+                            [phone.x, phone.y],
+                            [cur.x - phone.x, cur.y - phone.y],
+                            [cur.width / phone.width, cur.height / phone.height],
+                            0.0,
+                        );
+                        self.render_launcher_sub_page(f, curr, phone, status_h, nav_h, now);
+                        f.pop_transform();
+                        if alpha < 0.995 {
+                            f.pop_layer();
+                        }
+                    });
+                });
+            }
+            return;
+        }
 
         if prog < 0.995 && prev != curr {
             if self.launcher_sub_push {
@@ -8970,7 +11924,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 }
             }
         } else if curr != LauncherSub::None {
-            if curr != LauncherSub::WallpaperPreview { self.wallpaper_pending = None; }
+            if curr != LauncherSub::WallpaperPreview {
+                self.wallpaper_pending = None;
+            }
             self.render_launcher_sub_page(f, curr, phone, status_h, nav_h, now);
         }
     }
@@ -9005,35 +11961,85 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             LauncherSub::HomeSettings => 10,
             LauncherSub::HiddenApps => 11,
         };
-        let rb = f.target(LAUNCHER_ID + 8000 + page_id, back_r, "Back", true, Role::Button);
-        f.state_layer(rb, 22.0, p.on_surface);
-        paint_sys_icon(f, back_r.inset(11.0), SysIcon::Back, p.on_surface);
-        if rb.clicked {
-            self.go_back(now);
-            return;
+        if !matches!(
+            sub,
+            LauncherSub::WallpaperStyle | LauncherSub::WallpaperFiles
+        ) {
+            let rb = f.target(
+                LAUNCHER_ID + 8000 + page_id,
+                back_r,
+                "Back",
+                true,
+                Role::Button,
+            );
+            f.state_layer(rb, 22.0, p.on_surface);
+            paint_sys_icon(f, back_r.inset(11.0), SysIcon::Back, p.on_surface);
+            if rb.clicked {
+                self.go_back(now);
+                return;
+            }
         }
-
+        let collapse = (self.wallpaper_scroll / 80.0).clamp(0.0, 1.0);
+        let header_height = match sub {
+            LauncherSub::WallpaperStyle => lerp(136.0, 56.0, collapse),
+            LauncherSub::WallpaperFiles => 0.0,
+            _ => 52.0,
+        };
+        if sub == LauncherSub::WallpaperStyle && collapse > 0.75 {
+            // The collapsed toolbar surface extends behind the transparent status bar.
+            let header = Rect {
+                height: status_h + header_height,
+                ..phone
+            };
+            let scrim = (collapse - 0.75) * 4.0;
+            f.paint_rect(header, 0.0, p.settings_bg.mix(p.surface_container, scrim));
+        }
         let content = Rect {
             x: phone.x,
-            y: top_y + 52.0,
+            y: top_y + header_height,
             width: phone.width,
-            height: (phone.height - status_h - nav_h - 52.0).max(160.0),
+            height: (phone.height - status_h - nav_h - header_height).max(160.0),
         };
 
         match sub {
-            LauncherSub::WallpaperPicker | LauncherSub::WallpaperStyle | LauncherSub::WallpaperFiles
-            | LauncherSub::WallpaperPreview | LauncherSub::WallpaperSettings(_) => {
+            LauncherSub::WallpaperFiles => self.paint_wallpaper_page(f, sub, content, phone, now),
+            LauncherSub::WallpaperPicker
+            | LauncherSub::WallpaperStyle
+            | LauncherSub::WallpaperPreview
+            | LauncherSub::WallpaperSettings(_) => {
                 let title = match sub {
                     LauncherSub::WallpaperPicker => "Change wallpaper",
                     LauncherSub::WallpaperStyle => "Wallpaper & style",
-                    LauncherSub::WallpaperFiles => "My photos",
                     LauncherSub::WallpaperPreview => "Wallpaper preview",
                     LauncherSub::WallpaperSettings(kind) => kind.title(),
                     _ => unreachable!(),
                 };
+                let root = sub == LauncherSub::WallpaperStyle;
+                let title_rect = if root {
+                    Rect {
+                        x: phone.x + lerp(24.0, 20.0, collapse),
+                        y: top_y + lerp(82.0, 14.0, collapse),
+                        width: phone.width - 44.0,
+                        height: 40.0,
+                    }
+                } else {
+                    Rect {
+                        x: phone.x + 60.0,
+                        y: top_y + 13.0,
+                        width: phone.width - 76.0,
+                        height: 30.0,
+                    }
+                };
+                let size = if root {
+                    lerp(32.0, 20.0, collapse)
+                } else {
+                    21.0
+                };
                 f.styled_text(
-                    Rect { x: phone.x + 60.0, y: top_y + 13.0, width: phone.width - 76.0, height: 30.0 },
-                    title, p.on_surface, wallpaper::customize_font(text_style(21.0, 500, 0), self.sys.font_style),
+                    title_rect,
+                    title,
+                    p.on_surface,
+                    wallpaper::customize_font(text_style(size, 500, 0), self.sys.font_style),
                 );
                 self.paint_wallpaper_page(f, sub, content, phone, now);
             }
@@ -9054,14 +12060,24 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 let ty = lerp(top_y + 56.0, top_y + 13.0, collapse);
                 if collapse <= 0.005 {
                     f.styled_text(
-                        Rect { x: tx, y: ty, width: phone.width - 76.0, height: 42.0 },
+                        Rect {
+                            x: tx,
+                            y: ty,
+                            width: phone.width - 76.0,
+                            height: 42.0,
+                        },
                         "Home settings",
                         p.on_surface,
                         text_style(30.0, 400, 0),
                     );
                 } else if collapse >= 0.995 {
                     f.styled_text(
-                        Rect { x: tx, y: top_y + 11.0, width: phone.width - 76.0, height: 28.0 },
+                        Rect {
+                            x: tx,
+                            y: top_y + 11.0,
+                            width: phone.width - 76.0,
+                            height: 28.0,
+                        },
                         "Home settings",
                         p.on_surface,
                         text_style(20.0, 500, 0),
@@ -9070,7 +12086,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     let tsc = lerp(1.0, 20.0 / 30.0, collapse);
                     f.push_transform([tx, ty], [0.0, 0.0], [tsc, tsc], 0.0);
                     f.styled_text(
-                        Rect { x: tx, y: ty, width: (phone.width - 76.0) / tsc, height: 42.0 },
+                        Rect {
+                            x: tx,
+                            y: ty,
+                            width: (phone.width - 76.0) / tsc,
+                            height: 42.0,
+                        },
                         "Home settings",
                         p.on_surface,
                         text_style(30.0, 400, 0),
@@ -9079,139 +12100,174 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 }
                 f.within(content, |f| {
                     f.with_edge_stretch(content, false, st_s, st_sign, |f| {
-                    let mut y = content.y + 58.0 - self.home_settings_scroll;
+                        let mut y = content.y + 58.0 - self.home_settings_scroll;
 
-                    let row_w = content.width - 32.0;
-                    let rx = content.x + 16.0;
-                    paint_pref_switch(
-                        f,
-                        LAUNCHER_ID + 551,
-                        Rect { x: rx, y, width: row_w, height: 64.0 },
-                        "Lock layout",
-                        Some("Prevent adding or moving icons on home"),
-                        &mut self.sys.lock_layout,
-                        &p,
-                    );
-                    y += 66.0;
-                    paint_pref_switch(
-                        f,
-                        LAUNCHER_ID + 552,
-                        Rect { x: rx, y, width: row_w, height: 64.0 },
-                        "Notification dots",
-                        Some("Show unread dots on app icons"),
-                        &mut self.sys.notification_dots,
-                        &p,
-                    );
-                    y += 66.0;
-                    paint_pref_switch(
-                        f,
-                        LAUNCHER_ID + 553,
-                        Rect { x: rx, y, width: row_w, height: 64.0 },
-                        "Add app icons to home screen",
-                        Some("For new apps"),
-                        &mut self.sys.add_new_icons,
-                        &p,
-                    );
-                    y += 66.0;
-                    paint_pref_switch(
-                        f,
-                        LAUNCHER_ID + 554,
-                        Rect { x: rx, y, width: row_w, height: 64.0 },
-                        "Allow home screen rotation",
-                        Some("When phone is rotated"),
-                        &mut self.sys.home_rotation,
-                        &p,
-                    );
-                    y += 66.0;
+                        let row_w = content.width - 32.0;
+                        let rx = content.x + 16.0;
+                        paint_pref_switch(
+                            f,
+                            LAUNCHER_ID + 551,
+                            Rect {
+                                x: rx,
+                                y,
+                                width: row_w,
+                                height: 64.0,
+                            },
+                            "Lock layout",
+                            Some("Prevent adding or moving icons on home"),
+                            &mut self.sys.lock_layout,
+                            &p,
+                        );
+                        y += 66.0;
+                        paint_pref_switch(
+                            f,
+                            LAUNCHER_ID + 552,
+                            Rect {
+                                x: rx,
+                                y,
+                                width: row_w,
+                                height: 64.0,
+                            },
+                            "Notification dots",
+                            Some("Show unread dots on app icons"),
+                            &mut self.sys.notification_dots,
+                            &p,
+                        );
+                        y += 66.0;
+                        paint_pref_switch(
+                            f,
+                            LAUNCHER_ID + 553,
+                            Rect {
+                                x: rx,
+                                y,
+                                width: row_w,
+                                height: 64.0,
+                            },
+                            "Add app icons to home screen",
+                            Some("For new apps"),
+                            &mut self.sys.add_new_icons,
+                            &p,
+                        );
+                        y += 66.0;
+                        paint_pref_switch(
+                            f,
+                            LAUNCHER_ID + 554,
+                            Rect {
+                                x: rx,
+                                y,
+                                width: row_w,
+                                height: 64.0,
+                            },
+                            "Allow home screen rotation",
+                            Some("When phone is rotated"),
+                            &mut self.sys.home_rotation,
+                            &p,
+                        );
+                        y += 66.0;
 
-                    // Hidden & Protected apps row
-                    let hid_r = Rect {
-                        x: rx,
-                        y,
-                        width: row_w,
-                        height: 62.0,
-                    };
-                    let rh = f.target(
-                        LAUNCHER_ID + 555,
-                        hid_r,
-                        "Hidden & Protected apps",
-                        true,
-                        Role::Button,
-                    );
-                    f.state_layer(rh, 12.0, p.on_surface);
-                    f.styled_text(
-                        Rect {
-                            x: hid_r.x + 6.0,
-                            y: hid_r.y + 10.0,
-                            width: hid_r.width - 40.0,
-                            height: 22.0,
-                        },
-                        "Hidden & Protected apps",
-                        p.on_surface,
-                        text_style(16.0, 400, 0),
-                    );
-                    let hid_sub = if self.sys.hidden_apps.is_empty() {
-                        "No apps hidden".to_owned()
-                    } else {
-                        format!("{} hidden", self.sys.hidden_apps.len())
-                    };
-                    f.styled_text(
-                        Rect {
-                            x: hid_r.x + 6.0,
-                            y: hid_r.y + 34.0,
-                            width: hid_r.width - 40.0,
-                            height: 18.0,
-                        },
-                        &hid_sub,
-                        p.on_surface_variant,
-                        text_style(13.0, 400, 0),
-                    );
-                    paint_sys_icon(
-                        f,
-                        Rect {
-                            x: hid_r.x + hid_r.width - 28.0,
-                            y: hid_r.y + 21.0,
-                            width: 18.0,
-                            height: 18.0,
-                        },
-                        SysIcon::ChevronRight,
-                        p.on_surface_variant,
-                    );
-                    if rh.clicked {
-                        self.launcher_sub = LauncherSub::HiddenApps;
-                        self.set_launcher_sub(LauncherSub::HiddenApps, true, now);
-                    }
-                    y += 66.0;
+                        // Hidden & Protected apps row
+                        let hid_r = Rect {
+                            x: rx,
+                            y,
+                            width: row_w,
+                            height: 62.0,
+                        };
+                        let rh = f.target(
+                            LAUNCHER_ID + 555,
+                            hid_r,
+                            "Hidden & Protected apps",
+                            true,
+                            Role::Button,
+                        );
+                        f.state_layer(rh, 12.0, p.on_surface);
+                        f.styled_text(
+                            Rect {
+                                x: hid_r.x + 6.0,
+                                y: hid_r.y + 10.0,
+                                width: hid_r.width - 40.0,
+                                height: 22.0,
+                            },
+                            "Hidden & Protected apps",
+                            p.on_surface,
+                            text_style(16.0, 400, 0),
+                        );
+                        let hid_sub = if self.sys.hidden_apps.is_empty() {
+                            "No apps hidden".to_owned()
+                        } else {
+                            format!("{} hidden", self.sys.hidden_apps.len())
+                        };
+                        f.styled_text(
+                            Rect {
+                                x: hid_r.x + 6.0,
+                                y: hid_r.y + 34.0,
+                                width: hid_r.width - 40.0,
+                                height: 18.0,
+                            },
+                            &hid_sub,
+                            p.on_surface_variant,
+                            text_style(13.0, 400, 0),
+                        );
+                        paint_sys_icon(
+                            f,
+                            Rect {
+                                x: hid_r.x + hid_r.width - 28.0,
+                                y: hid_r.y + 21.0,
+                                width: 18.0,
+                                height: 18.0,
+                            },
+                            SysIcon::ChevronRight,
+                            p.on_surface_variant,
+                        );
+                        if rh.clicked {
+                            self.launcher_sub = LauncherSub::HiddenApps;
+                            self.set_launcher_sub(LauncherSub::HiddenApps, true, now);
+                        }
+                        y += 66.0;
 
-                    paint_pref_switch(
-                        f,
-                        LAUNCHER_ID + 556,
-                        Rect { x: rx, y, width: row_w, height: 64.0 },
-                        "Use themed icons in drawer",
-                        Some("Follow themed icons used on home screen"),
-                        &mut self.sys.themed_drawer_icons,
-                        &p,
-                    );
-                    y += 66.0;
-                    paint_pref_switch(
-                        f,
-                        LAUNCHER_ID + 557,
-                        Rect { x: rx, y, width: row_w, height: 58.0 },
-                        "Show icon labels on desktop",
-                        None,
-                        &mut self.sys.show_home_labels,
-                        &p,
-                    );
-                    y += 60.0;
-                    paint_pref_switch(
-                        f,
-                        LAUNCHER_ID + 558,
-                        Rect { x: rx, y, width: row_w, height: 58.0 },
-                        "Show icon labels in drawer",
-                        None,
-                        &mut self.sys.show_drawer_labels,
-                        &p,
-                    );
+                        paint_pref_switch(
+                            f,
+                            LAUNCHER_ID + 556,
+                            Rect {
+                                x: rx,
+                                y,
+                                width: row_w,
+                                height: 64.0,
+                            },
+                            "Use themed icons in drawer",
+                            Some("Follow themed icons used on home screen"),
+                            &mut self.sys.themed_drawer_icons,
+                            &p,
+                        );
+                        y += 66.0;
+                        paint_pref_switch(
+                            f,
+                            LAUNCHER_ID + 557,
+                            Rect {
+                                x: rx,
+                                y,
+                                width: row_w,
+                                height: 58.0,
+                            },
+                            "Show icon labels on desktop",
+                            None,
+                            &mut self.sys.show_home_labels,
+                            &p,
+                        );
+                        y += 60.0;
+                        paint_pref_switch(
+                            f,
+                            LAUNCHER_ID + 558,
+                            Rect {
+                                x: rx,
+                                y,
+                                width: row_w,
+                                height: 58.0,
+                            },
+                            "Show icon labels in drawer",
+                            None,
+                            &mut self.sys.show_drawer_labels,
+                            &p,
+                        );
                     });
                 });
             }
@@ -9236,7 +12292,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 let max_s = (AppId::ALL.len() as f32 * 56.0 - list.height).max(0.0);
                 self.last_scroll_max[4] = max_s;
                 self.home_settings_scroll = self.home_settings_scroll.clamp(0.0, max_s);
-                f.scroll_viewport(LAUNCHER_ID + 560, list, &mut self.home_settings_scroll, max_s);
+                f.scroll_viewport(
+                    LAUNCHER_ID + 560,
+                    list,
+                    &mut self.home_settings_scroll,
+                    max_s,
+                );
                 f.within(list, |f| {
                     for (i, &app) in AppId::ALL.iter().enumerate() {
                         let ry = list.y + i as f32 * 56.0 - self.home_settings_scroll;
@@ -9298,7 +12359,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let s2 = (stage - 1.0).clamp(0.0, 1.0); // 0.0 = Shade -> 1.0 = Expanded Quick Settings
 
         let edit_prog = self.qs_edit_anim.value.clamp(0.0, 1.0);
-        if self.qs_edit_open && edit_prog >= 0.995 {
+        if self.qs_edit_open && edit_prog >= 1.0 {
             f.within(phone, |f| {
                 self.render_qs_tile_editor(f, phone, status_h, pointer, pointer_down, now);
             });
@@ -9312,714 +12373,850 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
 
         let phone_bottom = phone.y + phone.height;
         let compact_notif_y = Self::compact_notification_sheet_top(phone, status_h);
-        let notif_y = lerp(lerp(phone.y, compact_notif_y, s1), phone_bottom, s2)
+        let first_pull = s1 < 1.0;
+        let dismissing_shade = first_pull
+            && (self.shade_dismiss_motion
+                || (self.shade_anim.target == 0.0 && self.shade_anim.from > 0.0));
+        let sheet_limit = if dismissing_shade {
+            phone.y + status_h
+        } else {
+            phone.y
+        };
+        let notif_y = lerp(lerp(sheet_limit, compact_notif_y, s1), phone_bottom, s2)
             + motion::settle_bounce(self.notification_sheet_bounce.value, 0.0, 4.0);
         let sheet_surface = if p.dark {
             Color(0x1C, 0x1E, 0x24, 255)
         } else {
             Color(0xEE, 0xEE, 0xF3, 255)
         };
-        let first_pull = s1 < 1.0;
-        let controls_clip = if first_pull {
-            Rect { height: notif_y - phone.y, ..phone }
+        let backdrop = if first_pull && !dismissing_shade {
+            Rect {
+                height: notif_y - phone.y,
+                ..phone
+            }
         } else {
             phone
         };
-        f.paint_rect(controls_clip, 0.0, p.qs_backdrop);
-        if first_pull {
-            // The underlying screen keeps a rounded leading edge while it fades into the sheet.
-            let sheet = Rect { y: notif_y, height: phone_bottom - notif_y, ..phone };
-            f.paint_rect(sheet, 0.0, sheet_surface.opacity(smoothstep(0.0, 0.56, s1)));
-            let radius = (controls_clip.height * 0.6).min(28.0);
-            if radius >= 1.0 {
-                f.within(Rect { height: radius.max(8.0), ..sheet }, |f| {
-                    f.paint_rounded_screen_mask(sheet, radius, p.qs_backdrop);
-                });
+        let scrim_alpha = motion::shade_scrim_alpha(s1);
+        // Keep the close fade tied to the sheet's travel to the status bar.
+        let close_alpha = smoothstep(0.0, 0.36, s1);
+        let backdrop_paint = if first_pull && !dismissing_shade {
+            if s1 >= 0.5 {
+                phone
+            } else {
+                // Overlap the sheet edge so fractional positions cannot expose
+                // a hairline of wallpaper between the two painted rectangles.
+                Rect {
+                    height: backdrop.height + 1.0,
+                    ..backdrop
+                }
+            }
+        } else {
+            backdrop
+        };
+        f.paint_rect(
+            backdrop_paint,
+            0.0,
+            p.qs_backdrop
+                .opacity(if dismissing_shade { close_alpha } else { 1.0 }),
+        );
+        if first_pull && !dismissing_shade {
+            let sheet = Rect {
+                y: notif_y,
+                height: phone_bottom - notif_y,
+                ..phone
+            };
+            let radius = (backdrop.height * 0.6).min(28.0);
+            if s1 >= 0.5 {
+                paint_asym_rect(f, sheet, radius, 0.0, sheet_surface);
+            } else {
+                f.paint_rect(sheet, 0.0, sheet_surface.opacity(scrim_alpha));
+                if radius >= 1.0 {
+                    f.within(
+                        Rect {
+                            height: radius.max(8.0),
+                            ..sheet
+                        },
+                        |f| {
+                            f.paint_rounded_screen_mask(sheet, radius, p.qs_backdrop);
+                        },
+                    );
+                }
             }
         }
 
-        // 2. Render Shade/QS interior clipped cleanly to `phone` (disable QS input if QS Edit is revealing over it!)
+        // The first pull can expose less than one status row. Keep the
+        // whole header visible while the sheet and tiles follow the drag.
+        let controls_clip = Rect {
+            height: backdrop.height.max(status_h),
+            ..backdrop
+        };
         f.without_input(self.qs_edit_open, |f| {
-        f.within(phone, |f| {
-        f.within(controls_clip, |f| {
-            // === UNIFIED CONTINUOUSLY MORPHING HEADER (ZERO BINARY CUT!) ===
-            let base_ink = if base_light_ink {
-                Color(0xFF, 0xFF, 0xFF, 255)
-            } else {
-                Color(0x1B, 0x1B, 0x1F, 255)
-            };
-            let hdr_ink = base_ink.mix(p.on_surface, smoothstep(0.04, 0.35, s1));
-            let clock_x0 = match self.sys.clock_pos {
-                ClockPos::Left => phone.x + 18.0,
-                ClockPos::Center => phone.x + phone.width * 0.5 - 26.0,
-                ClockPos::Right => phone.x + phone.width - 154.0,
-            };
-            let clock_x = lerp(clock_x0, phone.x + 18.0, smoothstep(0.0, 0.45, s1));
-            let clock_y = lerp(phone.y, phone.y + 36.0, s2);
-            let clock_h = lerp(status_h, 44.0, s2);
-            let clock_sz = lerp(13.0, 34.0, s2);
-            let clock_weight = if s2 < 0.35 {
-                600
-            } else if s2 < 0.70 {
-                500
-            } else {
-                400
-            };
-            let time_str = self.clock.hm();
-            f.styled_text(
-                Rect {
-                    x: clock_x,
-                    y: clock_y,
-                    width: 140.0,
-                    height: clock_h,
-                },
-                &time_str,
-                hdr_ink,
-                text_style(clock_sz, clock_weight, 0),
-            );
-
-            // Status bar notification icons fade out cleanly as shade opens (s1: 0.0 -> 0.25)
-            let status_icons_a = 1.0 - smoothstep(0.0, 0.28, s1);
-            if status_icons_a > 0.02 && self.sys.clock_pos == ClockPos::Left {
-                let mut ix = phone.x + 62.0;
-                let ic_col = hdr_ink.opacity(status_icons_a);
-                let unread = self.notifications.iter().filter(|n| !n.snoozed).count();
-                if self.sys.usb_debugging {
-                    paint_sys_icon(
-                        f,
-                        Rect {
-                            x: ix,
-                            y: phone.y + 8.5,
-                            width: 14.0,
-                            height: 14.0,
-                        },
-                        SysIcon::Usb,
-                        ic_col,
-                    );
-                    ix += 18.0;
-                }
-                if unread > 0 {
-                    paint_sys_icon(
-                        f,
-                        Rect {
-                            x: ix,
-                            y: phone.y + 8.5,
-                            width: 14.0,
-                            height: 14.0,
-                        },
-                        SysIcon::Bell,
-                        ic_col,
-                    );
-                }
-            }
-
-            // The local date fades in next to clock during s1, then glides cleanly beneath large clock during s2!
-            let date_a = smoothstep(0.18, 0.52, s1);
-            let date_y = clock_y + lerp(0.0, 46.0, smoothstep(0.0, 0.78, s2));
-            let date_h = lerp(status_h, 20.0, s2);
-            if date_a > 0.01 {
-                let date_x = lerp(phone.x + 64.0, phone.x + 18.0, smoothstep(0.28, 0.90, s2));
-                f.styled_text(
-                    Rect {
-                        x: date_x,
-                        y: date_y,
-                        width: 120.0,
-                        height: date_h,
-                    },
-                    &self.clock.date(),
-                    hdr_ink.opacity(date_a),
-                    text_style(13.0, 400, 0),
-                );
-            }
-
-            // "Emergency calls only" fades in right-aligned as QS expands (s2)
-            let carrier_a = smoothstep(0.32, 0.88, s2);
-            if carrier_a > 0.01 {
-                f.styled_text(
-                    Rect {
-                        x: phone.x + phone.width - 170.0,
-                        y: lerp(phone.y + 8.0, phone.y + 46.0, s2),
-                        width: 152.0,
-                        height: 22.0,
-                    },
-                    "Emergency calls only",
-                    p.on_surface.opacity(carrier_a),
-                    text_style(13.0, 400, 2),
-                );
-            }
-
-            // Right status cluster (Battery %, Wi-Fi, Ringer) glides smoothly alongside date row!
-            let right_y = date_y;
-            let right_h = date_h;
-            let right_ic_y = right_y + (right_h - 15.0) * 0.5;
-            let mut rx = phone.x + phone.width - 18.0;
-            let pct = format!("{}%", self.sys.battery_level);
-            rx -= 36.0;
-            f.styled_text(
-                Rect {
-                    x: rx,
-                    y: right_y,
-                    width: 36.0,
-                    height: right_h,
-                },
-                &pct,
-                hdr_ink,
-                text_style(13.0, 500, 2),
-            );
-            rx -= 22.0;
-            paint_sys_icon(
-                f,
-                Rect {
-                    x: rx,
-                    y: right_ic_y,
-                    width: 15.0,
-                    height: 15.0,
-                },
-                if self.sys.airplane_mode {
-                    SysIcon::Airplane
-                } else if self.sys.wifi_enabled {
-                    SysIcon::Wifi
-                } else {
-                    SysIcon::WifiOff
-                },
-                hdr_ink,
-            );
-            rx -= 22.0;
-            paint_sys_icon(
-                f,
-                Rect {
-                    x: rx,
-                    y: right_ic_y,
-                    width: 15.0,
-                    height: 15.0,
-                },
-                match self.sys.ringer_mode {
-                    RingerMode::Vibrate => SysIcon::Vibrate,
-                    RingerMode::Silent => SysIcon::Silent,
-                    RingerMode::Ring => SysIcon::Ring,
-                },
-                hdr_ink,
-            );
-
-            // A header tap toggles the two open shade stages.
-            let hdr_hit = Rect {
-                x: phone.x,
-                y: phone.y,
-                width: phone.width,
-                height: status_h + 4.0,
-            };
-            let hdr_r = f.target(SHADE_ID + 1, hdr_hit, "Notification shade header", true, Role::Button);
-            if hdr_r.clicked {
-                self.tap_shade_header(now);
-            }
-
-            // === UNIFIED MORPHING LAYOUT METRICS (ZERO OVERLAP AT EVERY s2 IN 0.0..=1.0!) ===
-            let grid_y = lerp(phone.y + status_h + 12.0, phone.y + 182.0, s2);
-            // Compact tiles are pills. Expanded tiles grow to fit the subtitle
-            // while keeping nearly the same corner radius.
-            let tile_h = lerp(QS_COMPACT_TILE_HEIGHT, 78.0, s2);
-            let tile_radius = lerp(29.0, 28.0, s2);
-            // === BRIGHTNESS PILL SLIDER + AUTO BUTTON (expands cleanly into the gap between Date & Grid!) ===
-            let br_slot_top = date_y + date_h + 10.0;
-            let br_slot_h = (grid_y - 14.0 - br_slot_top).max(0.0);
-            let br_a = smoothstep(0.24, 0.78, s2);
-            let auto_sz = 44.0_f32.min(br_slot_h);
-            let br_h = br_slot_h.clamp(0.0, 48.0);
-            let br_y = br_slot_top + (br_slot_h - br_h) * 0.5;
-            let br_bar = Rect {
-                x: phone.x + pad,
-                y: br_y,
-                width: phone.width - pad * 2.0 - 44.0 - 12.0,
-                height: br_h,
-            };
-            // Paint through the fade even after the controls are too small to touch.
-            if br_a > 0.0 && br_h > 0.0 {
-                let interactive = s2 > 0.45 && br_h >= 12.0;
-                if interactive {
-                    self.last_brightness_rect = Rect {
-                        x: br_bar.x,
-                        y: br_bar.y - 4.0,
-                        width: br_bar.width,
-                        height: br_bar.height + 8.0,
-                    };
-                }
-                let _br_r = f.target(
-                    SHADE_ID + 10,
-                    br_bar,
-                    "Screen brightness",
-                    interactive,
-                    Role::Slider,
-                );
-                let br_rad = br_h * 0.5;
-                // Thin inactive track
-                let track_h = br_h.min(6.0);
-                f.paint_rect(
-                    Rect {
-                        x: br_bar.x + br_rad,
-                        y: br_bar.y + (br_h - track_h) * 0.5,
-                        width: (br_bar.width - br_rad).max(0.0),
-                        height: track_h,
-                    },
-                    track_h * 0.5,
-                    p.card_pure.opacity(br_a),
-                );
-                // Active pill fill
-                let fill_w = (br_bar.width * self.sys.brightness).clamp(br_h, br_bar.width);
-                f.paint_rect(
-                    Rect {
-                        width: fill_w,
-                        ..br_bar
-                    },
-                    br_rad,
-                    p.primary.opacity(br_a),
-                );
-                let sun_sz = (br_h * 0.42).min(20.0);
-                paint_sys_icon(
-                    f,
-                    Rect {
-                        x: br_bar.x + fill_w - sun_sz - 12.0,
-                        y: br_bar.y + (br_h - sun_sz) * 0.5,
-                        width: sun_sz,
-                        height: sun_sz,
-                    },
-                    SysIcon::Sun,
-                    p.on_primary.opacity(br_a),
-                );
-                // Auto brightness button
-                let auto_r = Rect {
-                    x: br_bar.x + br_bar.width + 12.0 + (44.0 - auto_sz) * 0.5,
-                    y: br_y + (br_h - auto_sz) * 0.5,
-                    width: auto_sz,
-                    height: auto_sz,
-                };
-                let ra = f.target(
-                    SHADE_ID + 11,
-                    auto_r,
-                    "Adaptive brightness",
-                    interactive,
-                    Role::ToggleButton,
-                );
-                if self.sys.auto_brightness {
-                    f.paint_rect(auto_r, auto_sz * 0.5, p.primary_container.opacity(0.9 * br_a));
-                }
-                f.state_layer(ra, auto_sz * 0.5, p.on_surface.opacity(br_a));
-                let ab_ic = (auto_sz * 0.55).min(24.0);
-                paint_sys_icon(
-                    f,
-                    Rect {
-                        x: auto_r.x + (auto_r.width - ab_ic) * 0.5,
-                        y: auto_r.y + (auto_r.height - ab_ic) * 0.5,
-                        width: ab_ic,
-                        height: ab_ic,
-                    },
-                    SysIcon::AutoBrightness,
-                    if self.sys.auto_brightness {
-                        p.on_primary_container.opacity(br_a)
+            f.within(phone, |f| {
+                f.within(controls_clip, |f| {
+                    // === UNIFIED CONTINUOUSLY MORPHING HEADER (ZERO BINARY CUT!) ===
+                    let base_ink = if base_light_ink {
+                        Color(0xFF, 0xFF, 0xFF, 255)
                     } else {
-                        p.on_surface_variant.opacity(0.6 * br_a)
-                    },
-                );
-                if ra.clicked {
-                    self.sys.auto_brightness = !self.sys.auto_brightness;
-                    self.trigger_haptic(services::HapticEffect::Click);
-                    let msg = if self.sys.auto_brightness {
-                        if let Some(lux) = self.sys.ambient_lux {
-                            format!("Adaptive brightness on ({:.0} lx)", lux)
+                        Color(0x1B, 0x1B, 0x1F, 255)
+                    };
+                    let hdr_ink = base_ink.mix(p.on_surface, smoothstep(0.04, 0.35, s1));
+                    let clock_x0 = match self.sys.clock_pos {
+                        ClockPos::Left => phone.x + 18.0,
+                        ClockPos::Center => phone.x + phone.width * 0.5 - 26.0,
+                        ClockPos::Right => phone.x + phone.width - 154.0,
+                    };
+                    let clock_x = lerp(clock_x0, phone.x + 18.0, smoothstep(0.0, 0.45, s1));
+                    let clock_y = lerp(phone.y, phone.y + 36.0, s2);
+                    let clock_h = lerp(status_h, 44.0, s2);
+                    let clock_sz = lerp(13.0, 34.0, s2);
+                    let clock_weight = if s2 < 0.35 {
+                        600
+                    } else if s2 < 0.70 {
+                        500
+                    } else {
+                        400
+                    };
+                    let time_str = self.clock.hm();
+                    let mut clock_style = text_style(clock_sz, clock_weight, 0);
+                    let mut clock_bounds = Rect {
+                        x: clock_x,
+                        y: clock_y,
+                        width: 140.0,
+                        height: clock_h,
+                    };
+                    let status_travel = smoothstep(0.0, 1.0, s1);
+                    if let Some(notch) = self.status_notch {
+                        let rest_center = phone.x + notch.x * 0.5;
+                        let shade_center = phone.x
+                            + 18.0
+                            + clock_style.padding
+                            + f.text_width(&time_str, clock_style) * 0.5;
+                        clock_bounds.x = lerp(rest_center, shade_center, status_travel)
+                            - clock_bounds.width * 0.5;
+                        clock_bounds.height = lerp(notch.height, clock_h, status_travel);
+                        clock_style.align = 1;
+                    }
+                    f.styled_text(clock_bounds, &time_str, hdr_ink, clock_style);
+
+                    // Status bar notification icons fade out cleanly as shade opens (s1: 0.0 -> 0.25)
+                    let status_icons_a = 1.0 - smoothstep(0.0, 0.28, s1);
+                    if !self.compact_shade_minimal_status
+                        && status_icons_a > 0.02
+                        && self.sys.clock_pos == ClockPos::Left
+                    {
+                        let mut ix = phone.x + 62.0;
+                        let ic_col = hdr_ink.opacity(status_icons_a);
+                        let unread = self.notifications.iter().filter(|n| !n.snoozed).count();
+                        if self.sys.usb_debugging {
+                            paint_sys_icon(
+                                f,
+                                Rect {
+                                    x: ix,
+                                    y: phone.y + 8.5,
+                                    width: 14.0,
+                                    height: 14.0,
+                                },
+                                SysIcon::Usb,
+                                ic_col,
+                            );
+                            ix += 18.0;
+                        }
+                        if unread > 0 {
+                            paint_sys_icon(
+                                f,
+                                Rect {
+                                    x: ix,
+                                    y: phone.y + 8.5,
+                                    width: 14.0,
+                                    height: 14.0,
+                                },
+                                SysIcon::Bell,
+                                ic_col,
+                            );
+                        }
+                    }
+
+                    // The local date fades in next to clock during s1, then glides cleanly beneath large clock during s2!
+                    let extra_status_alpha = if self.compact_shade_minimal_status {
+                        smoothstep(0.32, 0.88, s2)
+                    } else {
+                        1.0
+                    };
+                    let date_a = smoothstep(0.18, 0.52, s1) * extra_status_alpha;
+                    let date_y = clock_y + lerp(0.0, 46.0, smoothstep(0.0, 0.78, s2));
+                    let date_h = lerp(status_h, 20.0, s2);
+                    if date_a > 0.01 {
+                        let date_x =
+                            lerp(phone.x + 64.0, phone.x + 18.0, smoothstep(0.28, 0.90, s2));
+                        f.styled_text(
+                            Rect {
+                                x: date_x,
+                                y: date_y,
+                                width: 120.0,
+                                height: date_h,
+                            },
+                            &self.clock.date(),
+                            hdr_ink.opacity(date_a),
+                            text_style(13.0, 400, 0),
+                        );
+                    }
+
+                    // "Emergency calls only" fades in right-aligned as QS expands (s2)
+                    let carrier_a = smoothstep(0.32, 0.88, s2);
+                    if carrier_a > 0.01 {
+                        f.styled_text(
+                            Rect {
+                                x: phone.x + phone.width - 170.0,
+                                y: lerp(phone.y + 8.0, phone.y + 46.0, s2),
+                                width: 152.0,
+                                height: 22.0,
+                            },
+                            "Emergency calls only",
+                            p.on_surface.opacity(carrier_a),
+                            text_style(13.0, 400, 2),
+                        );
+                    }
+
+                    // Right status cluster (Battery %, Wi-Fi, Ringer) glides smoothly alongside date row!
+                    let right_y = date_y;
+                    let right_h = date_h;
+                    let right_ic_y = right_y + (right_h - 15.0) * 0.5;
+                    let mut rx = phone.x + phone.width - 18.0;
+                    let pct = format!("{}%", self.sys.battery_level);
+                    rx -= 36.0;
+                    let mut battery_style = text_style(
+                        13.0,
+                        if self.status_notch.is_some() {
+                            600
                         } else {
-                            "Adaptive brightness on".into()
-                        }
-                    } else {
-                        "Adaptive brightness off".into()
-                    };
-                    self.show_toast(&msg, now);
-                }
-            }
-
-            // === UNIFIED MORPHING QS TILE GRID (2x2 COMPACT -> 2x4 EXPANDED + SIDE-BY-SIDE PAGE SWIPE!) ===
-            // Fit both compact rows to the same height. Fade rows out when
-            // the shade edge can no longer fit their minimum height.
-            let row0_y = lerp(phone.y + status_h - 4.0, grid_y, s1);
-            let compact_gap = row_gap * s1;
-            let available = notif_y - row0_y;
-            let per_row = (available - compact_gap) * 0.5;
-            let compact_h = if first_pull {
-                per_row.clamp(QS_MIN_TILE_HEIGHT, tile_h)
-            } else {
-                tile_h
-            };
-            let row1_y = row0_y + compact_h + compact_gap;
-            let (row0_alpha, row1_alpha) = if first_pull {
-                let fade = |space| smoothstep(QS_MIN_TILE_HEIGHT, QS_MIN_TILE_HEIGHT + 8.0, space);
-                (fade(available), fade(per_row))
-            } else {
-                (1.0, 1.0)
-            };
-            let sub_alpha = smoothstep(0.32, 0.88, s2);
-            let bottom4_alpha = smoothstep(0.18, 0.82, s2);
-            let page_count = self.qs_tiles.len().div_ceil(8);
-            let page_f = self.qs_page_anim.value * smoothstep(0.0, 0.25, s2);
-            let qs_covered = s2 > 0.0 && pointer.is_some_and(|[_, y]| y >= notif_y);
-
-            f.without_pointer_input(qs_covered, |f| {
-            let grid_full_h = 4.0 * tile_h + 3.0 * row_gap;
-            let qs_grid_clip = Rect {
-                x: phone.x,
-                y: phone.y + status_h - 4.0,
-                width: phone.width,
-                height: (grid_y + grid_full_h + 10.0 - (phone.y + status_h - 4.0)).max(grid_full_h),
-            };
-            if s2 > 0.45 {
-                self.last_qs_grid_rect = Rect {
-                    height: qs_grid_clip.height.min((notif_y - qs_grid_clip.y).max(0.0)),
-                    ..qs_grid_clip
-                };
-            }
-
-            let all_tiles = self.qs_tiles.clone();
-            f.within(qs_grid_clip, |f| {
-                let p0_dx = -page_f * phone.width;
-                if p0_dx + phone.width > -8.0 && p0_dx < phone.width + 8.0 {
-                    for (idx, &kind) in all_tiles.iter().take(8).enumerate() {
-                        let col = idx % 2;
-                        let row = idx / 2;
-                        let (tile_y, height, alpha) = match row {
-                            0 => (row0_y, compact_h, row0_alpha),
-                            1 => (row1_y, compact_h, row1_alpha),
-                            _ => (grid_y + row as f32 * (tile_h + row_gap), tile_h, bottom4_alpha),
-                        };
-                        if alpha <= 0.01 || height <= 0.0 {
-                            continue;
-                        }
-                        let tr = Rect {
-                            x: phone.x + pad + col as f32 * (tile_w + col_gap) + p0_dx,
-                            y: tile_y,
-                            width: tile_w,
-                            height,
-                        };
-                        let interactive = alpha > 0.45 && height >= 44.0 && page_f < 0.55;
-                        self.render_qs_tile(
-                            f,
-                            SHADE_ID + 30 + idx as u64,
-                            tr,
-                            tile_radius.min(height * 0.5),
-                            kind,
-                            sub_alpha,
-                            alpha,
-                            interactive,
-                            now,
-                        );
-                    }
-                }
-
-                for (page, tiles) in all_tiles.chunks(8).enumerate().skip(1) {
-                    let dx = (page as f32 - page_f) * phone.width;
-                    if s2 <= 0.15 || dx >= phone.width + 8.0 || dx + phone.width <= -8.0 {
-                        continue;
-                    }
-                    for (idx, &kind) in tiles.iter().enumerate() {
-                        let col = idx % 2;
-                        let row = idx / 2;
-                        let alpha = bottom4_alpha;
-                        if alpha <= 0.01 {
-                            continue;
-                        }
-                        let tr = Rect {
-                            x: phone.x + pad + col as f32 * (tile_w + col_gap) + dx,
-                            y: grid_y + row as f32 * (tile_h + row_gap),
-                            width: tile_w,
-                            height: tile_h,
-                        };
-                        let interactive = alpha > 0.45 && (page_f - page as f32).abs() <= 0.55;
-                        self.render_qs_tile(
-                            f,
-                            SHADE_ID + 50 + idx as u64 + (page as u64 - 1) * 8,
-                            tr,
-                            tile_radius,
-                            kind,
-                            sub_alpha,
-                            alpha,
-                            interactive,
-                            now,
-                        );
-                    }
-                }
-            });
-
-            // === EXPANDED QS META ROW & FOOTER (smoothly rise & fade in as s2: 0.4 -> 1.0) ===
-            let meta_a = smoothstep(0.42, 0.94, s2);
-            if meta_a > 0.01 {
-                let meta_dy = (1.0 - s2) * 20.0;
-                let meta_y = grid_y + 4.0 * (tile_h + row_gap) + 10.0 + meta_dy;
-                f.styled_text(
-                    Rect {
-                        x: phone.x + 18.0,
-                        y: meta_y,
-                        width: 170.0,
-                        height: 24.0,
-                    },
-                    "13 (TQ3A.230901.001)",
-                    p.on_surface_variant.opacity(meta_a),
-                    text_style(12.5, 400, 0),
-                );
-                // Page switcher dots
-                let dots_hit = Rect {
-                    x: phone.x + phone.width * 0.5 - 30.0,
-                    y: meta_y - 4.0,
-                    width: 60.0,
-                    height: 32.0,
-                };
-                if page_count > 1 && let Some(next_pg) = f.page_indicator(
-                    SHADE_ID + 15,
-                    dots_hit,
-                    page_count,
-                    page_f,
-                    PageIndicatorOptions {
-                        dot_size: 6.0,
-                        gap: 14.0,
-                        active_color: Some(p.primary.opacity(meta_a)),
-                        inactive_color: Some(p.on_surface_variant.opacity(0.45 * meta_a)),
-                        interactive: meta_a > 0.5,
-                    },
-                ) {
-                    self.qs_page = next_pg;
-                    self.qs_page_anim.set(self.qs_page as f32, now, 0.24, 0.24);
-                }
-
-                // Generous 44×44dp Edit Pencil button clear of right EdgeBack strip -> 280ms Circular Reveal!
-                let edit_r = Rect {
-                    x: phone.x + phone.width - 58.0,
-                    y: meta_y - 10.0,
-                    width: 44.0,
-                    height: 44.0,
-                };
-                if meta_a > 0.5 {
-                    self.last_qs_edit_btn = edit_r;
-                }
-                let re = f.target(
-                    SHADE_ID + 16,
-                    edit_r,
-                    "Edit tiles",
-                    meta_a > 0.5,
-                    Role::Button,
-                );
-                f.state_layer(re, 22.0, p.on_surface.opacity(meta_a));
-                paint_sys_icon(f, edit_r.inset(12.0), SysIcon::Edit, p.on_surface.opacity(meta_a));
-                if re.clicked {
-                    self.qs_edit_open = true;
-                    self.qs_edit_scroll = 0.0;
-                    self.qs_edit_last_frame = None;
-                    self.qs_edit_origin = [
-                        edit_r.x + edit_r.width * 0.5,
-                        edit_r.y + edit_r.height * 0.5,
-                    ];
-                    self.qs_edit_anim.snap(0.0);
-                    self.qs_edit_anim.set(1.0, now, 0.28, 0.24);
-                }
-
-                // Tap blank area between tiles and footer to collapse back to Shade
-                let collapse_area = Rect {
-                    x: phone.x,
-                    y: meta_y + 32.0,
-                    width: phone.width,
-                    height: (phone.y + phone.height - 96.0 - (meta_y + 32.0)).max(24.0),
-                };
-                let rc = f.target(
-                    SHADE_ID + 17,
-                    collapse_area,
-                    "Collapse QS",
-                    meta_a > 0.6,
-                    Role::Button,
-                );
-                if rc.clicked {
-                    self.settle_shade(1, now);
-                }
-
-                // Bottom Footer Action Bar ("1 app is active >", Settings gear circle, #435E91 Power circle)
-                let foot_y = phone.y + phone.height - 64.0 + (1.0 - s2) * 28.0;
-                let foot_pill_w = phone.width - pad * 2.0 - 104.0;
-                let active_pill = Rect {
-                    x: phone.x + pad,
-                    y: foot_y,
-                    width: foot_pill_w.max(140.0),
-                    height: 44.0,
-                };
-                let r_act = f.target(
-                    SHADE_ID + 20,
-                    active_pill,
-                    "Active apps",
-                    meta_a > 0.5,
-                    Role::Button,
-                );
-                f.paint_rect(active_pill, 22.0, p.card_elevated.opacity(meta_a));
-                f.state_layer(r_act, 22.0, p.on_surface.opacity(meta_a));
-                paint_sys_icon(
-                    f,
-                    Rect {
-                        x: active_pill.x + 14.0,
-                        y: active_pill.y + 12.0,
-                        width: 20.0,
-                        height: 20.0,
-                    },
-                    SysIcon::Info,
-                    p.on_surface.opacity(meta_a),
-                );
-                let shiraz_active_count = usize::from(self.sys.shiraz_enabled)
-                    + self.sys.shiraz.running_packages.len();
-                let total_active = self.active_bg_apps.len() + shiraz_active_count;
-                let active_lbl = match total_active {
-                    0 => "No apps active".to_owned(),
-                    1 => "1 app is active".to_owned(),
-                    n => format!("{n} apps are active"),
-                };
-                f.styled_text(
-                    Rect {
-                        x: active_pill.x + 44.0,
-                        y: active_pill.y,
-                        width: active_pill.width - 74.0,
-                        height: 44.0,
-                    },
-                    &active_lbl,
-                    p.on_surface.opacity(meta_a),
-                    text_style(13.5, 400, 0),
-                );
-                paint_sys_icon(
-                    f,
-                    Rect {
-                        x: active_pill.x + active_pill.width - 30.0,
-                        y: active_pill.y + 14.0,
-                        width: 16.0,
-                        height: 16.0,
-                    },
-                    SysIcon::ChevronRight,
-                    p.on_surface.opacity(meta_a),
-                );
-                if r_act.clicked {
-                    self.active_apps_open = true;
-                }
-
-                // Settings gear circle
-                let set_btn = Rect {
-                    x: active_pill.x + active_pill.width + 10.0,
-                    y: foot_y,
-                    width: 44.0,
-                    height: 44.0,
-                };
-                let r_set = f.target(
-                    SHADE_ID + 21,
-                    set_btn,
-                    "Open Settings",
-                    meta_a > 0.5,
-                    Role::Button,
-                );
-                f.paint_rect(set_btn, 22.0, p.card_elevated.opacity(meta_a));
-                f.state_layer(r_set, 22.0, p.on_surface.opacity(meta_a));
-                paint_sys_icon(
-                    f,
-                    set_btn.inset(12.0),
-                    SysIcon::Settings,
-                    p.on_surface.opacity(meta_a),
-                );
-                if r_set.clicked {
-                    self.settings_app
-                        .navigate(settings::SettingsPage::Home, now);
-                    self.open_app(AppId::Settings, now);
-                }
-
-                // Power button circle (#435E91)
-                let pwr_btn = Rect {
-                    x: set_btn.x + 52.0,
-                    y: foot_y,
-                    width: 44.0,
-                    height: 44.0,
-                };
-                let r_pwr = f.target(
-                    SHADE_ID + 22,
-                    pwr_btn,
-                    "Power menu",
-                    meta_a > 0.5,
-                    Role::Button,
-                );
-                f.paint_rect(pwr_btn, 22.0, p.primary.opacity(meta_a));
-                f.state_layer(r_pwr, 22.0, p.on_primary.opacity(meta_a));
-                paint_sys_icon(
-                    f,
-                    pwr_btn.inset(12.0),
-                    SysIcon::Power,
-                    p.on_primary.opacity(meta_a),
-                );
-                if r_pwr.clicked {
-                    self.power_open = true;
-                    self.power_anim.set(1.0, now, 0.24, 0.18);
-                }
-            }
-            });
-        });
-
-            let notif_a = smoothstep(0.43, 0.88, s1);
-            if notif_a > 0.01 && notif_y < phone_bottom {
-                let notif_h = (phone_bottom - notif_y - 36.0).max(120.0);
-                let notif_area = Rect {
-                    x: phone.x,
-                    y: notif_y,
-                    width: phone.width,
-                    height: notif_h,
-                };
-                if s2 < 0.45 {
-                    self.last_notif_container = notif_area;
-                }
-                if notif_a < 0.999 {
-                    f.push_layer(phone, notif_a);
-                }
-                if !first_pull {
-                    // As expanded QS collapses, the opaque sheet covers the rows behind it.
-                    paint_asym_rect(
-                        f,
-                        Rect { height: phone_bottom - notif_y, ..notif_area },
-                        28.0,
-                        0.0,
-                        sheet_surface,
+                            500
+                        },
+                        2,
                     );
-                }
-                f.without_pointer_input(s2 > 0.35 || s1 < 0.65, |f| {
-                    self.render_notifications_list(f, notif_area, now);
-                });
-                if notif_a < 0.999 {
-                    f.pop_layer();
-                }
-            }
+                    let mut battery_bounds = Rect {
+                        x: rx,
+                        y: right_y,
+                        width: 36.0,
+                        height: right_h,
+                    };
+                    if let Some(notch) = self.status_notch {
+                        let rest_center = phone.x + (notch.x + notch.width + phone.width) * 0.5;
+                        let shade_center = rx + battery_bounds.width
+                            - battery_style.padding
+                            - f.text_width(&pct, battery_style) * 0.5;
+                        battery_bounds.x = lerp(rest_center, shade_center, status_travel)
+                            - battery_bounds.width * 0.5;
+                        battery_bounds.height = lerp(notch.height, right_h, status_travel);
+                        battery_style.align = 1;
+                    }
+                    f.styled_text(battery_bounds, &pct, hdr_ink, battery_style);
+                    if let Some(icon) = self.status_network_icon() {
+                        rx -= 22.0;
+                        paint_sys_icon(
+                            f,
+                            Rect {
+                                x: rx,
+                                y: right_ic_y,
+                                width: 15.0,
+                                height: 15.0,
+                            },
+                            icon,
+                            hdr_ink,
+                        );
+                    }
+                    if extra_status_alpha > 0.01 {
+                        rx -= 22.0;
+                        paint_sys_icon(
+                            f,
+                            Rect {
+                                x: rx,
+                                y: right_ic_y,
+                                width: 15.0,
+                                height: 15.0,
+                            },
+                            match self.sys.ringer_mode {
+                                RingerMode::Vibrate => SysIcon::Vibrate,
+                                RingerMode::Silent => SysIcon::Silent,
+                                RingerMode::Ring => SysIcon::Ring,
+                            },
+                            hdr_ink.opacity(extra_status_alpha),
+                        );
+                    }
 
-            // Bottom close-shade pill bar (fades smoothly during s2; dragging up ANYWHERE closes too!)
-            let close_a = smoothstep(0.25, 0.75, s1) * (1.0 - smoothstep(0.0, 0.45, s2));
-            if close_a > 0.02 {
-                let close_hit = Rect {
-                    x: phone.x,
-                    y: phone.y + phone.height - 32.0,
-                    width: phone.width,
-                    height: 32.0,
+                    // A header tap toggles the two open shade stages.
+                    let hdr_hit = Rect {
+                        x: phone.x,
+                        y: phone.y,
+                        width: phone.width,
+                        height: status_h + 4.0,
+                    };
+                    let hdr_r = f.target(
+                        SHADE_ID + 1,
+                        hdr_hit,
+                        "Notification shade header",
+                        true,
+                        Role::Button,
+                    );
+                    if hdr_r.clicked {
+                        self.tap_shade_header(now);
+                    }
+
+                    // === UNIFIED MORPHING LAYOUT METRICS (ZERO OVERLAP AT EVERY s2 IN 0.0..=1.0!) ===
+                    let grid_y = lerp(
+                        phone.y + status_h + 12.0,
+                        phone.y + QS_EXPANDED_GRID_TOP,
+                        s2,
+                    );
+                    // Compact tiles are pills. Expanded tiles grow to fit the subtitle
+                    // while keeping nearly the same corner radius.
+                    let tile_h = lerp(QS_COMPACT_TILE_HEIGHT, 78.0, s2);
+                    let tile_radius = lerp(29.0, 28.0, s2);
+                    // === BRIGHTNESS PILL SLIDER + AUTO BUTTON (AOSP QSAnimator ALPHA_IN + vertical slide-in) ===
+                    let br_slot_top = date_y + date_h + 10.0;
+                    let br_slot_h = (grid_y - 14.0 - br_slot_top).max(0.0);
+                    let br_a = motion::alpha_in(((s2 - 0.24) / 0.76).clamp(0.0, 1.0));
+                    let auto_sz = 44.0_f32.min(br_slot_h);
+                    let br_h = br_slot_h.clamp(0.0, 48.0);
+                    let br_settle_dy = (1.0 - s2) * (br_h * 0.25);
+                    let br_y = br_slot_top + (br_slot_h - br_h) * 0.5 + br_settle_dy;
+                    let br_bar = Rect {
+                        x: phone.x + pad,
+                        y: br_y,
+                        width: phone.width - pad * 2.0 - 44.0 - 12.0,
+                        height: br_h,
+                    };
+                    // Paint through the fade even after the controls are too small to touch.
+                    if br_a > 0.0 && br_h > 0.0 {
+                        let interactive = s2 > 0.45 && br_h >= 12.0;
+                        if interactive {
+                            self.last_brightness_rect = Rect {
+                                x: br_bar.x,
+                                y: br_bar.y - 4.0,
+                                width: br_bar.width,
+                                height: br_bar.height + 8.0,
+                            };
+                        }
+                        let _br_r = f.target(
+                            SHADE_ID + 10,
+                            br_bar,
+                            "Screen brightness",
+                            interactive,
+                            Role::Slider,
+                        );
+                        let br_rad = br_h * 0.5;
+                        // Thin inactive track
+                        let track_h = br_h.min(6.0);
+                        f.paint_rect(
+                            Rect {
+                                x: br_bar.x + br_rad,
+                                y: br_bar.y + (br_h - track_h) * 0.5,
+                                width: (br_bar.width - br_rad).max(0.0),
+                                height: track_h,
+                            },
+                            track_h * 0.5,
+                            p.card_pure.opacity(br_a),
+                        );
+                        // Active pill fill
+                        let fill_w = (br_bar.width * self.sys.brightness).clamp(br_h, br_bar.width);
+                        f.paint_rect(
+                            Rect {
+                                width: fill_w,
+                                ..br_bar
+                            },
+                            br_rad,
+                            p.primary.opacity(br_a),
+                        );
+                        let sun_sz = (br_h * 0.42).min(20.0);
+                        paint_sys_icon(
+                            f,
+                            Rect {
+                                x: br_bar.x + fill_w - sun_sz - 12.0,
+                                y: br_bar.y + (br_h - sun_sz) * 0.5,
+                                width: sun_sz,
+                                height: sun_sz,
+                            },
+                            SysIcon::Sun,
+                            p.on_primary.opacity(br_a),
+                        );
+                        // Auto brightness button
+                        let auto_r = Rect {
+                            x: br_bar.x + br_bar.width + 12.0 + (44.0 - auto_sz) * 0.5,
+                            y: br_y + (br_h - auto_sz) * 0.5,
+                            width: auto_sz,
+                            height: auto_sz,
+                        };
+                        let ra = f.target(
+                            SHADE_ID + 11,
+                            auto_r,
+                            "Adaptive brightness",
+                            interactive,
+                            Role::ToggleButton,
+                        );
+                        if self.sys.auto_brightness {
+                            f.paint_rect(
+                                auto_r,
+                                auto_sz * 0.5,
+                                p.primary_container.opacity(0.9 * br_a),
+                            );
+                        }
+                        f.state_layer(ra, auto_sz * 0.5, p.on_surface.opacity(br_a));
+                        let ab_ic = (auto_sz * 0.55).min(24.0);
+                        paint_sys_icon(
+                            f,
+                            Rect {
+                                x: auto_r.x + (auto_r.width - ab_ic) * 0.5,
+                                y: auto_r.y + (auto_r.height - ab_ic) * 0.5,
+                                width: ab_ic,
+                                height: ab_ic,
+                            },
+                            SysIcon::AutoBrightness,
+                            if self.sys.auto_brightness {
+                                p.on_primary_container.opacity(br_a)
+                            } else {
+                                p.on_surface_variant.opacity(0.6 * br_a)
+                            },
+                        );
+                        if ra.clicked {
+                            self.sys.auto_brightness = !self.sys.auto_brightness;
+                            self.trigger_haptic(services::HapticEffect::Click);
+                            let msg = if self.sys.auto_brightness {
+                                if let Some(lux) = self.sys.ambient_lux {
+                                    format!("Adaptive brightness on ({:.0} lx)", lux)
+                                } else {
+                                    "Adaptive brightness on".into()
+                                }
+                            } else {
+                                "Adaptive brightness off".into()
+                            };
+                            self.show_toast(&msg, now);
+                        }
+                    }
+
+                    // === UNIFIED MORPHING QS TILE GRID (2x2 COMPACT -> 2x4 EXPANDED + SIDE-BY-SIDE PAGE SWIPE!) ===
+                    // Compress the tiles during the initial pull. Once they reach their
+                    // minimum height, let the sheet pass in front of them.
+                    let (row0_y, compact_h, compact_gap, row0_alpha, row1_alpha) =
+                        if dismissing_shade {
+                            let compression = ((1.0 - s1) / 0.36).clamp(0.0, 1.0);
+                            let height = lerp(tile_h, QS_MIN_TILE_HEIGHT, compression);
+                            let alpha = smoothstep(0.12, 0.58, s1);
+                            (grid_y - 12.0 * compression, height, row_gap, alpha, alpha)
+                        } else {
+                            let row0_y = lerp(phone.y + status_h - 4.0, grid_y, s1);
+                            let gap = row_gap * s1;
+                            let available = notif_y - row0_y;
+                            let per_row = (available - gap) * 0.5;
+                            if first_pull {
+                                let fade = |space| {
+                                    smoothstep(QS_MIN_TILE_HEIGHT, QS_MIN_TILE_HEIGHT + 8.0, space)
+                                };
+                                (
+                                    row0_y,
+                                    per_row.clamp(QS_MIN_TILE_HEIGHT, tile_h),
+                                    gap,
+                                    fade(available),
+                                    fade(per_row),
+                                )
+                            } else {
+                                (row0_y, tile_h, gap, 1.0, 1.0)
+                            }
+                        };
+                    let row1_y = row0_y + compact_h + compact_gap;
+                    let sub_alpha = motion::qs_secondary_label_alpha(s2);
+                    let page_count = self.qs_tiles.len().div_ceil(8);
+                    let page_f = self.qs_page_anim.value * smoothstep(0.0, 0.25, s2);
+                    let qs_covered = (s2 > 0.0 || dismissing_shade)
+                        && pointer.is_some_and(|[_, y]| y >= notif_y);
+
+                    f.without_pointer_input(qs_covered, |f| {
+                        let grid_full_h = 4.0 * tile_h + 3.0 * row_gap;
+                        let qs_grid_clip = Rect {
+                            x: phone.x,
+                            y: phone.y + status_h - 4.0,
+                            width: phone.width,
+                            height: (grid_y + grid_full_h + 10.0 - (phone.y + status_h - 4.0))
+                                .max(grid_full_h),
+                        };
+                        if s2 > 0.45 {
+                            self.last_qs_grid_rect = Rect {
+                                height: qs_grid_clip
+                                    .height
+                                    .min((notif_y - qs_grid_clip.y).max(0.0)),
+                                ..qs_grid_clip
+                            };
+                        }
+
+                        let all_tiles = self.qs_tiles.clone();
+                        f.within(qs_grid_clip, |f| {
+                            let p0_dx = -page_f * phone.width;
+                            if p0_dx + phone.width > -8.0 && p0_dx < phone.width + 8.0 {
+                                for (idx, &kind) in all_tiles.iter().take(8).enumerate() {
+                                    let col = idx % 2;
+                                    let row = idx / 2;
+                                    let (tile_y, height, alpha) = match row {
+                                        0 => (row0_y, compact_h, row0_alpha),
+                                        1 => (row1_y, compact_h, row1_alpha),
+                                        _ => {
+                                            // AOSP QSAnimator phantom vertical rise + row-staggered reveal.
+                                            let phantom_dy =
+                                                -(1.0 - s2) * ((row - 1) as f32) * 14.0;
+                                            (
+                                                grid_y
+                                                    + row as f32 * (tile_h + row_gap)
+                                                    + phantom_dy,
+                                                tile_h,
+                                                motion::qs_row_alpha(row, s2),
+                                            )
+                                        }
+                                    };
+                                    if alpha <= 0.01 || height <= 0.0 {
+                                        continue;
+                                    }
+                                    let tr = Rect {
+                                        x: phone.x + pad + col as f32 * (tile_w + col_gap) + p0_dx,
+                                        y: tile_y,
+                                        width: tile_w,
+                                        height,
+                                    };
+                                    let interactive =
+                                        alpha > 0.45 && height >= 44.0 && page_f < 0.55;
+                                    self.render_qs_tile(
+                                        f,
+                                        SHADE_ID + 30 + idx as u64,
+                                        tr,
+                                        tile_radius.min(height * 0.5),
+                                        kind,
+                                        sub_alpha,
+                                        alpha,
+                                        interactive,
+                                        now,
+                                    );
+                                }
+                            }
+
+                            for (page, tiles) in all_tiles.chunks(8).enumerate().skip(1) {
+                                let dx = (page as f32 - page_f) * phone.width;
+                                if s2 <= 0.15 || dx >= phone.width + 8.0 || dx + phone.width <= -8.0
+                                {
+                                    continue;
+                                }
+                                for (idx, &kind) in tiles.iter().enumerate() {
+                                    let col = idx % 2;
+                                    let row = idx / 2;
+                                    let alpha = motion::qs_row_alpha(row.max(2), s2);
+                                    if alpha <= 0.01 {
+                                        continue;
+                                    }
+                                    let phantom_dy =
+                                        -(1.0 - s2) * (row.saturating_sub(1) as f32) * 14.0;
+                                    let tr = Rect {
+                                        x: phone.x + pad + col as f32 * (tile_w + col_gap) + dx,
+                                        y: grid_y + row as f32 * (tile_h + row_gap) + phantom_dy,
+                                        width: tile_w,
+                                        height: tile_h,
+                                    };
+                                    let interactive =
+                                        alpha > 0.45 && (page_f - page as f32).abs() <= 0.55;
+                                    self.render_qs_tile(
+                                        f,
+                                        SHADE_ID + 50 + idx as u64 + (page as u64 - 1) * 8,
+                                        tr,
+                                        tile_radius,
+                                        kind,
+                                        sub_alpha,
+                                        alpha,
+                                        interactive,
+                                        now,
+                                    );
+                                }
+                            }
+                        });
+
+                        // === EXPANDED QS META ROW & FOOTER (AOSP ALPHA_IN late reveal as s2: 0.44 -> 1.0) ===
+                        let meta_a = motion::alpha_in(((s2 - 0.44) / 0.56).clamp(0.0, 1.0));
+                        if meta_a > 0.01 {
+                            let meta_dy = (1.0 - s2) * 20.0;
+                            let meta_y = grid_y + 4.0 * (tile_h + row_gap) + 10.0 + meta_dy;
+                            f.styled_text(
+                                Rect {
+                                    x: phone.x + 18.0,
+                                    y: meta_y,
+                                    width: 170.0,
+                                    height: 24.0,
+                                },
+                                settings::OS_VERSION_LABEL,
+                                p.on_surface_variant.opacity(meta_a),
+                                text_style(12.5, 400, 0),
+                            );
+                            // Page switcher dots
+                            let dots_hit = Rect {
+                                x: phone.x + phone.width * 0.5 - 30.0,
+                                y: meta_y - 4.0,
+                                width: 60.0,
+                                height: 32.0,
+                            };
+                            if page_count > 1
+                                && let Some(next_pg) = f.page_indicator(
+                                    SHADE_ID + 15,
+                                    dots_hit,
+                                    page_count,
+                                    page_f,
+                                    PageIndicatorOptions {
+                                        dot_size: 6.0,
+                                        gap: 14.0,
+                                        active_color: Some(p.primary.opacity(meta_a)),
+                                        inactive_color: Some(
+                                            p.on_surface_variant.opacity(0.45 * meta_a),
+                                        ),
+                                        interactive: meta_a > 0.5,
+                                    },
+                                )
+                            {
+                                self.qs_page = next_pg;
+                                self.qs_page_anim.set(self.qs_page as f32, now, 0.24, 0.24);
+                            }
+
+                            // Keep the reveal centered on the Edit button.
+                            let edit_r = Rect {
+                                x: phone.x + phone.width - 58.0,
+                                y: meta_y - 10.0,
+                                width: 44.0,
+                                height: 44.0,
+                            };
+                            if meta_a > 0.5 {
+                                self.last_qs_edit_btn = edit_r;
+                            }
+                            let re = f.target(
+                                SHADE_ID + 16,
+                                edit_r,
+                                "Edit tiles",
+                                meta_a > 0.5,
+                                Role::Button,
+                            );
+                            f.state_layer(re, 22.0, p.on_surface.opacity(meta_a));
+                            paint_sys_icon(
+                                f,
+                                edit_r.inset(12.0),
+                                SysIcon::Edit,
+                                p.on_surface.opacity(meta_a),
+                            );
+                            if re.clicked {
+                                self.qs_edit_open = true;
+                                self.qs_edit_scroll = 0.0;
+                                self.qs_edit_reorder.clear();
+                                self.qs_edit_last_frame = None;
+                                self.qs_edit_origin = [
+                                    edit_r.x + edit_r.width * 0.5,
+                                    edit_r.y + edit_r.height * 0.5,
+                                ];
+                                self.qs_edit_anim.snap(0.0);
+                                self.qs_edit_anim.set(
+                                    1.0,
+                                    now,
+                                    qs_editor::REVEAL_DURATION,
+                                    qs_editor::REVEAL_DURATION,
+                                );
+                            }
+
+                            // Tap blank area between tiles and footer to collapse back to Shade
+                            let collapse_area = Rect {
+                                x: phone.x,
+                                y: meta_y + 32.0,
+                                width: phone.width,
+                                height: (phone.y + phone.height - 96.0 - (meta_y + 32.0)).max(24.0),
+                            };
+                            let rc = f.target(
+                                SHADE_ID + 17,
+                                collapse_area,
+                                "Collapse QS",
+                                meta_a > 0.6,
+                                Role::Button,
+                            );
+                            if rc.clicked {
+                                self.settle_shade(1, now);
+                            }
+
+                            // Bottom Footer Action Bar ("1 app is active >", Settings gear circle, #435E91 Power circle)
+                            let foot_y = phone.y + phone.height - 64.0 + (1.0 - s2) * 28.0;
+                            let foot_pill_w = phone.width - pad * 2.0 - 104.0;
+                            let active_pill = Rect {
+                                x: phone.x + pad,
+                                y: foot_y,
+                                width: foot_pill_w.max(140.0),
+                                height: 44.0,
+                            };
+                            let r_act = f.target(
+                                SHADE_ID + 20,
+                                active_pill,
+                                "Active apps",
+                                meta_a > 0.5,
+                                Role::Button,
+                            );
+                            if !self.active_apps_open && self.active_apps_anim.value <= 0.0 {
+                                f.paint_rect(active_pill, 22.0, p.card_elevated.opacity(meta_a));
+                                f.state_layer(r_act, 22.0, p.on_surface.opacity(meta_a));
+                                self.paint_active_apps_pill(
+                                    f,
+                                    active_pill,
+                                    p.on_surface.opacity(meta_a),
+                                );
+                            }
+                            if r_act.clicked {
+                                self.active_apps_origin = active_pill;
+                                self.active_apps_open = true;
+                                self.active_apps_anim.set(1.0, now, 0.36, 0.30);
+                            }
+
+                            // Settings gear circle
+                            let set_btn = Rect {
+                                x: active_pill.x + active_pill.width + 10.0,
+                                y: foot_y,
+                                width: 44.0,
+                                height: 44.0,
+                            };
+                            let r_set = f.target(
+                                SHADE_ID + 21,
+                                set_btn,
+                                "Open Settings",
+                                meta_a > 0.5,
+                                Role::Button,
+                            );
+                            let gear_launching = matches!(
+                                self.app_transition,
+                                AppTransition::Opening {
+                                    shade_tile: Some(SurfaceLaunchOrigin {
+                                        icon: Some(SysIcon::Settings),
+                                        ..
+                                    }),
+                                    ..
+                                }
+                            );
+                            if !gear_launching {
+                                f.paint_rect(set_btn, 22.0, p.card_elevated.opacity(meta_a));
+                                f.state_layer(r_set, 22.0, p.on_surface.opacity(meta_a));
+                                paint_sys_icon(
+                                    f,
+                                    set_btn.inset(12.0),
+                                    SysIcon::Settings,
+                                    p.on_surface.opacity(meta_a),
+                                );
+                            }
+                            if r_set.clicked {
+                                self.open_settings_from_qs(
+                                    settings::SettingsPage::Home,
+                                    SurfaceLaunchOrigin {
+                                        bounds: set_btn,
+                                        radius: 22.0,
+                                        color: p.card_elevated,
+                                        icon: Some(SysIcon::Settings),
+                                    },
+                                    now,
+                                );
+                            }
+
+                            // Power button circle (#435E91)
+                            let pwr_btn = Rect {
+                                x: set_btn.x + 52.0,
+                                y: foot_y,
+                                width: 44.0,
+                                height: 44.0,
+                            };
+                            let r_pwr = f.target(
+                                SHADE_ID + 22,
+                                pwr_btn,
+                                "Power menu",
+                                meta_a > 0.5,
+                                Role::Button,
+                            );
+                            f.paint_rect(pwr_btn, 22.0, p.primary.opacity(meta_a));
+                            f.state_layer(r_pwr, 22.0, p.on_primary.opacity(meta_a));
+                            paint_sys_icon(
+                                f,
+                                pwr_btn.inset(12.0),
+                                SysIcon::Power,
+                                p.on_primary.opacity(meta_a),
+                            );
+                            if r_pwr.clicked {
+                                self.power_open = true;
+                                self.power_anim.set(1.0, now, 0.24, 0.18);
+                            }
+                        }
+                    });
+                });
+
+                let notif_a = if dismissing_shade {
+                    close_alpha
+                } else {
+                    motion::shade_content_alpha(s1)
                 };
-                let r_close = f.target(
-                    SHADE_ID + 26,
-                    close_hit,
-                    "Close shade",
-                    close_a > 0.5,
-                    Role::Button,
-                );
-                f.paint_rect(
-                    Rect {
-                        x: phone.x + phone.width * 0.5 - 48.0,
-                        y: phone.y + phone.height - 14.0,
-                        width: 96.0,
-                        height: 4.0,
-                    },
-                    2.0,
-                    p.on_surface.opacity(0.65 * close_a),
-                );
-                if r_close.clicked {
-                    self.shade_stage = 0;
-                    self.shade_anim.set(0.0, now, 0.26, 0.20);
+                if (dismissing_shade || notif_a > 0.01) && notif_y < phone_bottom {
+                    let notif_h = (phone_bottom - notif_y - 36.0).max(120.0);
+                    let notif_area = Rect {
+                        x: phone.x,
+                        y: notif_y,
+                        width: phone.width,
+                        height: notif_h,
+                    };
+                    if s2 < 0.45 {
+                        self.last_notif_container = notif_area;
+                    }
+                    if notif_a < 0.999 {
+                        f.push_layer(phone, notif_a);
+                    }
+                    if !first_pull || dismissing_shade {
+                        // Composite the sheet and its cards together during the close fade.
+                        paint_asym_rect(
+                            f,
+                            Rect {
+                                height: phone_bottom - notif_y,
+                                ..notif_area
+                            },
+                            28.0,
+                            0.0,
+                            sheet_surface,
+                        );
+                    }
+                    f.without_pointer_input(s2 > 0.35 || s1 < 0.65, |f| {
+                        self.render_notifications_list(f, notif_area, now);
+                    });
+                    if notif_a < 0.999 {
+                        f.pop_layer();
+                    }
                 }
-            }
-        });
+
+                // Bottom close-shade pill bar (fades smoothly during s2; dragging up ANYWHERE closes too!)
+                let close_a = smoothstep(0.25, 0.75, s1) * (1.0 - smoothstep(0.0, 0.45, s2));
+                if close_a > 0.02 {
+                    let close_hit = Rect {
+                        x: phone.x,
+                        y: phone.y + phone.height - 32.0,
+                        width: phone.width,
+                        height: 32.0,
+                    };
+                    let r_close = f.target(
+                        SHADE_ID + 26,
+                        close_hit,
+                        "Close shade",
+                        close_a > 0.5,
+                        Role::Button,
+                    );
+                    f.paint_rect(
+                        Rect {
+                            x: phone.x + phone.width * 0.5 - 48.0,
+                            y: phone.y + phone.height - 14.0,
+                            width: 96.0,
+                            height: 4.0,
+                        },
+                        2.0,
+                        p.on_surface.opacity(0.65 * close_a),
+                    );
+                    if r_close.clicked {
+                        self.shade_stage = 0;
+                        self.shade_anim.set(0.0, now, 0.26, 0.20);
+                    }
+                }
+            });
         });
 
         // Circular reveal overlay for QS Tile Editor (`strip-notification-edit.png`), clipped to phone!
@@ -10053,8 +13250,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             bool,
         ) = match kind {
             QsTileKind::Wifi | QsTileKind::Bluetooth => {
-                let unavailable = if kind == QsTileKind::Wifi { !self.sys.wifi_available }
-                    else { !self.sys.bluetooth_available };
+                let unavailable = if kind == QsTileKind::Wifi {
+                    !self.sys.wifi_available
+                } else {
+                    !self.sys.bluetooth_available
+                };
                 let (title, subtitle, icon, active) = self.qs_tile_meta(kind);
                 (title, subtitle, icon, active, unavailable, false)
             }
@@ -10166,7 +13366,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             ),
             QsTileKind::ScreenRecord => (
                 "Screen record".into(),
-                if self.sys.screen_record { "Recording" } else { "Start" }.into(),
+                if self.sys.screen_record {
+                    "Recording"
+                } else {
+                    "Start"
+                }
+                .into(),
                 SysIcon::ScreenRecord,
                 self.sys.screen_record,
                 false,
@@ -10182,7 +13387,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             ),
             QsTileKind::CameraAccess => (
                 "Camera access".into(),
-                if self.sys.camera_access { "Available" } else { "Blocked" }.into(),
+                if self.sys.camera_access {
+                    "Available"
+                } else {
+                    "Blocked"
+                }
+                .into(),
                 SysIcon::Camera,
                 self.sys.camera_access,
                 false,
@@ -10190,7 +13400,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             ),
             QsTileKind::MicAccess => (
                 "Mic access".into(),
-                if self.sys.mic_access { "Available" } else { "Blocked" }.into(),
+                if self.sys.mic_access {
+                    "Available"
+                } else {
+                    "Blocked"
+                }
+                .into(),
                 SysIcon::Mic,
                 self.sys.mic_access,
                 false,
@@ -10240,14 +13455,26 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         .opacity(tile_alpha);
 
         if interactive {
+            let tile = SurfaceLaunchOrigin {
+                bounds: rect,
+                radius,
+                color: bg,
+                icon: None,
+            };
             match kind {
-                QsTileKind::Wifi => self.last_radio_tile_rects[0] = Some(rect),
-                QsTileKind::Bluetooth => self.last_radio_tile_rects[1] = Some(rect),
+                QsTileKind::Wifi => self.last_radio_tiles[0] = Some(tile),
+                QsTileKind::Bluetooth => self.last_radio_tiles[1] = Some(tile),
                 _ => {}
             }
         }
 
-        let r = f.target(id, rect, &title, interactive && !unavailable, Role::ToggleButton);
+        let r = f.target(
+            id,
+            rect,
+            &title,
+            interactive && !unavailable,
+            Role::ToggleButton,
+        );
         f.paint_rect(rect, radius, bg);
         f.state_layer(r, radius, fg);
 
@@ -10378,15 +13605,29 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let n = &self.notifications[idx];
         match self.gesture {
             ActiveGesture::NotifSwipe {
-                notif_id,
-                offset_x,
-                ..
+                notif_id, offset_x, ..
             } if notif_id == n.id => offset_x,
             _ => self
                 .preview_notif_swipe
                 .filter(|(id, _)| *id == n.id)
                 .map_or(n.swipe_anim.value, |(_, dx)| dx),
         }
+    }
+
+    fn notification_neighbor_offset(&self, section: &[usize], position: usize) -> f32 {
+        const MAX_SHIFT: f32 = 8.0;
+        let previous = position.checked_sub(1).and_then(|index| section.get(index));
+        let next = section.get(position + 1);
+        [previous, next]
+            .into_iter()
+            .flatten()
+            .map(|&index| {
+                let delta = self.notif_swipe_offset(index);
+                let remaining = self.notifications[index].dismiss_anim.value;
+                delta.signum() * MAX_SHIFT * smoothstep(0.0, 120.0, delta.abs()) * remaining
+            })
+            .sum::<f32>()
+            .clamp(-MAX_SHIFT, MAX_SHIFT)
     }
 
     fn render_notifications_list(&mut self, f: &mut Frame<'_>, area: Rect, now: f64) {
@@ -10415,15 +13656,22 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             .map(|(i, _)| i)
             .collect();
 
-        for (pos, &idx) in active_notifs.iter().enumerate() {
-            let n = &self.notifications[idx];
-            total_h += n.shade_card_advance(n.shade_card_height(pos == 0));
-        }
+        // Transfer the taller first-row layout continuously as preceding slots close.
+        let active_prominence: Vec<f32> = active_notifs
+            .iter()
+            .scan(1.0, |prominence, &idx| {
+                let n = &self.notifications[idx];
+                let current = *prominence;
+                total_h += n.shade_card_advance(n.shade_card_height(current));
+                *prominence *= 1.0 - n.shade_slot_remaining();
+                Some(current)
+            })
+            .collect();
         if !silent_notifs.is_empty() {
             total_h += 38.0;
             for &idx in &silent_notifs {
                 let n = &self.notifications[idx];
-                total_h += n.shade_card_advance(n.shade_card_height(false));
+                total_h += n.shade_card_advance(n.shade_card_height(0.0));
             }
         }
         total_h += 76.0; // Manage + Clear all pills
@@ -10431,14 +13679,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let max_s = (total_h - inner.height).max(0.0);
         self.last_scroll_max[1] = max_s;
         self.shade_scroll = self.shade_scroll.clamp(0.0, max_s);
-        f.scroll_viewport(
-            SHADE_ID + 100,
-            inner,
-            &mut self.shade_scroll,
-            max_s,
-        );
+        f.scroll_viewport(SHADE_ID + 100, inner, &mut self.shade_scroll, max_s);
 
-        let mut remove_ids: Vec<u32> = Vec::new();
         let mut invoke_action: Option<(u32, String, Rect)> = None;
         let mut jump_app: Option<(AppId, Rect)> = None;
         let mut jump_manage = false;
@@ -10470,155 +13712,157 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let (ns_s, ns_sign) = self.target_stretch(ScrollTarget::ShadeNotifs);
         f.within(inner, |f| {
             f.with_edge_stretch(inner, false, ns_s, ns_sign, |f| {
-            let mut y = inner.y - self.shade_scroll;
-            if active_notifs.is_empty() && silent_notifs.is_empty() {
-                f.styled_text(
-                    Rect {
-                        x: inner.x,
-                        y: y + 48.0,
-                        width: inner.width,
-                        height: 26.0,
-                    },
-                    "No notifications",
-                    p.on_surface_variant,
-                    text_style(15.0, 500, 1),
-                );
-                y += 120.0;
-            } else {
-                let active_len = active_notifs.len();
-                for (pos, &idx) in active_notifs.iter().enumerate() {
-                    let prev_d = if pos > 0 { active_detach[pos - 1] } else { 0.0 };
-                    let next_d = if pos + 1 < active_len {
-                        active_detach[pos + 1]
-                    } else {
-                        0.0
-                    };
-                    let (top_r, bot_r) = bhoo::segmented_card_radii(
-                        pos,
-                        active_len,
-                        28.0,
-                        4.0,
-                        prev_d,
-                        active_detach[pos],
-                        next_d,
-                    );
-                    let adv = self.render_single_notif(
-                        f,
-                        idx,
-                        Rect {
-                            x: inner.x,
-                            y,
-                            width: inner.width,
-                            height: 0.0,
-                        },
-                        top_r,
-                        bot_r,
-                        pos == 0,
-                        now,
-                        &p,
-                        &mut remove_ids,
-                        &mut invoke_action,
-                        &mut jump_app,
-                        &mut toast_msg,
-                    );
-                    y += adv;
-                }
-                if !silent_notifs.is_empty() {
-                    y += 10.0;
+                let mut y = inner.y - self.shade_scroll;
+                if active_notifs.is_empty() && silent_notifs.is_empty() {
                     f.styled_text(
                         Rect {
-                            x: inner.x + 8.0,
-                            y,
-                            width: 120.0,
-                            height: 22.0,
+                            x: inner.x,
+                            y: y + 48.0,
+                            width: inner.width,
+                            height: 26.0,
                         },
-                        "Silent",
-                        p.on_surface,
-                        text_style(13.5, 500, 0),
+                        "No notifications",
+                        p.on_surface_variant,
+                        text_style(15.0, 500, 1),
                     );
-                    y += 28.0;
-                    let silent_len = silent_notifs.len();
-                    for (pos, &idx) in silent_notifs.iter().enumerate() {
-                        let prev_d = if pos > 0 { silent_detach[pos - 1] } else { 0.0 };
-                        let next_d = if pos + 1 < silent_len {
-                            silent_detach[pos + 1]
+                    y += 120.0;
+                } else {
+                    let active_len = active_notifs.len();
+                    for (pos, &idx) in active_notifs.iter().enumerate() {
+                        let prev_d = if pos > 0 { active_detach[pos - 1] } else { 0.0 };
+                        let next_d = if pos + 1 < active_len {
+                            active_detach[pos + 1]
                         } else {
                             0.0
                         };
                         let (top_r, bot_r) = bhoo::segmented_card_radii(
                             pos,
-                            silent_len,
+                            active_len,
                             28.0,
                             4.0,
                             prev_d,
-                            silent_detach[pos],
+                            active_detach[pos],
                             next_d,
                         );
                         let adv = self.render_single_notif(
                             f,
                             idx,
                             Rect {
-                                x: inner.x,
+                                x: inner.x + self.notification_neighbor_offset(&active_notifs, pos),
                                 y,
                                 width: inner.width,
                                 height: 0.0,
                             },
                             top_r,
                             bot_r,
-                            false,
+                            active_prominence[pos],
                             now,
                             &p,
-                            &mut remove_ids,
                             &mut invoke_action,
                             &mut jump_app,
                             &mut toast_msg,
                         );
                         y += adv;
                     }
+                    if !silent_notifs.is_empty() {
+                        y += 10.0;
+                        f.styled_text(
+                            Rect {
+                                x: inner.x + 8.0,
+                                y,
+                                width: 120.0,
+                                height: 22.0,
+                            },
+                            "Silent",
+                            p.on_surface,
+                            text_style(13.5, 500, 0),
+                        );
+                        y += 28.0;
+                        let silent_len = silent_notifs.len();
+                        for (pos, &idx) in silent_notifs.iter().enumerate() {
+                            let prev_d = if pos > 0 { silent_detach[pos - 1] } else { 0.0 };
+                            let next_d = if pos + 1 < silent_len {
+                                silent_detach[pos + 1]
+                            } else {
+                                0.0
+                            };
+                            let (top_r, bot_r) = bhoo::segmented_card_radii(
+                                pos,
+                                silent_len,
+                                28.0,
+                                4.0,
+                                prev_d,
+                                silent_detach[pos],
+                                next_d,
+                            );
+                            let adv = self.render_single_notif(
+                                f,
+                                idx,
+                                Rect {
+                                    x: inner.x
+                                        + self.notification_neighbor_offset(&silent_notifs, pos),
+                                    y,
+                                    width: inner.width,
+                                    height: 0.0,
+                                },
+                                top_r,
+                                bot_r,
+                                0.0,
+                                now,
+                                &p,
+                                &mut invoke_action,
+                                &mut jump_app,
+                                &mut toast_msg,
+                            );
+                            y += adv;
+                        }
+                    }
                 }
-            }
 
-            // Bottom "Manage" and "Clear all" pills matching 02-shade-populated.png
-            y += 14.0;
-            let manage_r = Rect {
-                x: inner.x + 8.0,
-                y,
-                width: 96.0,
-                height: 40.0,
-            };
-            let rm = f.target(SHADE_ID + 101, manage_r, "Manage notifications", true, Role::Button);
-            f.paint_rect(manage_r, 20.0, p.card_elevated);
-            f.state_layer(rm, 20.0, p.on_surface);
-            f.styled_text(manage_r, "Manage", p.on_surface, text_style(13.5, 500, 1));
-            if rm.clicked {
-                jump_manage = true;
-            }
-
-            let has_dismissible = self
-                .notifications
-                .iter()
-                .any(|n| !n.ongoing && !n.snoozed && !n.dismissing);
-            if has_dismissible {
-                let clr_r = Rect {
-                    x: inner.x + inner.width - 104.0,
+                // Bottom "Manage" and "Clear all" pills matching 02-shade-populated.png
+                y += 14.0;
+                let manage_r = Rect {
+                    x: inner.x + 8.0,
                     y,
                     width: 96.0,
                     height: 40.0,
                 };
-                let rc = f.target(SHADE_ID + 102, clr_r, "Clear all", true, Role::Button);
-                f.paint_rect(clr_r, 20.0, p.card_elevated);
-                f.state_layer(rc, 20.0, p.on_surface);
-                f.styled_text(clr_r, "Clear all", p.on_surface, text_style(13.5, 500, 1));
-                if rc.clicked {
-                    clear_all = true;
+                let rm = f.target(
+                    SHADE_ID + 101,
+                    manage_r,
+                    "Manage notifications",
+                    true,
+                    Role::Button,
+                );
+                f.paint_rect(manage_r, 20.0, p.card_elevated);
+                f.state_layer(rm, 20.0, p.on_surface);
+                f.styled_text(manage_r, "Manage", p.on_surface, text_style(13.5, 500, 1));
+                if rm.clicked {
+                    jump_manage = true;
                 }
-            }
+
+                let has_dismissible = self
+                    .notifications
+                    .iter()
+                    .any(|n| !n.ongoing && !n.snoozed && !n.dismissing);
+                if has_dismissible {
+                    let clr_r = Rect {
+                        x: inner.x + inner.width - 104.0,
+                        y,
+                        width: 96.0,
+                        height: 40.0,
+                    };
+                    let rc = f.target(SHADE_ID + 102, clr_r, "Clear all", true, Role::Button);
+                    f.paint_rect(clr_r, 20.0, p.card_elevated);
+                    f.state_layer(rc, 20.0, p.on_surface);
+                    f.styled_text(clr_r, "Clear all", p.on_surface, text_style(13.5, 500, 1));
+                    if rc.clicked {
+                        clear_all = true;
+                    }
+                }
             });
         });
 
-        for id in remove_ids {
-            self.dismiss_notification(id, notifications::CLOSE_REASON_DISMISSED);
-        }
         if clear_all {
             self.clear_all_dismissible_notifications(now);
         }
@@ -10642,11 +13886,19 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     }
 
     fn heads_up_index(&self, now: f64) -> Option<usize> {
-        if self.sys.dnd_enabled || self.lockscreen.locked || self.shade_stage != 0 || self.power_open {
+        if self.sys.dnd_enabled
+            || self.lockscreen.locked
+            || self.shade_stage != 0
+            || self.power_open
+        {
             return None;
         }
         self.notifications.iter().position(|n| {
-            !n.snoozed && !n.dismissing && n.heads_up_until.is_some_and(|until| now < until + HEADS_UP_EXIT_SECONDS * self.sys.anim_scale() as f64)
+            !n.snoozed
+                && !n.dismissing
+                && n.heads_up_until.is_some_and(|until| {
+                    now < until + HEADS_UP_EXIT_SECONDS * self.sys.anim_scale() as f64
+                })
         })
     }
 
@@ -10662,12 +13914,38 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             f.paint_image(badge, image, ImageFit::Contain, 7.0);
         } else {
             f.paint_rect(badge, 7.0, ink);
-            let detail = if ink.0 > 127 { Color(46, 46, 46, 255) } else { Color(250, 250, 250, 255) };
-            f.paint_rect(Rect { x: badge.x + 6.5, y: badge.y + 4.0, width: 1.0, height: 1.0 }, 0.5, detail);
-            f.paint_rect(Rect { x: badge.x + 6.5, y: badge.y + 6.0, width: 1.0, height: 4.0 }, 0.5, detail);
+            let detail = if ink.0 > 127 {
+                Color(46, 46, 46, 255)
+            } else {
+                Color(250, 250, 250, 255)
+            };
+            f.paint_rect(
+                Rect {
+                    x: badge.x + 6.5,
+                    y: badge.y + 4.0,
+                    width: 1.0,
+                    height: 1.0,
+                },
+                0.5,
+                detail,
+            );
+            f.paint_rect(
+                Rect {
+                    x: badge.x + 6.5,
+                    y: badge.y + 6.0,
+                    width: 1.0,
+                    height: 4.0,
+                },
+                0.5,
+                detail,
+            );
         }
         f.styled_text(
-            Rect { x: badge.x + 20.0, width: (bar.width - 170.0).max(0.0), ..bar },
+            Rect {
+                x: badge.x + 20.0,
+                width: (bar.width - 170.0).max(0.0),
+                ..bar
+            },
             &notification.app,
             ink,
             text_style(10.0, 400, 0),
@@ -10701,7 +13979,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     icon_data: None,
                     expire_timeout_ms: 0,
                 },
-                if settled { now - 0.5 * self.sys.anim_scale() as f64 } else { now },
+                if settled {
+                    now - 0.5 * self.sys.anim_scale() as f64
+                } else {
+                    now
+                },
             );
             self.notifications[0].expanded = expanded;
         }
@@ -10709,17 +13991,39 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             notification.heads_up_until = Some(f64::INFINITY);
         }
         let viewport = f.viewport();
-        let phone = Rect { height: viewport.width * 2960.0 / 1440.0, ..viewport };
-        f.within(viewport, |f| self.wallpapers.home.paint(f, phone, self.sys.wallpaper_idx));
+        let phone = Rect {
+            height: viewport.width * 2960.0 / 1440.0,
+            ..viewport
+        };
+        f.within(viewport, |f| {
+            self.wallpapers.home.paint(f, phone, self.sys.wallpaper_idx)
+        });
         if let Some(idx) = self.heads_up_index(now) {
-            self.render_heads_up_source(f, Rect { height: 30.0, ..viewport }, idx, Color(255, 255, 255, 255));
+            self.render_heads_up_source(
+                f,
+                Rect {
+                    height: 30.0,
+                    ..viewport
+                },
+                idx,
+                Color(255, 255, 255, 255),
+            );
         }
         self.render_heads_up_banner(f, viewport, 38.0, now);
     }
 
     /// Floating Android 13 Material 3 Heads-Up Notification Banner shown when unlocked and shade is closed.
     fn render_heads_up_banner(&mut self, f: &mut Frame<'_>, phone: Rect, top_y: f32, now: f64) {
-        let Some(idx) = self.heads_up_index(now) else { return };
+        let Some(idx) = self
+            .notifications
+            .iter()
+            .position(|n| {
+                n.dismissing && n.heads_up_until.is_some() && n.swipe_anim.value.abs() > 0.0
+            })
+            .or_else(|| self.heads_up_index(now))
+        else {
+            return;
+        };
         let surface = Color(46, 46, 46, 255);
         let foreground = Color(246, 242, 250, 255);
         let secondary = Color(212, 210, 215, 255);
@@ -10735,10 +14039,14 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             .take(2)
             .cloned()
             .collect();
-        let h = if visible_actions.is_empty() { 86.0 } else { 118.0 };
+        let h = if visible_actions.is_empty() {
+            86.0
+        } else {
+            118.0
+        };
         let extra_body_height = if n.expanded { 32.0 } else { 0.0 };
         let card = Rect {
-            x: phone.x + 15.0,
+            x: phone.x + 15.0 + self.notif_swipe_offset(idx),
             y: phone.y + top_y,
             width: phone.width - 30.0,
             height: h + extra_body_height,
@@ -10750,7 +14058,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let elapsed = (now - n.arrived_at).max(0.0);
         let duration_scale = self.sys.anim_scale() as f64;
         let motion_off = f.reduced_motion() || duration_scale == 0.0;
-        let elapsed = if motion_off { ENTRANCE_SECONDS } else { elapsed / duration_scale };
+        let elapsed = if motion_off {
+            ENTRANCE_SECONDS
+        } else {
+            elapsed / duration_scale
+        };
         if !motion_off && (elapsed < ENTRANCE_SECONDS || now >= exit_at) {
             // Keep this frame chain on DRM VBlank, rather than the idle watchdog.
             f.continuous(card);
@@ -10763,16 +14075,25 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         if motion_off && now >= exit_at {
             return;
         }
-        let exit_elapsed = if motion_off { 0.0 } else { (now - exit_at).max(0.0) / duration_scale };
+        let exit_elapsed = if motion_off {
+            0.0
+        } else {
+            (now - exit_at).max(0.0) / duration_scale
+        };
         let retract = (1.0 - (exit_elapsed / HEADS_UP_EXIT_SECONDS).clamp(0.0, 1.0)).powi(3) as f32;
         let content_exit = (1.0 - exit_elapsed / 0.06).clamp(0.0, 1.0) as f32;
         let fade = fade * content_exit;
-        let revealed = Rect { height: card.height * expansion * retract, ..card };
+        let revealed = Rect {
+            height: card.height * expansion * retract,
+            ..card
+        };
         if revealed.height <= 0.0 {
             return;
         }
 
-        self.last_heads_up_rect = Some(revealed);
+        if !n.dismissing {
+            self.last_heads_up_rect = Some(revealed);
+        }
         let radius = 27.0_f32.min(revealed.height * 0.5);
         f.paint_rect(revealed, radius, surface);
         if fade <= 0.0 {
@@ -10805,22 +14126,60 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 width: 24.0,
                 height: 24.0,
             };
-            let chevron_label = if n.expanded { "Collapse notification" } else { "Expand notification" };
-            let toggle = f.target(SHADE_ID + 9901, chevron.inset(-6.0), chevron_label, interactive, Role::Button);
-            f.paint_rect(chevron, 12.0, Color(25, 25, 25, 255).opacity(fade));
-            f.state_layer(toggle, 12.0, foreground);
-            let icon = if n.expanded { SysIcon::ChevronUp } else { SysIcon::ChevronDown };
-            paint_sys_icon(f, chevron, icon, foreground);
-
+            let chevron_label = if n.expanded {
+                "Collapse notification"
+            } else {
+                "Expand notification"
+            };
+            let toggle = f.target(
+                SHADE_ID + 9901,
+                chevron.inset(-6.0),
+                chevron_label,
+                interactive,
+                Role::Button,
+            );
             let body_hit = Rect {
                 x: card.x,
                 y: card.y,
                 width: card.width - 46.0,
-                height: 86.0,
+                height: if visible_actions.is_empty() {
+                    card.height
+                } else {
+                    80.0 + extra_body_height
+                },
             };
             let body_label = format!("{}: {}", n.app, n.title);
-            let r_body = f.target(SHADE_ID + 9900, body_hit, &body_label, interactive, Role::Button);
-            f.state_layer(r_body, 27.0, foreground);
+            let r_body = f.target(
+                SHADE_ID + 9900,
+                body_hit,
+                &body_label,
+                interactive,
+                Role::Button,
+            );
+            f.state_layer(
+                bhoo::Response {
+                    bounds: revealed,
+                    ..r_body
+                },
+                radius,
+                foreground,
+            );
+
+            f.paint_rect(chevron, 12.0, Color(25, 25, 25, 255).opacity(fade));
+            f.state_layer(
+                bhoo::Response {
+                    bounds: chevron,
+                    ..toggle
+                },
+                12.0,
+                foreground,
+            );
+            let icon = if n.expanded {
+                SysIcon::ChevronUp
+            } else {
+                SysIcon::ChevronDown
+            };
+            paint_sys_icon(f, chevron, icon, foreground);
 
             let badge = Rect {
                 x: card.x + 13.0,
@@ -10829,9 +14188,20 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 height: 30.0,
             };
             if let Some(ref img) = n.icon_image {
-                f.paint_tinted_image(badge, img, ImageFit::Cover, 10.0, Color(255, 255, 255, 255).opacity(fade));
+                f.paint_tinted_image(
+                    badge,
+                    img,
+                    ImageFit::Cover,
+                    10.0,
+                    Color(255, 255, 255, 255).opacity(fade),
+                );
             } else {
-                paint_sys_icon(f, badge, SysIcon::Info, Color(234, 225, 250, 255).opacity(fade));
+                paint_sys_icon(
+                    f,
+                    badge,
+                    SysIcon::Info,
+                    Color(234, 225, 250, 255).opacity(fade),
+                );
             }
 
             let tx = card.x + 51.0;
@@ -10839,26 +14209,47 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             let title_style = text_style(12.0, 500, 0);
             let title_width = if n.silent { tw } else { (tw - 16.0).max(0.0) };
             f.styled_text(
-                Rect { x: tx, y: card.y + 23.0, width: title_width, height: 18.0 },
+                Rect {
+                    x: tx,
+                    y: card.y + 23.0,
+                    width: title_width,
+                    height: 18.0,
+                },
                 &n.title,
                 foreground,
                 title_style,
             );
             if !n.silent {
                 let x = tx + f.text_width(&n.title, title_style).min(title_width) + 4.0;
-                paint_sys_icon(f, Rect { x, y: card.y + 25.5, width: 12.0, height: 12.0 }, SysIcon::NotificationsActive, foreground);
+                paint_sys_icon(
+                    f,
+                    Rect {
+                        x,
+                        y: card.y + 25.5,
+                        width: 12.0,
+                        height: 12.0,
+                    },
+                    SysIcon::NotificationsActive,
+                    foreground,
+                );
             }
             let body_style = text_style(12.0, 400, 0);
             let mut lines = Vec::new();
             if n.expanded {
                 let mut line = String::new();
                 for word in n.big_text.split_whitespace() {
-                    let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+                    let candidate = if line.is_empty() {
+                        word.to_owned()
+                    } else {
+                        format!("{line} {word}")
+                    };
                     if !line.is_empty() && f.text_width(&candidate, body_style) > tw {
                         lines.push(std::mem::replace(&mut line, word.to_owned()));
                         if lines.len() == 3 {
                             let last = &mut lines[2];
-                            while !last.is_empty() && f.text_width(&format!("{last}…"), body_style) > tw {
+                            while !last.is_empty()
+                                && f.text_width(&format!("{last}…"), body_style) > tw
+                            {
                                 last.pop();
                             }
                             last.push('…');
@@ -10876,7 +14267,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
             for (i, line) in lines.iter().enumerate() {
                 f.styled_text(
-                    Rect { x: tx, y: card.y + 46.0 + i as f32 * 16.0, width: tw, height: 18.0 },
+                    Rect {
+                        x: tx,
+                        y: card.y + 46.0 + i as f32 * 16.0,
+                        width: tw,
+                        height: 18.0,
+                    },
                     line,
                     secondary,
                     body_style,
@@ -10887,9 +14283,21 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 let mut ax = tx;
                 let ay = card.y + 80.0 + extra_body_height;
                 for (ai, (key, label)) in visible_actions.iter().enumerate() {
-                    let bw = (f.text_width(label, text_style(12.5, 600, 1)) + 22.0).clamp(64.0, 132.0);
-                    let br = Rect { x: ax, y: ay, width: bw, height: 28.0 };
-                    let rb = f.target(SHADE_ID + 9910 + ai as u64, br, label, interactive, Role::Button);
+                    let bw =
+                        (f.text_width(label, text_style(12.5, 600, 1)) + 22.0).clamp(64.0, 132.0);
+                    let br = Rect {
+                        x: ax,
+                        y: ay,
+                        width: bw,
+                        height: 28.0,
+                    };
+                    let rb = f.target(
+                        SHADE_ID + 9910 + ai as u64,
+                        br,
+                        label,
+                        interactive,
+                        Role::Button,
+                    );
                     f.paint_rect(br, 14.0, Color(73, 70, 78, 255).opacity(fade));
                     f.state_layer(rb, 14.0, foreground);
                     f.styled_text(br, label, foreground, text_style(12.5, 600, 1));
@@ -10909,9 +14317,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         } else if toggle_clicked {
             let slot = &mut self.notifications[idx];
             slot.expanded = !slot.expanded;
-            slot.expand_anim.set(if slot.expanded { 1.0 } else { 0.0 }, now, 0.24, 0.20);
+            slot.expand_anim
+                .set(if slot.expanded { 1.0 } else { 0.0 }, now, 0.24, 0.20);
             let deadline = slot.heads_up_until.unwrap_or(now).max(now + 4.8);
-            slot.heads_up_until = Some(slot.expires_at.map_or(deadline, |expiry| expiry.min(deadline)));
+            slot.heads_up_until = Some(
+                slot.expires_at
+                    .map_or(deadline, |expiry| expiry.min(deadline)),
+            );
         } else if body_clicked {
             self.invoke_notification_action(n.id, "default", Some(card), now);
         }
@@ -10925,10 +14337,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         origin: Rect,
         top_rad: f32,
         bot_rad: f32,
-        prominent: bool,
+        prominence: f32,
         now: f64,
         p: &Palette,
-        remove_ids: &mut Vec<u32>,
         invoke_action: &mut Option<(u32, String, Rect)>,
         jump_app: &mut Option<(AppId, Rect)>,
         toast_msg: &mut Option<String>,
@@ -10946,9 +14357,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         } else {
             1.0
         };
-        let h = n.shade_card_height(prominent);
+        let h = n.shade_card_height(prominence);
         let adv = n.shade_card_advance(h);
-        let slot = Rect { height: h, ..origin };
+        let slot = Rect {
+            height: h,
+            ..origin
+        };
         if !notif_dismissing {
             self.last_notif_rects.push((notif_id, notif_ongoing, slot));
         }
@@ -10986,7 +14400,24 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             };
             if fade > 0.01 {
                 let ink_c = p.on_surface.opacity(0.14 * fade);
-                f.paint_ink(card, top_rad.min(bot_rad).max(8.0), [rx, ry], rad, ink_c);
+                // The two ends can have different radii in a notification stack.
+                // Clip the same ripple against each end of the card.
+                if (top_rad - bot_rad).abs() < 0.25 {
+                    f.paint_ink(card, top_rad, [rx, ry], rad, ink_c);
+                } else {
+                    let middle = (card.y + card.height * 0.5).floor();
+                    let top = Rect {
+                        height: middle - card.y,
+                        ..card
+                    };
+                    let bottom = Rect {
+                        y: middle,
+                        height: card.y + card.height - middle,
+                        ..card
+                    };
+                    f.within(top, |f| f.paint_ink(card, top_rad, [rx, ry], rad, ink_c));
+                    f.within(bottom, |f| f.paint_ink(card, bot_rad, [rx, ry], rad, ink_c));
+                }
             }
         }
 
@@ -11046,9 +14477,20 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     width: 96.0,
                     height: 34.0,
                 };
-                let rs = f.target(base + 1, b_snooze, "Snooze 1h", !notif_dismissing, Role::Button);
+                let rs = f.target(
+                    base + 1,
+                    b_snooze,
+                    "Snooze 1h",
+                    !notif_dismissing,
+                    Role::Button,
+                );
                 f.paint_rect(b_snooze, 17.0, p.surface_container);
-                f.styled_text(b_snooze, "Snooze 1h", p.on_surface, text_style(12.5, 500, 1));
+                f.styled_text(
+                    b_snooze,
+                    "Snooze 1h",
+                    p.on_surface,
+                    text_style(12.5, 500, 1),
+                );
                 if rs.clicked {
                     n.snoozed = true;
                     *toast_msg = Some("Snoozed for 1 hour".into());
@@ -11060,7 +14502,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     width: 92.0,
                     height: 34.0,
                 };
-                let rm = f.target(base + 2, b_mute, "Turn off", !notif_dismissing, Role::Button);
+                let rm = f.target(
+                    base + 2,
+                    b_mute,
+                    "Turn off",
+                    !notif_dismissing,
+                    Role::Button,
+                );
                 f.paint_rect(b_mute, 17.0, p.surface_container);
                 f.styled_text(b_mute, "Silent", p.on_surface, text_style(12.5, 500, 1));
                 if rm.clicked {
@@ -11091,18 +14539,27 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             return adv;
         }
 
-        // Expand/collapse chevron + explicit dismiss × on right
+        // Expand/collapse chevron on the right
         let chev_r = Rect {
             x: card.x + card.width - 38.0,
             y: card.y + 12.0,
             width: 28.0,
             height: 28.0,
         };
-        let r_chev = f.target(base + 4, chev_r, "Expand notification", !notif_dismissing, Role::Button);
+        let r_chev = f.target(
+            base + 4,
+            chev_r,
+            "Expand notification",
+            !notif_dismissing,
+            Role::Button,
+        );
         f.paint_rect(chev_r, 14.0, p.surface_container);
         f.state_layer(r_chev, 14.0, p.on_surface);
         f.push_transform(
-            [chev_r.x + chev_r.width * 0.5, chev_r.y + chev_r.height * 0.5],
+            [
+                chev_r.x + chev_r.width * 0.5,
+                chev_r.y + chev_r.height * 0.5,
+            ],
             [0.0, 0.0],
             [1.0, 1.0],
             std::f32::consts::PI * exp_p,
@@ -11110,25 +14567,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         paint_sys_icon(f, chev_r.inset(7.0), SysIcon::ChevronDown, p.on_surface);
         f.pop_transform();
 
-        let mut quick_dismiss_clicked = false;
-        if !notif_ongoing {
-            let dis_x = Rect {
-                x: card.x + card.width - 70.0,
-                y: card.y + 12.0,
-                width: 28.0,
-                height: 28.0,
-            };
-            let r_dx = f.target(base + 9, dis_x, "Dismiss", !notif_dismissing, Role::Button);
-            f.state_layer(r_dx, 14.0, p.on_surface);
-            paint_sys_icon(f, dis_x.inset(7.0), SysIcon::Close, p.on_surface_variant);
-            quick_dismiss_clicked = r_dx.clicked;
-        }
-
         let body_hit = Rect {
             x: card.x,
             y: card.y,
-            width: card.width - if notif_ongoing { 44.0 } else { 76.0 },
-            height: if prominent { 108.0 } else { 86.0 },
+            width: card.width - 44.0,
+            height: NotificationItem::shade_collapsed_height(prominence),
         };
         let r_card = f.target(base, body_hit, &n.title, !notif_dismissing, Role::Button);
         if r_card.hovered || r_card.pressed {
@@ -11175,7 +14618,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
 
         // App header + timestamp
         let header_w = (card.width - if notif_ongoing { 104.0 } else { 134.0 }).max(80.0);
-        let title_y = if prominent { 50.0 } else { 34.0 };
+        let title_y = lerp(34.0, 50.0, prominence);
         f.styled_text(
             Rect {
                 x: card.x + 54.0,
@@ -11211,9 +14654,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             text_style(12.5, 400, 0),
         );
 
-        if quick_dismiss_clicked {
-            remove_ids.push(n.id);
-        } else if r_chev.clicked {
+        if r_chev.clicked {
             n.expanded = !n.expanded;
             n.expand_anim
                 .set(if n.expanded { 1.0 } else { 0.0 }, now, 0.24, 0.20);
@@ -11276,7 +14717,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         width: 66.0,
                         height: 28.0,
                     };
-                    let b = f.target(base + 5, rr, "Reply", n.expanded && !notif_dismissing, Role::Button);
+                    let b = f.target(
+                        base + 5,
+                        rr,
+                        "Reply",
+                        n.expanded && !notif_dismissing,
+                        Role::Button,
+                    );
                     f.styled_text(rr, "Reply", p.primary, text_style(13.0, 600, 0));
                     if b.clicked {
                         *jump_app = Some((AppId::ArcaneChat, card));
@@ -11289,24 +14736,17 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     width: 72.0,
                     height: 28.0,
                 };
-                let bo = f.target(base + 6, r_opt, "Controls", n.expanded && !notif_dismissing, Role::Button);
+                let bo = f.target(
+                    base + 6,
+                    r_opt,
+                    "Controls",
+                    n.expanded && !notif_dismissing,
+                    Role::Button,
+                );
                 f.styled_text(r_opt, "Options", p.primary, text_style(13.0, 600, 0));
                 if bo.clicked {
                     n.controls_open = true;
                     n.controls_anim.set(1.0, now, 0.24, 0.18);
-                }
-                if !n.ongoing {
-                    let r_dis = Rect {
-                        x: card.x + card.width - 80.0,
-                        y: act_y,
-                        width: 68.0,
-                        height: 28.0,
-                    };
-                    let bd = f.target(base + 7, r_dis, "Dismiss", n.expanded && !notif_dismissing, Role::Button);
-                    f.styled_text(r_dis, "Dismiss", p.on_surface_variant, text_style(13.0, 500, 2));
-                    if bd.clicked {
-                        remove_ids.push(n.id);
-                    }
                 }
                 if act_a < 0.995 {
                     f.pop_layer();
@@ -11324,18 +14764,41 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             QsTileKind::Wifi => {
                 let on = self.sys.wifi_available && self.sys.wifi_enabled;
                 let connected = on && self.sys.wifi_connected;
-                let title = if connected { self.sys.wifi_name.clone() } else { "Wi-Fi".into() };
-                let subtitle = if !self.sys.wifi_available { "Unavailable".into() }
-                    else if connected && self.sys.wifi_signal > 0 { format!("Connected · {}%", self.sys.wifi_signal) }
-                    else if connected { "Connected".into() }
-                    else if on { "Not connected".into() } else { "Off".into() };
-                (title, subtitle, if on { SysIcon::Wifi } else { SysIcon::WifiOff }, on)
+                let title = if connected {
+                    self.sys.wifi_name.clone()
+                } else {
+                    "Wi-Fi".into()
+                };
+                let subtitle = if !self.sys.wifi_available {
+                    "Unavailable".into()
+                } else if connected && self.sys.wifi_signal > 0 {
+                    format!("Connected · {}%", self.sys.wifi_signal)
+                } else if connected {
+                    "Connected".into()
+                } else if on {
+                    "Not connected".into()
+                } else {
+                    "Off".into()
+                };
+                (
+                    title,
+                    subtitle,
+                    if on { SysIcon::Wifi } else { SysIcon::WifiOff },
+                    on,
+                )
             }
             QsTileKind::Bluetooth => {
                 let on = self.sys.bluetooth_available && self.sys.bluetooth_enabled;
-                let subtitle = if !self.sys.bluetooth_available { "Unavailable".into() }
-                    else if on { self.sys.bluetooth_device.clone().unwrap_or_else(|| "On".into()) }
-                    else { "Off".into() };
+                let subtitle = if !self.sys.bluetooth_available {
+                    "Unavailable".into()
+                } else if on {
+                    self.sys
+                        .bluetooth_device
+                        .clone()
+                        .unwrap_or_else(|| "On".into())
+                } else {
+                    "Off".into()
+                };
                 ("Bluetooth".into(), subtitle, SysIcon::Bluetooth, on)
             }
             QsTileKind::Flashlight => (
@@ -11407,7 +14870,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             ),
             QsTileKind::ScreenRecord => (
                 "Screen record".into(),
-                if self.sys.screen_record { "Recording" } else { "Start" }.into(),
+                if self.sys.screen_record {
+                    "Recording"
+                } else {
+                    "Start"
+                }
+                .into(),
                 SysIcon::ScreenRecord,
                 self.sys.screen_record,
             ),
@@ -11419,13 +14887,23 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             ),
             QsTileKind::CameraAccess => (
                 "Camera access".into(),
-                if self.sys.camera_access { "Available" } else { "Blocked" }.into(),
+                if self.sys.camera_access {
+                    "Available"
+                } else {
+                    "Blocked"
+                }
+                .into(),
                 SysIcon::Camera,
                 self.sys.camera_access,
             ),
             QsTileKind::MicAccess => (
                 "Mic access".into(),
-                if self.sys.mic_access { "Available" } else { "Blocked" }.into(),
+                if self.sys.mic_access {
+                    "Available"
+                } else {
+                    "Blocked"
+                }
+                .into(),
                 SysIcon::Mic,
                 self.sys.mic_access,
             ),
@@ -11444,12 +14922,64 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
     }
 
+    fn paint_active_apps_pill(&self, f: &mut Frame<'_>, pill: Rect, ink: Color) {
+        let count = self.active_bg_apps.len()
+            + usize::from(self.sys.shiraz_enabled)
+            + self.sys.shiraz.running_packages.len();
+        Self::paint_active_apps_pill_count(f, pill, ink, count);
+    }
+
+    fn paint_active_apps_pill_count(f: &mut Frame<'_>, pill: Rect, ink: Color, count: usize) {
+        let label = match count {
+            0 => "No apps active".to_owned(),
+            1 => "1 app is active".to_owned(),
+            n => format!("{n} apps are active"),
+        };
+        paint_sys_icon(
+            f,
+            Rect {
+                x: pill.x + 14.0,
+                y: pill.y + 12.0,
+                width: 20.0,
+                height: 20.0,
+            },
+            SysIcon::Info,
+            ink,
+        );
+        f.styled_text(
+            Rect {
+                x: pill.x + 44.0,
+                width: (pill.width - 74.0).max(0.0),
+                ..pill
+            },
+            &label,
+            ink,
+            text_style(13.5, 400, 0),
+        );
+        paint_sys_icon(
+            f,
+            Rect {
+                x: pill.x + pill.width - 30.0,
+                y: pill.y + 14.0,
+                width: 16.0,
+                height: 16.0,
+            },
+            SysIcon::ChevronRight,
+            ink,
+        );
+    }
+
     fn render_active_apps_dialog(&mut self, f: &mut Frame<'_>, phone: Rect, now: f64) {
         let p = self.sys.palette();
-        f.paint_rect(phone, 0.0, Color(0, 0, 0, 120));
+        let progress = if f.reduced_motion() || self.sys.anim_scale() <= 0.0 {
+            f32::from(self.active_apps_open)
+        } else {
+            self.active_apps_anim.value
+        };
+        f.paint_rect(phone, 0.0, Color(0, 0, 0, (120.0 * progress) as u8));
 
-        let shiraz_rows = usize::from(self.sys.shiraz_enabled)
-            + self.sys.shiraz.running_packages.len();
+        let shiraz_rows =
+            usize::from(self.sys.shiraz_enabled) + self.sys.shiraz.running_packages.len();
         let total_rows = self.active_bg_apps.len() + shiraz_rows;
         let card_w = (phone.width - 36.0).min(360.0);
         let card_h = (190.0 + total_rows.max(1) as f32 * 58.0).min(phone.height - 96.0);
@@ -11459,9 +14989,64 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             width: card_w,
             height: card_h,
         };
-        f.elevation(card, 28.0, 4);
-        f.paint_rect(card, 28.0, p.card_pure);
+        let origin = self.active_apps_origin;
+        let interactive = self.active_apps_open && progress >= 1.0;
+        // Use separate borrows for the read-only footer and the mutating dialog.
+        let footer_count = total_rows;
+        f.container_transform(
+            origin,
+            card,
+            22.0,
+            28.0,
+            p.card_elevated,
+            p.card_pure,
+            progress,
+            |f, current| {
+                Self::paint_active_apps_pill_count(
+                    f,
+                    Rect {
+                        height: origin.height,
+                        y: current.y + (current.height - origin.height) * 0.5,
+                        ..current
+                    },
+                    p.on_surface,
+                    footer_count,
+                )
+            },
+            |f, current| {
+                let content = Rect {
+                    x: current.x + (current.width - card.width) * 0.5,
+                    y: current.y + (current.height - card.height) * 0.5,
+                    ..card
+                };
+                f.with_enabled(interactive, |f| {
+                    self.paint_active_apps_contents(f, content, total_rows, p, now)
+                });
+            },
+        );
+        let over_card = f.pointer_in(card);
+        let scrim = f.without_pointer_input(over_card, |f| {
+            f.target(
+                SHADE_ID + 700,
+                phone,
+                "Dismiss active apps",
+                self.active_apps_open,
+                Role::Button,
+            )
+        });
+        if scrim.clicked {
+            self.active_apps_open = false;
+        }
+    }
 
+    fn paint_active_apps_contents(
+        &mut self,
+        f: &mut Frame<'_>,
+        card: Rect,
+        total_rows: usize,
+        p: Palette,
+        now: f64,
+    ) {
         f.styled_text(
             Rect {
                 x: card.x + 24.0,
@@ -11506,7 +15091,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             for (i, &(app, dur)) in self.active_bg_apps.iter().enumerate() {
                 let ry = card.y + 140.0 + row_slot as f32 * 58.0;
                 row_slot += 1;
-                icons::paint_real_app_icon(self.clock,
+                icons::paint_real_app_icon(
+                    self.clock,
                     f,
                     Rect {
                         x: card.x + 22.0,
@@ -11546,7 +15132,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     width: 68.0,
                     height: 36.0,
                 };
-                let rs = f.target(SHADE_ID + 710 + i as u64, stop_r, "Stop app", true, Role::Button);
+                let rs = f.target(
+                    SHADE_ID + 710 + i as u64,
+                    stop_r,
+                    "Stop app",
+                    true,
+                    Role::Button,
+                );
                 f.paint_rect(stop_r, 18.0, p.primary);
                 f.paint_rect(stop_r.inset(1.2), 17.0, p.card_pure);
                 f.styled_text(stop_r, "Stop", p.on_surface, text_style(13.5, 500, 1));
@@ -11625,7 +15217,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     height: 36.0,
                 };
                 f.paint_rect(badge, 18.0, p.primary_container);
-                paint_sys_icon(f, badge.inset(8.0), SysIcon::AppsGrid, p.on_primary_container);
+                paint_sys_icon(
+                    f,
+                    badge.inset(8.0),
+                    SysIcon::AppsGrid,
+                    p.on_primary_container,
+                );
                 f.styled_text(
                     Rect {
                         x: card.x + 70.0,
@@ -11654,7 +15251,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     width: 68.0,
                     height: 36.0,
                 };
-                let rs = f.target(SHADE_ID + 745 + j as u64, stop_r, "Stop Android app", true, Role::Button);
+                let rs = f.target(
+                    SHADE_ID + 745 + j as u64,
+                    stop_r,
+                    "Stop Android app",
+                    true,
+                    Role::Button,
+                );
                 f.paint_rect(stop_r, 18.0, p.primary);
                 f.paint_rect(stop_r.inset(1.2), 17.0, p.card_pure);
                 f.styled_text(stop_r, "Stop", p.on_surface, text_style(13.5, 500, 1));
@@ -11665,7 +15268,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
         if let Some(i) = stop_idx {
             let (app, _) = self.active_bg_apps.remove(i);
-            self.notifications.retain(|n| n.target_app != Some(app) || !n.silent);
+            self.notifications
+                .retain(|n| n.target_app != Some(app) || !n.silent);
             self.show_toast(format!("Stopped {}", app.name()), now);
         }
         if stop_shiraz_daemon {
@@ -11674,15 +15278,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             self.show_toast("Disabling Shiraz", now);
         }
         if let Some(pkg) = stop_shiraz_pkg {
-            self.host_commands.push(HostCommand::ShirazStopPackage(pkg.clone()));
+            self.host_commands
+                .push(HostCommand::ShirazStopPackage(pkg.clone()));
             self.show_toast(format!("Stopped {pkg}"), now);
-        }
-        let over_card = f.pointer_in(card);
-        let scrim = f.without_pointer_input(over_card, |f| {
-            f.target(SHADE_ID + 700, phone, "Dismiss active apps", true, Role::Button)
-        });
-        if scrim.clicked {
-            self.active_apps_open = false;
         }
     }
 
@@ -11740,7 +15338,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             };
             f.paint_rect(circ, 42.0, bg);
             f.state_layer(r, 42.0, fg);
-            wallpaper_ui::paint_wallpaper_system_icon(f, circ.inset(30.0), icon, fg, self.sys.icon_style);
+            wallpaper_ui::paint_wallpaper_system_icon(
+                f,
+                circ.inset(30.0),
+                icon,
+                fg,
+                self.sys.icon_style,
+            );
             f.styled_text(
                 Rect {
                     x: cx - 56.0,
@@ -11778,7 +15382,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
 
         let over_card = f.pointer_in(card);
         let scrim = f.without_pointer_input(over_card, |f| {
-            f.target(SHADE_ID + 800, phone, "Dismiss power menu", true, Role::Button)
+            f.target(
+                SHADE_ID + 800,
+                phone,
+                "Dismiss power menu",
+                true,
+                Role::Button,
+            )
         });
         if scrim.clicked {
             self.power_open = false;
@@ -11786,12 +15396,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
     }
 
-    fn render_volume_panel(
-        &mut self,
-        f: &mut Frame<'_>,
-        phone: Rect,
-        now: f64,
-    ) {
+    fn render_volume_panel(&mut self, f: &mut Frame<'_>, phone: Rect, now: f64) {
         let p = self.sys.palette();
         let prog = self.vol_anim.value.clamp(0.0, 1.0);
         let exp = self.vol_expand_anim.value.clamp(0.0, 1.0);
@@ -11953,7 +15558,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             width: 40.0,
             height: 38.0,
         };
-        let re = f.target(SHADE_ID + 902, exp_r, "Expand volume panel", true, Role::Button);
+        let re = f.target(
+            SHADE_ID + 902,
+            exp_r,
+            "Expand volume panel",
+            true,
+            Role::Button,
+        );
         f.state_layer(re, 19.0, p.primary);
         paint_sys_icon(
             f,
@@ -12002,25 +15613,87 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let center_x = phone.x + phone.width * 0.5;
         let center_y = phone.y + phone.height * 0.456;
         let icon_ink = Color(189, 189, 189, 255).opacity(alpha);
-        for (offset, width, height) in [(-34.0, 15.0, 62.0), (0.0, 37.0, 74.0), (34.0, 15.0, 62.0)] {
+        for (offset, width, height) in [(-34.0, 15.0, 62.0), (0.0, 37.0, 74.0), (34.0, 15.0, 62.0)]
+        {
             let x = center_x + offset - width * 0.5;
             let y = center_y - height * 0.5;
-            let corners = [[x, y], [x + width, y], [x + width, y + height], [x, y + height]];
+            let corners = [
+                [x, y],
+                [x + width, y],
+                [x + width, y + height],
+                [x, y + height],
+            ];
             for (from, to) in corners.into_iter().zip(corners.into_iter().cycle().skip(1)) {
                 f.paint_line(from, to, 3.5, icon_ink);
             }
         }
         f.styled_text(
-            Rect { x: phone.x, y: center_y + 52.0, width: phone.width, height: 22.0 },
+            Rect {
+                x: phone.x,
+                y: center_y + 52.0,
+                width: phone.width,
+                height: 22.0,
+            },
             "No recent items",
             Color(255, 255, 255, 255).opacity(alpha),
             text_style(13.0, 400, 1),
         );
         if self.mode == ShellMode::Overview
-            && f.target(MULTI_ID + 2, phone, "Return home", true, Role::Button).clicked
+            && f.target(MULTI_ID + 2, phone, "Return home", true, Role::Button)
+                .clicked
         {
             self.go_home(now);
         }
+    }
+
+    fn overview_exiting_occluders(&self, phone: Rect, status_h: f32, nav_h: f32) -> Vec<Rect> {
+        let mut occluders = Vec::new();
+        if self.tasks.is_empty() {
+            return occluders;
+        }
+        let ov_prog = self.overview_anim.value.clamp(0.0, 1.0);
+        let content_top = phone.y + status_h + 22.0;
+        let [card_w, card_h] = Self::overview_card_size(phone, content_top, nav_h);
+        let step = card_w + 22.0;
+        let center_offset = (phone.width - card_w) * 0.5;
+        let max_scroll = ((self.tasks.len().saturating_sub(1)) as f32 * step + 116.0).max(0.0);
+        let scroll = self.overview_scroll.clamp(0.0, max_scroll);
+        let carousel_dx = self.overview_edge_spring.distance() * 32.0 - (1.0 - ov_prog) * phone.width;
+        let card_rad = self.display_corner_radius;
+        for (i, &entry) in self.tasks.iter().enumerate() {
+            if self.task_menu_idx == Some(i)
+                || !matches!(entry, TaskEntry::Single(_) | TaskEntry::Desktop(_))
+            {
+                continue;
+            }
+            let drawn = Rect {
+                x: phone.x + center_offset - i as f32 * step + scroll + carousel_dx,
+                y: content_top + 56.0,
+                width: card_w,
+                height: card_h,
+            };
+            let py = card_rad + 2.0;
+            let raw = Rect {
+                x: drawn.x + 1.0,
+                y: drawn.y + py,
+                width: (drawn.width - 2.0).max(0.0),
+                height: (drawn.height - 2.0 * py).max(0.0),
+            }
+            .intersect(phone);
+            let x0 = raw.x.ceil();
+            let y0 = raw.y.ceil();
+            let x1 = (raw.x + raw.width).floor();
+            let y1 = (raw.y + raw.height).floor();
+            if x1 - x0 >= 8.0 && y1 - y0 >= 8.0 {
+                occluders.push(Rect {
+                    x: x0,
+                    y: y0,
+                    width: x1 - x0,
+                    height: y1 - y0,
+                });
+            }
+        }
+        occluders
     }
 
     fn render_overview(
@@ -12043,42 +15716,338 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let overview_ink = Color(255, 255, 255, 255);
         let overview_action_bg = Color(60, 60, 64, 255);
         let reopening = match self.app_transition {
-            AppTransition::Opening { app, origin, from_overview: true, .. } => {
-                Some((TaskEntry::Single(app), origin))
-            }
-            AppTransition::OpeningDesktop { origin, from_overview: true, .. } => {
-                match self.mode {
-                    ShellMode::FullscreenDesktop(idx) => Some((TaskEntry::Desktop(idx), origin)),
-                    _ => None,
-                }
-            }
+            AppTransition::Opening {
+                app,
+                origin,
+                from_overview: true,
+                ..
+            } => Some((TaskEntry::Single(app), origin)),
+            AppTransition::OpeningDesktop {
+                origin,
+                from_overview: true,
+                ..
+            } => match self.mode {
+                ShellMode::FullscreenDesktop(idx) => Some((TaskEntry::Desktop(idx), origin)),
+                _ => None,
+            },
             _ => None,
         };
-        let ov_prog = if reopening.is_some() { 1.0 } else { self.overview_anim.value.clamp(0.0, 1.0) };
+        let ov_prog = if reopening.is_some() {
+            1.0
+        } else {
+            self.overview_anim.value.clamp(0.0, 1.0)
+        };
         let vertical_offset = match self.gesture {
             ActiveGesture::OverviewVertical { offset_y, .. } => offset_y,
-            _ => self.overview_vertical_settle.as_ref().map_or(0.0, |(_, slide, _)| slide.value),
+            _ => self
+                .overview_vertical_settle
+                .as_ref()
+                .map_or(0.0, |(_, slide, _)| slide.value),
         };
         let drag_progress = Self::overview_drag_progress(vertical_offset, phone);
-        if split_first.is_none() {
-            if !self.overview_exiting {
-                self.wallpapers.home.paint(f, phone, self.sys.wallpaper_idx);
+        let content_top = phone.y + status_h + 22.0 + if split_first.is_some() { 56.0 } else { 0.0 };
+
+        // Filter candidates when picking second app for split screen
+        let entries: Vec<TaskEntry> = if let Some(first) = split_first {
+            let mut list: Vec<TaskEntry> = self
+                .tasks
+                .iter()
+                .copied()
+                .filter(|t| match *t {
+                    TaskEntry::Single(a) => a != first,
+                    TaskEntry::SplitPair(_, _) | TaskEntry::Desktop(_) => false,
+                })
+                .collect();
+            if list.is_empty() {
+                for &fallback in &[
+                    AppId::Clock,
+                    AppId::Settings,
+                    AppId::Calculator,
+                    AppId::Gmail,
+                ] {
+                    if fallback != first {
+                        list.push(TaskEntry::Single(fallback));
+                    }
+                }
             }
-            let tint = if reopening.is_some() {
-                Self::overview_drag_tint(self.overview_reopen_progress)
-            } else if self.tasks.len() == 1 && vertical_offset < 0.0 {
-                1.0 - smoothstep(80.0, phone.height * 0.8, -vertical_offset)
+            list
+        } else {
+            self.tasks.clone()
+        };
+
+        // Exact real-Android 13 Overview proportions (`01-recents-main.png`):
+        // Card preserves phone screen aspect ratio (~67% width × full phone aspect -> ~275×566dp on 411×846)!
+        let aspect = phone.height / phone.width.max(1.0);
+        let [card_w, card_h] = Self::overview_card_size(phone, content_top, nav_h);
+        let gap = 22.0;
+        let step = card_w + gap;
+        if let Some(task) = self.overview_focus_task.take()
+            && let Some(index) = entries.iter().position(|&entry| entry == task)
+        {
+            self.overview_scroll = index as f32 * step;
+        }
+        let clear_w = if split_first.is_none() { 116.0 } else { 0.0 };
+        let center_offset = (phone.width - card_w) * 0.5;
+        let max_scroll = ((entries.len().saturating_sub(1)) as f32 * step + clear_w).max(0.0);
+        if !matches!(self.gesture, ActiveGesture::OverviewHorizontal { .. }) {
+            self.overview_scroll = self.overview_scroll.clamp(0.0, max_scroll);
+        }
+
+        let carousel_rect = Rect {
+            x: phone.x,
+            y: content_top,
+            width: phone.width,
+            height: card_h + 76.0,
+        };
+        self.last_overview_rect = carousel_rect;
+        self.last_overview_step = step;
+        self.last_overview_max = max_scroll;
+
+        // Task cards are laid out newest at right/center (`i = 0` at `scroll = 0`), older to the left
+        // matching Android 13 Recents (`01-recents-main.png`: Clock peeks on LEFT of Contacts!).
+        // Dragging RIGHT moves cards RIGHT 1:1 with finger, sliding older left cards into center!
+        // Translate the carousel as a rigid row. Focus, corner radius and card
+        // dimensions are calculated before applying the edge displacement.
+        let carousel_dx = self.overview_edge_spring.distance() * 32.0
+            - if self.overview_exiting || self.overview_entering_from_home {
+                (1.0 - ov_prog) * phone.width
             } else {
-                Self::overview_drag_tint(drag_progress)
+                0.0
             };
-            f.paint_rect(phone, 0.0,
-                Color(44, 44, 44, 255).opacity(0.85 * smoothstep(0.13, 1.0, ov_prog) * tint));
+        let expanding_index = if drag_progress > 0.0 {
+            match self.gesture {
+                ActiveGesture::OverviewVertical { task_idx, .. } => Some(task_idx),
+                _ => self
+                    .overview_vertical_settle
+                    .as_ref()
+                    .and_then(|(task, _, _)| entries.iter().position(|entry| entry == task)),
+            }
+        } else {
+            None
+        };
+
+        let animation = self.sys.recents_animation;
+        let reduced_motion = f.reduced_motion();
+        let mut visible_cards: Vec<(usize, TaskEntry, Rect, Rect, f32, f32, f32, f32)> = Vec::new();
+        let mut occluders: Vec<Rect> = Vec::new();
+        for i in (0..entries.len())
+            .filter(|i| Some(*i) != expanding_index)
+            .chain(expanding_index.filter(|&i| i < entries.len()))
+        {
+            let entry = entries[i];
+            let card_x = phone.x + center_offset - i as f32 * step + self.overview_scroll;
+            let dismiss_dy = match self.gesture {
+                ActiveGesture::OverviewVertical {
+                    task_idx, offset_y, ..
+                } if task_idx == i => offset_y,
+                _ => self
+                    .overview_vertical_settle
+                    .as_ref()
+                    .filter(|(task, _, _)| *task == entry)
+                    .map_or(0.0, |(_, slide, _)| slide.value),
+            };
+            let dismiss_alpha = if dismiss_dy < -2.0 {
+                (1.0 - ((-dismiss_dy) / (card_h * 0.65)).clamp(0.0, 0.85)).clamp(0.15, 1.0)
+            } else {
+                1.0
+            };
+            let card_y = content_top + 56.0 + dismiss_dy.min(0.0);
+            let enter_dx = if i > 0
+                && ov_prog < 0.995
+                && !self.overview_exiting
+                && self.overview_enter_from.is_none()
+                && !self.overview_entering_from_home
+            {
+                (1.0 - ov_prog) * -86.0
+            } else {
+                0.0
+            };
+            let card = Rect {
+                x: card_x + enter_dx,
+                y: card_y,
+                width: card_w,
+                height: card_h,
+            };
+            let dist_center = ((card.x + card_w * 0.5) - (phone.x + phone.width * 0.5)).abs();
+            let dismiss_shrink = ((-dismiss_dy) / (card_h * 2.5)).clamp(0.0, 0.08);
+            let inset_x = dismiss_shrink * 12.0;
+            let inset_y = inset_x * aspect;
+            let base_drawn = Rect {
+                x: card.x + inset_x,
+                y: card.y + inset_y,
+                width: card.width - 2.0 * inset_x,
+                height: card.height - 2.0 * inset_y,
+            };
+            let (mut drawn, mut card_rad) = if let Some(entry) = self.overview_enter_from {
+                let offset = i as f32 - (self.overview_scroll / step).round();
+                let x = if offset >= 1.0 {
+                    entry.neighbor_x - (offset - 1.0) * (entry.card.width + 20.0)
+                } else {
+                    entry.card.x - offset * (entry.card.width + 20.0)
+                };
+                let source = Rect { x, ..entry.card };
+                (
+                    lerp_rect(source, base_drawn, ov_prog, ov_prog),
+                    lerp(entry.radius, self.display_corner_radius, ov_prog),
+                )
+            } else {
+                (base_drawn, self.display_corner_radius)
+            };
+            let mut face_turn = 0.0;
+            if animation != settings::RecentsAnimation::Slide
+                && self.sys.anim_scale() > 0.01
+                && !reduced_motion
+                && split_first.is_none()
+                && reopening.is_none()
+                && !self.overview_exiting
+            {
+                let offset = (card_x + card_w * 0.5 - (phone.x + phone.width * 0.5)) / step;
+                let angle = offset.abs().min(1.0) * 0.98 * ov_prog;
+                face_turn = angle.sin().copysign(offset);
+                if animation == settings::RecentsAnimation::Cube {
+                    // Keep the edge next to the centered card fixed as the face turns.
+                    let width_loss = drawn.width * (1.0 - angle.cos());
+                    if offset < 0.0 {
+                        drawn.x += width_loss;
+                    }
+                    drawn.width -= width_loss;
+                } else {
+                    let wheel_offset = offset.abs().min(1.25);
+                    let yaw = wheel_offset * 0.84;
+                    let arc_x = step * yaw.sin() * 1.10;
+                    let travel = (arc_x - wheel_offset * step) * offset.signum();
+                    let depth = 1.0 - yaw.cos();
+                    let width_loss = drawn.width * depth * 1.18 * ov_prog;
+                    let height_loss = drawn.height * depth * 0.32 * ov_prog;
+                    drawn.x += travel * ov_prog + 0.5 * width_loss;
+                    drawn.y += 0.5 * height_loss;
+                    drawn.width -= width_loss;
+                    drawn.height -= height_loss;
+                    face_turn = (yaw.sin() * ov_prog).copysign(offset);
+                }
+            }
+            drawn.x += carousel_dx;
+            if drawn.x + drawn.width < phone.x - 40.0 || drawn.x > phone.x + phone.width + 40.0 {
+                continue;
+            }
+            if Some(i) == expanding_index {
+                let origin = match self.gesture {
+                    ActiveGesture::OverviewVertical { original_card, .. } => original_card,
+                    _ => drawn,
+                };
+                drawn = lerp_rect(origin, phone, drag_progress, drag_progress);
+                card_rad *= 1.0 - drag_progress;
+            }
+            if split_first.is_none()
+                && dismiss_alpha >= 0.999
+                && self.task_menu_idx != Some(i)
+                && !reopening.is_some_and(|(task, _)| entry == task)
+                && matches!(entry, TaskEntry::Single(_) | TaskEntry::Desktop(_))
+            {
+                let raw_occ = if face_turn.abs() <= 0.01 {
+                    let py = card_rad + 2.0;
+                    Rect {
+                        x: drawn.x + 1.0,
+                        y: drawn.y + py,
+                        width: (drawn.width - 2.0).max(0.0),
+                        height: (drawn.height - 2.0 * py).max(0.0),
+                    }
+                } else {
+                    let max_taper = if animation == settings::RecentsAnimation::Cube {
+                        0.25
+                    } else {
+                        0.34
+                    };
+                    let min_scale_y = (1.0 - face_turn.abs() * max_taper).max(0.0);
+                    let min_h = drawn.height * min_scale_y;
+                    let cy = drawn.y + drawn.height * 0.5;
+                    let py = card_rad + 3.0;
+                    Rect {
+                        x: drawn.x + 2.0,
+                        y: cy - min_h * 0.5 + py,
+                        width: (drawn.width - 4.0).max(0.0),
+                        height: (min_h - 2.0 * py).max(0.0),
+                    }
+                }
+                .intersect(phone);
+                // Snap inward to whole logical dp so split margins align cleanly on physical pixels.
+                let x0 = raw_occ.x.ceil();
+                let y0 = raw_occ.y.ceil();
+                let x1 = (raw_occ.x + raw_occ.width).floor();
+                let y1 = (raw_occ.y + raw_occ.height).floor();
+                if x1 - x0 >= 8.0 && y1 - y0 >= 8.0 {
+                    occluders.push(Rect {
+                        x: x0,
+                        y: y0,
+                        width: x1 - x0,
+                        height: y1 - y0,
+                    });
+                }
+            }
+            visible_cards.push((
+                i,
+                entry,
+                base_drawn,
+                drawn,
+                card_rad,
+                face_turn,
+                dismiss_alpha,
+                dist_center,
+            ));
+        }
+
+        if split_first.is_none() {
+            let visible_bg = subtract_rects(phone, &occluders);
+            if self.overview_exiting {
+                let scrim = Self::OVERVIEW_SCRIM.opacity(smoothstep(0.13, 1.0, ov_prog));
+                for region in &visible_bg {
+                    f.paint_rect(*region, 0.0, scrim);
+                }
+            } else {
+                let anim_scale = if reduced_motion {
+                    0.0
+                } else {
+                    self.sys.anim_scale()
+                };
+                let wallpaper_static = self.home_prev_wallpaper.is_none()
+                    && !self.is_live_wallpaper_visible()
+                    && (anim_scale <= 0.0 || self.wallpaper_depth.depth() >= 0.999);
+                if wallpaper_static {
+                    f.push_layer(phone, 0.0);
+                    let bg_cmds = f.record_paint(|f| {
+                        f.push_layer(phone, 1.0);
+                        self.paint_overview_wallpaper(f, phone, now);
+                        f.paint_rect(phone, 0.0, Self::OVERVIEW_SCRIM);
+                        f.pop_layer();
+                    });
+                    f.pop_layer();
+                    for region in &visible_bg {
+                        f.within(*region, |f| {
+                            f.replay_paint(&bg_cmds);
+                        });
+                    }
+                } else if matches!(
+                    self.wallpapers.home,
+                    wallpaper::Wallpaper::Photo { .. } | wallpaper::Wallpaper::Original(Some(_))
+                ) {
+                    for region in &visible_bg {
+                        f.within(*region, |f| {
+                            self.paint_overview_wallpaper(f, phone, now);
+                            f.paint_rect(*region, 0.0, Self::OVERVIEW_SCRIM);
+                        });
+                    }
+                } else {
+                    self.paint_overview_wallpaper(f, phone, now);
+                    for region in &visible_bg {
+                        f.paint_rect(*region, 0.0, Self::OVERVIEW_SCRIM);
+                    }
+                }
+            }
         } else {
             f.paint_rect(phone, 0.0, p.recents_bg);
         }
 
         // Split-screen second app picker header strip (05-split-select-second-app.png)
-        let mut content_top = phone.y + status_h + 22.0;
         if let Some(first_app) = split_first {
             let strip = Rect {
                 x: phone.x + 16.0,
@@ -12087,7 +16056,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 height: 54.0,
             };
             f.paint_rect(strip, 14.0, p.card_elevated);
-            icons::paint_real_app_icon(self.clock,
+            icons::paint_real_app_icon(
+                self.clock,
                 f,
                 Rect {
                     x: strip.x + strip.width * 0.5 - 20.0,
@@ -12109,62 +16079,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             paint_sys_icon(f, cancel_r.inset(7.0), SysIcon::Close, p.on_surface_variant);
             if rc.clicked {
                 self.mode = ShellMode::Overview;
-        self.active_wayland_app = None;
-        self.active_wayland_desktop = None;
-        if self.native_compositor {
-            self.host_commands.push(HostCommand::MinimizeAll);
-        }
-            }
-            content_top += 56.0;
-        }
-
-        // Filter candidates when picking second app for split screen
-        let entries: Vec<TaskEntry> = if let Some(first) = split_first {
-            let mut list: Vec<TaskEntry> = self
-                .tasks
-                .iter()
-                .copied()
-                .filter(|t| match *t {
-                    TaskEntry::Single(a) => a != first,
-                    TaskEntry::SplitPair(_, _) | TaskEntry::Desktop(_) => false,
-                })
-                .collect();
-            if list.is_empty() {
-                for &fallback in &[AppId::Clock, AppId::Settings, AppId::Calculator, AppId::Gmail] {
-                    if fallback != first {
-                        list.push(TaskEntry::Single(fallback));
-                    }
+                self.active_wayland_app = None;
+                self.active_wayland_desktop = None;
+                if self.native_compositor {
+                    self.host_commands.push(HostCommand::MinimizeAll);
                 }
             }
-            list
-        } else {
-            self.tasks.clone()
-        };
-
-        // Exact real-Android 13 Overview proportions (`01-recents-main.png`):
-        // Card preserves phone screen aspect ratio (~67% width × full phone aspect -> ~275×566dp on 411×846)!
-        let aspect = phone.height / phone.width.max(1.0);
-        let max_card_h = (phone.height - (content_top - phone.y) - nav_h - 116.0).max(280.0);
-        let card_w = (phone.width * 0.67).clamp(220.0, 286.0).min(max_card_h / aspect);
-        let card_h = card_w * aspect;
-        let gap = 22.0;
-        let step = card_w + gap;
-        let clear_w = if split_first.is_none() { 116.0 } else { 0.0 };
-        let center_offset = (phone.width - card_w) * 0.5;
-        let max_scroll = ((entries.len().saturating_sub(1)) as f32 * step + clear_w).max(0.0);
-        if !matches!(self.gesture, ActiveGesture::OverviewHorizontal { .. }) {
-            self.overview_scroll = self.overview_scroll.clamp(0.0, max_scroll);
         }
-
-        let carousel_rect = Rect {
-            x: phone.x,
-            y: content_top,
-            width: phone.width,
-            height: card_h + 76.0,
-        };
-        self.last_overview_rect = carousel_rect;
-        self.last_overview_step = step;
-        self.last_overview_max = max_scroll;
 
         let mut open_single: Option<(AppId, Rect)> = None;
         let mut open_desktop: Option<(usize, Rect)> = None;
@@ -12172,104 +16093,124 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let mut clear_all_clicked = false;
         let mut toggle_menu_idx: Option<usize> = None;
 
-        // Task cards are laid out newest at right/center (`i = 0` at `scroll = 0`), older to the left
-        // matching Android 13 Recents (`01-recents-main.png`: Clock peeks on LEFT of Contacts!).
-        // Dragging RIGHT moves cards RIGHT 1:1 with finger, sliding older left cards into center!
-        // Translate the carousel as a rigid row. Focus, corner radius and card
-        // dimensions are calculated before applying the edge displacement.
-        let carousel_dx = self.overview_edge_spring.distance() * 32.0
-            - if self.overview_exiting { (1.0 - ov_prog) * phone.width } else { 0.0 };
-        let expanding_index = if drag_progress > 0.0 {
-            match self.gesture {
-                ActiveGesture::OverviewVertical { task_idx, .. } => Some(task_idx),
-                _ => self.overview_vertical_settle.as_ref()
-                    .and_then(|(task, _, _)| entries.iter().position(|entry| entry == task)),
-            }
-        } else {
-            None
+        // Bottom Overview Action Row (fades smoothly in below the tall phone-aspect card!)
+        let act_a = smoothstep(0.40, 1.0, ov_prog) * (1.0 - smoothstep(0.0, 0.55, drag_progress));
+        let act_y = (content_top + 56.0 + card_h + 36.0).min(phone.y + phone.height - nav_h - 52.0);
+        let screenshot_index =
+            ((self.overview_scroll / step).round() as usize).min(entries.len().saturating_sub(1));
+        let shot_r = Rect {
+            x: phone.x + phone.width * 0.5 - 66.0,
+            y: act_y,
+            width: 132.0,
+            height: 40.0,
         };
+        let screenshot_button = split_first.is_none().then(|| {
+            f.target(
+                MULTI_ID + 401,
+                shot_r,
+                "Screenshot",
+                act_a >= 0.995,
+                Role::Button,
+            )
+        });
         // The carousel rect is for gestures. Paint against the display so
         // live previews can transform their fullscreen clips into card space.
         f.within(phone, |f| {
             // The expanding task covers its neighbours as it approaches fullscreen.
-            for i in (0..entries.len()).filter(|i| Some(*i) != expanding_index)
-                .chain(expanding_index.filter(|&i| i < entries.len()))
+            for (i, entry, base_drawn, drawn, card_rad, face_turn, dismiss_alpha, dist_center) in
+                visible_cards
             {
-                let entry = entries[i];
-                let card_x = phone.x + center_offset - i as f32 * step + self.overview_scroll;
-                let dismiss_dy = match self.gesture {
-                    ActiveGesture::OverviewVertical {
-                        task_idx, offset_y, ..
-                    } if task_idx == i => offset_y,
-                    _ => self.overview_vertical_settle.as_ref()
-                        .filter(|(task, _, _)| *task == entry)
-                        .map_or(0.0, |(_, slide, _)| slide.value),
-                };
-                let dismiss_alpha = if dismiss_dy < -2.0 {
-                    (1.0 - ((-dismiss_dy) / (card_h * 0.65)).clamp(0.0, 0.85)).clamp(0.15, 1.0)
-                } else {
-                    1.0
-                };
-                let card_y = content_top + 56.0 + dismiss_dy.min(0.0);
-                if card_x + carousel_dx + card_w < phone.x - 40.0
-                    || card_x + carousel_dx > phone.x + phone.width + 40.0
+                // Anchor Clear all behind the oldest task. The card's moving
+                // left edge uncovers the stationary pill as the row moves right.
+                if i + 1 == entries.len()
+                    && clear_w > 0.0
+                    && drag_progress < 0.35
+                    && self.overview_scroll > max_scroll - clear_w
                 {
-                    continue;
-                }
-                let enter_dx = if i > 0 && ov_prog < 0.995 && !self.overview_exiting {
-                    (1.0 - ov_prog) * -86.0
-                } else {
-                    0.0
-                };
-                let card = Rect {
-                    x: card_x + enter_dx,
-                    y: card_y,
-                    width: card_w,
-                    height: card_h,
-                };
-                let dist_center = ((card.x + card_w * 0.5) - (phone.x + phone.width * 0.5)).abs();
-                let dismiss_shrink = ((-dismiss_dy) / (card_h * 2.5)).clamp(0.0, 0.08);
-                let focus =
-                    (1.0 - (dist_center / step).clamp(0.0, 1.0) * 0.08 - dismiss_shrink).clamp(0.84, 1.0);
-                let inset_x = (1.0 - focus) * 12.0;
-                let inset_y = inset_x * aspect;
-                let base_drawn = Rect {
-                    x: card.x + inset_x,
-                    y: card.y + inset_y,
-                    width: card.width - 2.0 * inset_x,
-                    height: card.height - 2.0 * inset_y,
-                };
-                let (mut drawn, mut card_rad) = if i == 0
-                    && ov_prog < 0.995
-                    && let Some((source, radius)) = self.overview_enter_from
-                {
-                    (lerp_rect(source, base_drawn, ov_prog, ov_prog), lerp(radius, 26.0, ov_prog))
-                } else {
-                    (base_drawn, 26.0)
-                };
-                drawn.x += carousel_dx;
-                if Some(i) == expanding_index {
-                    let origin = match self.gesture {
-                        ActiveGesture::OverviewVertical { original_card, .. } => original_card,
-                        _ => drawn,
+                    let clear = Rect {
+                        x: phone.x + center_offset,
+                        y: content_top + 56.0 + card_h * 0.5 - 22.0,
+                        width: 98.0,
+                        height: 44.0,
                     };
-                    drawn = lerp_rect(origin, phone, drag_progress, drag_progress);
-                    card_rad *= 1.0 - drag_progress;
+                    let revealed = (drawn.x - clear.x).clamp(0.0, clear.width);
+                    if revealed > 0.0 {
+                        f.within(
+                            Rect {
+                                width: revealed,
+                                ..clear
+                            },
+                            |f| {
+                                let response = f.target(
+                                    MULTI_ID + 400,
+                                    clear,
+                                    "Clear all tasks",
+                                    revealed >= clear.width,
+                                    Role::Button,
+                                );
+                                f.paint_rect(clear, 22.0, overview_action_bg);
+                                f.state_layer(response, 22.0, overview_ink);
+                                f.styled_text(
+                                    clear,
+                                    "Clear all",
+                                    overview_ink,
+                                    text_style(14.0, 500, 1),
+                                );
+                                clear_all_clicked = response.clicked;
+                            },
+                        );
+                    }
                 }
                 self.last_overview_cards.push((i, drawn));
 
-                if dismiss_alpha < 0.999 {
-                    f.push_layer(phone, dismiss_alpha);
-                }
-
                 // Floating circular App Icon Badge centered above card (fades in smoothly during entry!)
                 let badge_a = smoothstep(0.28, 0.92, ov_prog);
-                let icon_card = reopening.filter(|(task, _)| entry == *task)
+                let icon_card = reopening
+                    .filter(|(task, _)| entry == *task)
                     .map_or(drawn, |(_, origin)| origin);
                 let icon_y = icon_card.y - 50.0;
+
+                if dismiss_alpha < 0.999 {
+                    let top = icon_y.min(drawn.y) - 2.0;
+                    let left = drawn.x.min(icon_card.x + icon_card.width * 0.5 - 46.0) - 2.0;
+                    let right =
+                        (drawn.x + drawn.width).max(icon_card.x + icon_card.width * 0.5 + 46.0)
+                            + 2.0;
+                    let bottom = drawn.y + drawn.height + 2.0;
+                    f.push_layer(
+                        Rect {
+                            x: left,
+                            y: top,
+                            width: (right - left).max(0.0),
+                            height: (bottom - top).max(0.0),
+                        },
+                        dismiss_alpha,
+                    );
+                }
+
                 if badge_a > 0.02 {
+                    let badge_layer = match entry {
+                        TaskEntry::SplitPair(_, _) => Rect {
+                            x: drawn.x + drawn.width * 0.5 - 46.0,
+                            y: icon_y - 2.0,
+                            width: 92.0,
+                            height: 44.0,
+                        },
+                        TaskEntry::Desktop(_) => Rect {
+                            x: drawn.x + drawn.width * 0.5 - 24.0,
+                            y: icon_y - 2.0,
+                            width: 48.0,
+                            height: 48.0,
+                        },
+                        TaskEntry::Single(_) => Rect {
+                            x: icon_card.x + icon_card.width * 0.5 - 24.0,
+                            y: icon_y - 2.0,
+                            width: 48.0,
+                            height: 48.0,
+                        },
+                    };
                     if badge_a < 0.995 {
-                        f.push_layer(phone, badge_a);
+                        f.push_layer(badge_layer, badge_a);
                     }
                     match entry {
                         TaskEntry::Single(app) => {
@@ -12349,22 +16290,24 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     self.task_menu_idx.is_none(),
                     Role::CarouselItem,
                 );
-                match entry {
+                let mut paint_task_in = |f: &mut Frame<'_>, target: Rect| match entry {
                     TaskEntry::Single(app) => {
-                        self.paint_overview_app(f, app, phone, app_rect, drawn, card_rad, gmail_text);
+                        self.paint_overview_app(
+                            f, app, phone, app_rect, target, card_rad, gmail_text,
+                        );
                     }
                     TaskEntry::SplitPair(top_a, bot_a) => {
-                        let half = (drawn.height - 8.0) * 0.5;
+                        let half = (target.height - 8.0) * 0.5;
                         let r_top = Rect {
                             height: half,
-                            ..drawn
+                            ..target
                         };
                         let r_bot = Rect {
-                            y: drawn.y + half + 8.0,
+                            y: target.y + half + 8.0,
                             height: half,
-                            ..drawn
+                            ..target
                         };
-                        let sx = drawn.width / phone.width.max(1.0);
+                        let sx = target.width / phone.width.max(1.0);
                         let sy = half / phone.height.max(1.0);
                         f.within(r_top, |f| {
                             f.without_input(true, |f| {
@@ -12408,14 +16351,15 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         });
                     }
                     TaskEntry::Desktop(idx) => {
-                        f.paint_rect(drawn, card_rad, p.card_elevated);
                         if let Some(frame) = self.wayland_task_frame(entry) {
-                            f.paint_image(drawn, frame, ImageFit::Contain, card_rad);
+                            f.paint_rect(target, card_rad, p.card_elevated);
+                            f.paint_image(target, frame, ImageFit::Contain, card_rad);
                         } else if let Some(entry) = self.desktop_registry.apps.get(idx).cloned() {
+                            f.paint_rect(target, card_rad, p.card_elevated);
                             let icon_img = self.desktop_registry.icon_for(&entry.id);
                             let ir = Rect {
-                                x: drawn.x + (drawn.width - 64.0) * 0.5,
-                                y: drawn.y + drawn.height * 0.34,
+                                x: target.x + (target.width - 64.0) * 0.5,
+                                y: target.y + target.height * 0.34,
                                 width: 64.0,
                                 height: 64.0,
                             };
@@ -12429,9 +16373,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             );
                             f.styled_text(
                                 Rect {
-                                    x: drawn.x + 16.0,
+                                    x: target.x + 16.0,
                                     y: ir.y + 78.0,
-                                    width: drawn.width - 32.0,
+                                    width: target.width - 32.0,
                                     height: 26.0,
                                 },
                                 &entry.name,
@@ -12445,9 +16389,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                 .unwrap_or("Wayland application");
                             f.styled_text(
                                 Rect {
-                                    x: drawn.x + 18.0,
+                                    x: target.x + 18.0,
                                     y: ir.y + 106.0,
-                                    width: drawn.width - 36.0,
+                                    width: target.width - 36.0,
                                     height: 22.0,
                                 },
                                 sub,
@@ -12456,6 +16400,91 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             );
                         }
                     }
+                };
+                if i == screenshot_index && screenshot_button.is_some_and(|button| button.clicked) {
+                    let commands = f.record_paint(|f| paint_task_in(f, drawn));
+                    self.recents_screenshot = Some(RecentsScreenshot {
+                        commands: commands.into(),
+                        bounds: drawn,
+                        started: now,
+                        dismissed: None,
+                    });
+                    f.continuous(phone);
+                } else if face_turn.abs() > 0.01 {
+                    // Record at constant `base_drawn` card dimensions so the renderer's layer
+                    // cache stays valid across all frames of Cube/Tilt swipes, then apply the
+                    // foreshortening width/height and per-strip vertical taper via transform.
+                    let center = [drawn.x + drawn.width * 0.5, drawn.y + drawn.height * 0.5];
+                    let source_card = Rect {
+                        x: center[0] - base_drawn.width * 0.5,
+                        y: center[1] - base_drawn.height * 0.5,
+                        width: base_drawn.width,
+                        height: base_drawn.height,
+                    };
+                    let sx = drawn.width / base_drawn.width.max(1.0);
+                    let base_sy = drawn.height / base_drawn.height.max(1.0);
+                    f.push_layer(source_card, 0.0);
+                    let commands = f.record_paint(|f| paint_task_in(f, source_card));
+                    f.pop_layer();
+                    const STRIPS: usize = 24;
+                    let strip_width = drawn.width / STRIPS as f32;
+                    for strip in 0..STRIPS {
+                        let start = (drawn.x + strip as f32 * strip_width).round();
+                        let end = (drawn.x + (strip + 1) as f32 * strip_width).round();
+                        if end <= phone.x || start >= phone.x + phone.width || end <= start {
+                            continue;
+                        }
+                        let fraction = (strip as f32 + 0.5) / STRIPS as f32;
+                        let toward_center = if face_turn < 0.0 {
+                            fraction
+                        } else {
+                            1.0 - fraction
+                        };
+                        let taper = if animation == settings::RecentsAnimation::Cube {
+                            0.25 * toward_center
+                        } else {
+                            0.34 * (1.0 - toward_center)
+                        };
+                        let scale_y = 1.0 - face_turn.abs() * taper;
+                        let strip_sy = scale_y * base_sy;
+                        let band = Rect {
+                            x: start,
+                            width: end - start,
+                            ..drawn
+                        };
+                        let strip_h = drawn.height * scale_y;
+                        let strip_card = Rect {
+                            x: drawn.x,
+                            y: center[1] - strip_h * 0.5,
+                            width: drawn.width,
+                            height: strip_h,
+                        };
+                        let r_screen = (card_rad * sx.min(strip_sy))
+                            .min(strip_card.width.min(strip_card.height) * 0.5);
+                        let corner_zone = r_screen + 2.0;
+                        let touches_corner = start < drawn.x + corner_zone
+                            || end > drawn.x + drawn.width - corner_zone;
+                        f.within(band, |f| {
+                            f.push_transform(center, [0.0, 0.0], [sx, strip_sy], 0.0);
+                            f.replay_paint(&commands);
+                            f.pop_transform();
+                            f.paint_rect(
+                                if touches_corner {
+                                    strip_card
+                                } else {
+                                    Rect {
+                                        x: start,
+                                        width: end - start,
+                                        ..strip_card
+                                    }
+                                },
+                                if touches_corner { r_screen } else { 0.0 },
+                                Color(0, 0, 0, 255).opacity(0.27 * face_turn.abs()),
+                            );
+                        });
+                    }
+                } else {
+                    paint_task_in(f, drawn);
                 }
 
                 if r_card.clicked {
@@ -12466,12 +16495,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     } else if dist_center > card_w * 0.42 {
                         // Clicking peeking side card centers it smoothly with gradual deceleration!
                         let target = (i as f32 * step).clamp(0.0, max_scroll);
-                        self.overview_glide = Some(OverviewGlide::start(
-                            self.overview_scroll,
-                            target,
-                            0.0,
-                            now,
-                        ));
+                        self.overview_glide =
+                            Some(OverviewGlide::start(self.overview_scroll, target, 0.0, now));
                     } else {
                         match entry {
                             TaskEntry::Single(a) => open_single = Some((a, drawn)),
@@ -12541,8 +16566,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             self.task_menu_idx = None;
                             match k {
                                 0 => {
-                                    self.settings_app
-                                        .navigate(settings::SettingsPage::AppInfo(app.index()), now);
+                                    self.settings_app.navigate(
+                                        settings::SettingsPage::AppInfo(app.index()),
+                                        now,
+                                    );
                                     self.open_app(AppId::Settings, now);
                                 }
                                 1 => {
@@ -12562,90 +16589,62 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     f.pop_layer();
                 }
             }
-
-            // "Clear all" pill sitting at the far left end of the carousel
-            if split_first.is_none() && drag_progress < 0.35 {
-                let clear_x = phone.x + center_offset - entries.len() as f32 * step
-                    + self.overview_scroll + carousel_dx
-                    + card_w
-                    - 100.0;
-                if clear_x + 100.0 > phone.x && clear_x < phone.x + phone.width {
-                    let clr = Rect {
-                        x: clear_x,
-                        y: content_top + 56.0 + card_h * 0.5 - 22.0,
-                        width: 98.0,
-                        height: 44.0,
-                    };
-                    let rc = f.target(MULTI_ID + 400, clr, "Clear all tasks", true, Role::Button);
-                    f.paint_rect(clr, 22.0, overview_action_bg);
-                    f.state_layer(rc, 22.0, overview_ink);
-                    f.styled_text(clr, "Clear all", overview_ink, text_style(14.0, 500, 1));
-                    if rc.clicked {
-                        clear_all_clicked = true;
-                    }
-                }
-            }
         });
 
-        // Bottom Overview Action Row (fades smoothly in below the tall phone-aspect card!)
-        let act_a = smoothstep(0.40, 1.0, ov_prog) * (1.0 - smoothstep(0.0, 0.55, drag_progress));
-        let act_y = (content_top + 56.0 + card_h + 36.0).min(phone.y + phone.height - nav_h - 52.0);
-        if act_a < 0.995 {
-            f.push_layer(phone, act_a.max(0.01));
-        }
-        if split_first.is_some() {
-            let hint_w = (phone.width - 48.0).min(276.0);
-            let hr = Rect {
-                x: phone.x + (phone.width - hint_w) * 0.5,
-                y: act_y,
-                width: hint_w,
-                height: 44.0,
-            };
-            f.paint_rect(hr, 22.0, p.primary_container);
-            f.styled_text(
-                hr,
-                "Tap another app to use split screen",
-                p.on_primary_container,
-                text_style(13.0, 500, 1),
-            );
-        } else {
-            // Centered Screenshot button + quick Clear all accessibility pill on right
-            let shot_r = Rect {
-                x: phone.x + phone.width * 0.5 - 66.0,
-                y: act_y,
-                width: 132.0,
-                height: 40.0,
-            };
-            let rs = f.target(MULTI_ID + 401, shot_r, "Screenshot", true, Role::Button);
-            f.state_layer(rs, 20.0, overview_ink);
-            paint_sys_icon(
-                f,
-                Rect {
-                    x: shot_r.x + 12.0,
-                    y: shot_r.y + 11.0,
-                    width: 18.0,
-                    height: 18.0,
-                },
-                SysIcon::Screenshot,
-                overview_ink,
-            );
-            f.styled_text(
-                Rect {
-                    x: shot_r.x + 36.0,
-                    y: shot_r.y,
-                    width: 90.0,
-                    height: 40.0,
-                },
-                "Screenshot",
-                overview_ink,
-                text_style(14.0, 500, 0),
-            );
-            if rs.clicked {
-                self.take_screenshot(now);
+        if act_a > 0.005 {
+            if split_first.is_some() {
+                let hint_w = (phone.width - 48.0).min(276.0);
+                let hr = Rect {
+                    x: phone.x + (phone.width - hint_w) * 0.5,
+                    y: act_y,
+                    width: hint_w,
+                    height: 44.0,
+                };
+                if act_a < 0.995 {
+                    f.push_layer(hr.inset(-2.0), act_a);
+                }
+                f.paint_rect(hr, 22.0, p.primary_container);
+                f.styled_text(
+                    hr,
+                    "Tap another app to use split screen",
+                    p.on_primary_container,
+                    text_style(13.0, 500, 1),
+                );
+                if act_a < 0.995 {
+                    f.pop_layer();
+                }
+            } else {
+                if act_a < 0.995 {
+                    f.push_layer(shot_r.inset(-2.0), act_a);
+                }
+                let rs = screenshot_button.expect("screenshot action in Recents");
+                f.state_layer(rs, 20.0, overview_ink);
+                paint_sys_icon(
+                    f,
+                    Rect {
+                        x: shot_r.x + 12.0,
+                        y: shot_r.y + 11.0,
+                        width: 18.0,
+                        height: 18.0,
+                    },
+                    SysIcon::Screenshot,
+                    overview_ink,
+                );
+                f.styled_text(
+                    Rect {
+                        x: shot_r.x + 36.0,
+                        y: shot_r.y,
+                        width: 90.0,
+                        height: 40.0,
+                    },
+                    "Screenshot",
+                    overview_ink,
+                    text_style(14.0, 500, 0),
+                );
+                if act_a < 0.995 {
+                    f.pop_layer();
+                }
             }
-        }
-        if act_a < 0.995 {
-            f.pop_layer();
         }
 
         // Register after the cards and actions so their touch targets get first refusal.
@@ -12654,11 +16653,14 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             height: (phone.height - status_h - nav_h).max(0.0),
             ..phone
         };
-        let return_home = self.mode == ShellMode::Overview && self.task_menu_idx.is_none()
-            && f.target(MULTI_ID + 2, outside, "Return home", true, Role::Button).clicked
-            && (!f.input().released || f.input().pointer.is_none_or(|[x, y]| {
-                (x - self.press_origin[0]).hypot(y - self.press_origin[1]) < TOUCH_SLOP
-            }));
+        let return_home = self.mode == ShellMode::Overview
+            && self.task_menu_idx.is_none()
+            && f.target(MULTI_ID + 2, outside, "Return home", true, Role::Button)
+                .clicked
+            && (!f.input().released
+                || f.input().pointer.is_none_or(|[x, y]| {
+                    (x - self.press_origin[0]).hypot(y - self.press_origin[1]) < TOUCH_SLOP
+                }));
 
         if let Some(idx) = toggle_menu_idx {
             self.task_menu_idx = if self.task_menu_idx == Some(idx) {
@@ -12700,7 +16702,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     ) {
         let p = self.sys.palette();
         let div_h = 16.0;
-        let top_h = ((app_rect.height - div_h) * self.split_ratio).clamp(96.0, app_rect.height - 112.0);
+        let top_h =
+            ((app_rect.height - div_h) * self.split_ratio).clamp(96.0, app_rect.height - 112.0);
         let top_rect = Rect {
             x: app_rect.x,
             y: app_rect.y,
@@ -12769,7 +16772,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             width: div_rect.width,
             height: div_rect.height + 12.0,
         };
-        let _rd = f.target(MULTI_ID + 500, hit_div, "Resize split screen", true, Role::Slider);
+        let _rd = f.target(
+            MULTI_ID + 500,
+            hit_div,
+            "Resize split screen",
+            true,
+            Role::Slider,
+        );
         f.paint_rect(div_rect, 0.0, p.card_elevated);
         let handle_col = if p.dark {
             Color(0xFF, 0xFF, 0xFF, 235)
@@ -12803,8 +16812,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     ) {
         let p = self.sys.palette();
         let cap_h = 36.0;
-        win.x = win.x.clamp(phone.x + 6.0, phone.x + phone.width - win.w - 6.0);
-        win.y = win.y.clamp(phone.y + status_h + 6.0, phone.y + phone.height - nav_h - 120.0);
+        win.x = win
+            .x
+            .clamp(phone.x + 6.0, phone.x + phone.width - win.w - 6.0);
+        win.y = win.y.clamp(
+            phone.y + status_h + 6.0,
+            phone.y + phone.height - nav_h - 120.0,
+        );
         let frame = Rect {
             x: win.x,
             y: win.y,
@@ -12845,7 +16859,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             width: (cap.width - 76.0).max(40.0),
             height: cap_h,
         };
-        let _r_drag = f.target(MULTI_ID + 600, drag_bar, "Move freeform window", true, Role::Button);
+        let _r_drag = f.target(
+            MULTI_ID + 600,
+            drag_bar,
+            "Move freeform window",
+            true,
+            Role::Button,
+        );
         f.styled_text(
             Rect {
                 x: cap.x + 12.0,
@@ -12858,13 +16878,35 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             text_style(13.5, 500, 0),
         );
 
-        let r_max = f.target(MULTI_ID + 601, max_btn, "Maximize window", true, Role::Button);
+        let r_max = f.target(
+            MULTI_ID + 601,
+            max_btn,
+            "Maximize window",
+            true,
+            Role::Button,
+        );
         f.state_layer(r_max, 16.0, Color(255, 255, 255, 255));
-        paint_sys_icon(f, max_btn.inset(7.0), SysIcon::Maximize, Color(255, 255, 255, 240));
+        paint_sys_icon(
+            f,
+            max_btn.inset(7.0),
+            SysIcon::Maximize,
+            Color(255, 255, 255, 240),
+        );
 
-        let r_cls = f.target(MULTI_ID + 602, close_btn, "Close window", true, Role::Button);
+        let r_cls = f.target(
+            MULTI_ID + 602,
+            close_btn,
+            "Close window",
+            true,
+            Role::Button,
+        );
         f.state_layer(r_cls, 16.0, Color(255, 255, 255, 255));
-        paint_sys_icon(f, close_btn.inset(7.0), SysIcon::Close, Color(255, 255, 255, 240));
+        paint_sys_icon(
+            f,
+            close_btn.inset(7.0),
+            SysIcon::Close,
+            Color(255, 255, 255, 240),
+        );
 
         // Live interactive app content inside freeform window!
         let act = self.render_live_app(
@@ -12942,15 +16984,36 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         f.within(phone, |f| {
             f.paint_rect(kb, 0.0, kb_bg);
             // Top Gboard toolbar strip
-            let bar = Rect { x: kb.x, y: kb.y, width: kb.width, height: 34.0 };
+            let bar = Rect {
+                x: kb.x,
+                y: kb.y,
+                width: kb.width,
+                height: 34.0,
+            };
             f.styled_text(
-                Rect { x: bar.x + 14.0, y: bar.y, width: 120.0, height: 34.0 },
+                Rect {
+                    x: bar.x + 14.0,
+                    y: bar.y,
+                    width: 120.0,
+                    height: 34.0,
+                },
                 "Gboard",
                 p.on_surface_variant,
                 text_style(12.0, 600, 0),
             );
-            let hide_r = Rect { x: bar.x + bar.width - 42.0, y: bar.y + 3.0, width: 34.0, height: 28.0 };
-            let rh = f.target(LAUNCHER_ID + 9000, hide_r, "Hide keyboard", true, Role::Button);
+            let hide_r = Rect {
+                x: bar.x + bar.width - 42.0,
+                y: bar.y + 3.0,
+                width: 34.0,
+                height: 28.0,
+            };
+            let rh = f.target(
+                LAUNCHER_ID + 9000,
+                hide_r,
+                "Hide keyboard",
+                true,
+                Role::Button,
+            );
             f.state_layer(rh, 14.0, p.on_surface);
             f.styled_text(hide_r, "⌄", p.on_surface_variant, text_style(16.0, 600, 1));
             if rh.clicked {
@@ -12981,14 +17044,27 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 &["@", "#", "$", "_", "&", "-", "+", "(", ")"],
                 &["*", "\"", "'", ":", ";", "!", "?"],
             ];
-            let active_rows = if self.ime_symbols { rows_sym } else { rows_alpha };
+            let active_rows = if self.ime_symbols {
+                rows_sym
+            } else {
+                rows_alpha
+            };
             let mut key_id = LAUNCHER_ID + 9010;
 
             // Row 0 (10 keys)
             let w0 = (kb.width - pad_x * 2.0 - gap * 9.0) / 10.0;
             for (i, &k) in active_rows[0].iter().enumerate() {
-                let lbl = if self.ime_shift && !self.ime_symbols { k.to_ascii_uppercase() } else { k.to_owned() };
-                let kr = Rect { x: kb.x + pad_x + i as f32 * (w0 + gap), y: y0, width: w0, height: row_h };
+                let lbl = if self.ime_shift && !self.ime_symbols {
+                    k.to_ascii_uppercase()
+                } else {
+                    k.to_owned()
+                };
+                let kr = Rect {
+                    x: kb.x + pad_x + i as f32 * (w0 + gap),
+                    y: y0,
+                    width: w0,
+                    height: row_h,
+                };
                 let r = f.target(key_id, kr, &lbl, true, Role::Button);
                 key_id += 1;
                 f.paint_rect(kr, 6.0, key_bg);
@@ -13004,8 +17080,17 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             let total_w1 = 9.0 * w0 + 8.0 * gap;
             let x1 = kb.x + (kb.width - total_w1) * 0.5;
             for (i, &k) in active_rows[1].iter().enumerate() {
-                let lbl = if self.ime_shift && !self.ime_symbols { k.to_ascii_uppercase() } else { k.to_owned() };
-                let kr = Rect { x: x1 + i as f32 * (w0 + gap), y: y1, width: w0, height: row_h };
+                let lbl = if self.ime_shift && !self.ime_symbols {
+                    k.to_ascii_uppercase()
+                } else {
+                    k.to_owned()
+                };
+                let kr = Rect {
+                    x: x1 + i as f32 * (w0 + gap),
+                    y: y1,
+                    width: w0,
+                    height: row_h,
+                };
                 let r = f.target(key_id, kr, &lbl, true, Role::Button);
                 key_id += 1;
                 f.paint_rect(kr, 6.0, key_bg);
@@ -13019,18 +17104,45 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             // Row 2: Shift + 7 keys + Backspace
             let y2 = y1 + row_h + row_gap;
             let side_w = (kb.width - pad_x * 2.0 - (7.0 * w0 + 8.0 * gap)) * 0.5;
-            let sh_r = Rect { x: kb.x + pad_x, y: y2, width: side_w, height: row_h };
+            let sh_r = Rect {
+                x: kb.x + pad_x,
+                y: y2,
+                width: side_w,
+                height: row_h,
+            };
             let r_sh = f.target(key_id, sh_r, "Shift", true, Role::Button);
             key_id += 1;
-            f.paint_rect(sh_r, 6.0, if self.ime_shift { p.primary_container } else { fn_bg });
+            f.paint_rect(
+                sh_r,
+                6.0,
+                if self.ime_shift {
+                    p.primary_container
+                } else {
+                    fn_bg
+                },
+            );
             f.state_layer(r_sh, 6.0, p.on_surface);
-            f.styled_text(sh_r, if self.ime_symbols { "=\\<" } else { "⇧" }, p.on_surface, text_style(16.0, 600, 1));
+            f.styled_text(
+                sh_r,
+                if self.ime_symbols { "=\\<" } else { "⇧" },
+                p.on_surface,
+                text_style(16.0, 600, 1),
+            );
             if r_sh.clicked {
                 toggle_shift = true;
             }
             for (i, &k) in active_rows[2].iter().enumerate() {
-                let lbl = if self.ime_shift && !self.ime_symbols { k.to_ascii_uppercase() } else { k.to_owned() };
-                let kr = Rect { x: sh_r.x + side_w + gap + i as f32 * (w0 + gap), y: y2, width: w0, height: row_h };
+                let lbl = if self.ime_shift && !self.ime_symbols {
+                    k.to_ascii_uppercase()
+                } else {
+                    k.to_owned()
+                };
+                let kr = Rect {
+                    x: sh_r.x + side_w + gap + i as f32 * (w0 + gap),
+                    y: y2,
+                    width: w0,
+                    height: row_h,
+                };
                 let r = f.target(key_id, kr, &lbl, true, Role::Button);
                 key_id += 1;
                 f.paint_rect(kr, 6.0, key_bg);
@@ -13040,7 +17152,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     press_char = lbl.chars().next();
                 }
             }
-            let bs_r = Rect { x: kb.x + kb.width - pad_x - side_w, y: y2, width: side_w, height: row_h };
+            let bs_r = Rect {
+                x: kb.x + kb.width - pad_x - side_w,
+                y: y2,
+                width: side_w,
+                height: row_h,
+            };
             let r_bs = f.target(key_id, bs_r, "Backspace", true, Role::Button);
             key_id += 1;
             f.paint_rect(bs_r, 6.0, fn_bg);
@@ -13055,20 +17172,36 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             let sym_w = 54.0;
             let punc_w = 34.0;
             let ent_w = 58.0;
-            let sp_w = (kb.width - pad_x * 2.0 - sym_w - punc_w * 2.0 - ent_w - gap * 4.0).max(80.0);
+            let sp_w =
+                (kb.width - pad_x * 2.0 - sym_w - punc_w * 2.0 - ent_w - gap * 4.0).max(80.0);
             let mut cx = kb.x + pad_x;
-            let sym_r = Rect { x: cx, y: y3, width: sym_w, height: row_h };
+            let sym_r = Rect {
+                x: cx,
+                y: y3,
+                width: sym_w,
+                height: row_h,
+            };
             let r_sym = f.target(key_id, sym_r, "Symbols", true, Role::Button);
             key_id += 1;
             f.paint_rect(sym_r, 18.0, fn_bg);
             f.state_layer(r_sym, 18.0, p.on_surface);
-            f.styled_text(sym_r, if self.ime_symbols { "ABC" } else { "?123" }, p.on_surface, text_style(13.0, 600, 1));
+            f.styled_text(
+                sym_r,
+                if self.ime_symbols { "ABC" } else { "?123" },
+                p.on_surface,
+                text_style(13.0, 600, 1),
+            );
             if r_sym.clicked {
                 toggle_sym = true;
             }
             cx += sym_w + gap;
 
-            let com_r = Rect { x: cx, y: y3, width: punc_w, height: row_h };
+            let com_r = Rect {
+                x: cx,
+                y: y3,
+                width: punc_w,
+                height: row_h,
+            };
             let r_com = f.target(key_id, com_r, ",", true, Role::Button);
             key_id += 1;
             f.paint_rect(com_r, 6.0, fn_bg);
@@ -13079,18 +17212,33 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
             cx += punc_w + gap;
 
-            let sp_r = Rect { x: cx, y: y3, width: sp_w, height: row_h };
+            let sp_r = Rect {
+                x: cx,
+                y: y3,
+                width: sp_w,
+                height: row_h,
+            };
             let r_sp = f.target(key_id, sp_r, "Space", true, Role::Button);
             key_id += 1;
             f.paint_rect(sp_r, 6.0, key_bg);
             f.state_layer(r_sp, 6.0, p.on_surface);
-            f.styled_text(sp_r, "English", p.on_surface_variant, text_style(12.0, 400, 1));
+            f.styled_text(
+                sp_r,
+                "English",
+                p.on_surface_variant,
+                text_style(12.0, 400, 1),
+            );
             if r_sp.clicked {
                 press_char = Some(' ');
             }
             cx += sp_w + gap;
 
-            let dot_r = Rect { x: cx, y: y3, width: punc_w, height: row_h };
+            let dot_r = Rect {
+                x: cx,
+                y: y3,
+                width: punc_w,
+                height: row_h,
+            };
             let r_dot = f.target(key_id, dot_r, ".", true, Role::Button);
             key_id += 1;
             f.paint_rect(dot_r, 6.0, fn_bg);
@@ -13101,7 +17249,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
             cx += punc_w + gap;
 
-            let ent_r = Rect { x: cx, y: y3, width: ent_w, height: row_h };
+            let ent_r = Rect {
+                x: cx,
+                y: y3,
+                width: ent_w,
+                height: row_h,
+            };
             let r_ent = f.target(key_id, ent_r, "Done", true, Role::Button);
             f.paint_rect(ent_r, 21.0, p.primary);
             f.state_layer(r_ent, 21.0, p.on_primary);
@@ -13125,6 +17278,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     let next: String = chars.into_iter().collect();
                     self.ime_cursor = pos + 1;
                     self.set_edit_text(id, &next);
+                    f.continuous(phone);
                     if self.ime_shift && !self.ime_symbols {
                         self.ime_shift = false;
                     }
@@ -13137,6 +17291,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         let next: String = chars.into_iter().collect();
                         self.ime_cursor = pos - 1;
                         self.set_edit_text(id, &next);
+                        f.continuous(phone);
                     }
                 } else if do_enter {
                     self.ime_target = None;
@@ -13156,6 +17311,24 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         gmail_text: &mut String,
     ) -> ShellAction {
         match app {
+            AppId::Wallpaper => {
+                let phone = self.last_phone_rect;
+                let nav_h = self.nav_bar_height();
+                if self.mode == ShellMode::Fullscreen(AppId::Wallpaper) {
+                    self.render_launcher_subscreen(f, phone, 31.0, nav_h, f.time());
+                } else {
+                    let page = match self.app_transition {
+                        AppTransition::Closing {
+                            app: AppId::Wallpaper,
+                            ..
+                        } if self.prev_launcher_sub != LauncherSub::None => self.prev_launcher_sub,
+                        _ => LauncherSub::WallpaperStyle,
+                    };
+                    self.render_launcher_sub_page(f, page, phone, 31.0, nav_h, f.time());
+                }
+                ShellAction::None
+            }
+
             AppId::Contacts => {
                 self.embedded.render_contacts(f, bounds);
                 ShellAction::None
@@ -13165,13 +17338,22 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 ShellAction::None
             }
             AppId::Settings => {
-                let unread = self.notifications.iter().filter(|n| !n.snoozed && !n.dismissing).count();
+                let unread = self
+                    .notifications
+                    .iter()
+                    .filter(|n| !n.snoozed && !n.dismissing)
+                    .count();
                 let installed = &self.sys.shiraz.installed_apps;
-                if self.settings_apps.as_ref().is_some_and(|apps| !apps.matches(installed)) {
+                if self
+                    .settings_apps
+                    .as_ref()
+                    .is_some_and(|apps| !apps.matches(installed))
+                {
                     self.settings_apps = None;
                 }
-                let catalog = self.settings_apps.get_or_insert_with(||
-                    settings_apps::SettingsApps::new(&self.desktop_registry, installed));
+                let catalog = self.settings_apps.get_or_insert_with(|| {
+                    settings_apps::SettingsApps::new(&self.desktop_registry, installed)
+                });
                 if catalog.poll() {
                     f.wake_at(f.time() + 0.05);
                 }
@@ -13193,6 +17375,14 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         );
                     }
                 };
+                let settings_foreground = !self.lockscreen.locked
+                    && match self.mode {
+                        ShellMode::Fullscreen(AppId::Settings) => true,
+                        ShellMode::Split { top, bottom } => {
+                            top == AppId::Settings || bottom == AppId::Settings
+                        }
+                        _ => false,
+                    };
                 let ctx = settings::SettingsHostContext {
                     clock: &self.clock.hm(),
                     date: &self.clock.date(),
@@ -13201,15 +17391,23 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     history: &self.notif_history,
                     device: &self.device_info,
                     paint_app_icon: Some(&paint_icon),
+                    foreground: settings_foreground,
                 };
-                match self
-                    .settings_app
-                    .show(f, bounds, SETTINGS_ID, &mut self.sys, pointer, &ctx)
-                {
+                let action =
+                    self.settings_app
+                        .show(f, bounds, SETTINGS_ID, &mut self.sys, pointer, &ctx);
+                match action {
                     settings::SettingsAction::None => ShellAction::None,
-                    settings::SettingsAction::JoinWifi(network) => ShellAction::JoinWifi(network),
-                    settings::SettingsAction::ConnectBluetooth(address, connect) => ShellAction::ConnectBluetooth(address, connect),
-                    settings::SettingsAction::AdvancedRadioSettings(panel) => ShellAction::AdvancedRadioSettings(panel),
+                    settings::SettingsAction::FocusSearch => {
+                        ShellAction::FocusTextField(ID_SETTINGS_SEARCH)
+                    }
+                    settings::SettingsAction::JoinWifi(network, password) => ShellAction::JoinWifi(network, password),
+                    settings::SettingsAction::ConnectBluetooth(address, connect) => {
+                        ShellAction::ConnectBluetooth(address, connect)
+                    }
+                    settings::SettingsAction::AdvancedRadioSettings(panel) => {
+                        ShellAction::AdvancedRadioSettings(panel)
+                    }
                     settings::SettingsAction::OpenApp(idx) => {
                         if let Some(a) = AppId::from_index(idx) {
                             ShellAction::OpenApp(a)
@@ -13229,6 +17427,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         ShellAction::ClearNotificationHistory
                     }
                     settings::SettingsAction::OpenVolume => ShellAction::OpenVolume,
+                    settings::SettingsAction::OpenWallpaperStyle => ShellAction::OpenWallpaperStyle,
                     settings::SettingsAction::LockNow => ShellAction::LockNow,
                     settings::SettingsAction::ShirazLaunchPackage(pkg) => {
                         ShellAction::ShirazLaunchPackage(pkg)
@@ -13238,11 +17437,16 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     }
                     settings::SettingsAction::ShirazStopAll => ShellAction::ShirazStopAll,
                     settings::SettingsAction::ShirazRefresh => ShellAction::ShirazRefresh,
+                    settings::SettingsAction::DefaultAppsChanged => {
+                        self.desktop_registry.reload_defaults();
+                        ShellAction::ShowToast("Default app updated".into())
+                    }
                 }
             }
-            _ => self
-                .builtin_apps
-                .show(f, app, bounds, id_base, &mut self.sys, pointer, self.clock),
+            _ => {
+                self.builtin_apps
+                    .show(f, app, bounds, id_base, &mut self.sys, pointer, self.clock)
+            }
         }
     }
 }
@@ -13265,6 +17469,62 @@ fn cursor_index_for_x(f: &Frame<'_>, text: &str, style: TextStyle, rel_x: f32) -
         }
     }
     best_idx
+}
+
+fn subtract_rects(base: Rect, occluders: &[Rect]) -> Vec<Rect> {
+    let mut regions = vec![base];
+    let mut next = Vec::new();
+    for &occ in occluders {
+        if occ.width <= 0.0 || occ.height <= 0.0 {
+            continue;
+        }
+        next.clear();
+        for r in &regions {
+            let inter = r.intersect(occ);
+            if inter.width <= 0.0 || inter.height <= 0.0 {
+                next.push(*r);
+                continue;
+            }
+            let r_right = r.x + r.width;
+            let r_bot = r.y + r.height;
+            let i_right = inter.x + inter.width;
+            let i_bot = inter.y + inter.height;
+            if inter.y > r.y {
+                next.push(Rect {
+                    x: r.x,
+                    y: r.y,
+                    width: r.width,
+                    height: inter.y - r.y,
+                });
+            }
+            if i_bot < r_bot {
+                next.push(Rect {
+                    x: r.x,
+                    y: i_bot,
+                    width: r.width,
+                    height: r_bot - i_bot,
+                });
+            }
+            if inter.x > r.x {
+                next.push(Rect {
+                    x: r.x,
+                    y: inter.y,
+                    width: inter.x - r.x,
+                    height: inter.height,
+                });
+            }
+            if i_right < r_right {
+                next.push(Rect {
+                    x: i_right,
+                    y: inter.y,
+                    width: r_right - i_right,
+                    height: inter.height,
+                });
+            }
+        }
+        std::mem::swap(&mut regions, &mut next);
+    }
+    regions
 }
 
 fn mask_rounded_corners(f: &mut Frame<'_>, rect: Rect, r: f32, bg: Color) {
@@ -13432,7 +17692,13 @@ pub fn paint_wallpaper(f: &mut Frame<'_>, b: Rect, idx: usize) {
 }
 
 /// Asymmetric vertical rounded rectangle (independent top and bottom corner radii) with zero seam.
-pub(crate) fn paint_asym_rect(f: &mut Frame<'_>, r: Rect, top_rad: f32, bot_rad: f32, color: Color) {
+pub(crate) fn paint_asym_rect(
+    f: &mut Frame<'_>,
+    r: Rect,
+    top_rad: f32,
+    bot_rad: f32,
+    color: Color,
+) {
     f.paint_asym_rect(r, top_rad, bot_rad, color);
 }
 
@@ -13448,6 +17714,14 @@ pub fn paint_sys_icon(f: &mut Frame<'_>, r: Rect, kind: SysIcon, c: Color) {
 
 #[cfg(target_arch = "wasm32")]
 impl<E: EmbeddedApps> LauncherDemo<E> {
+    /// Start a deterministic browser fixture in a single fullscreen task.
+    pub fn seed_recents_debug(&mut self) {
+        self.tasks.clear();
+        self.notifications.clear();
+        self.open_app(AppId::Clock, 0.0);
+        self.app_transition = AppTransition::None;
+    }
+
     /// Toggle Wisp's system dark theme from the browser debug workbench (compiled on `wasm32` only).
     pub fn set_dark_theme(&mut self, dark: bool) {
         self.sys.dark_theme = dark;
@@ -13458,41 +17732,33 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.clear_all_dismissible_notifications(now);
     }
 
-    /// Render the production heads-up notification banner alone over the home wallpaper
-    /// for interactive browser debugging (`wasm32` only; zero bytes in native/phone builds).
-    pub fn show_heads_up_debug(&mut self, f: &mut Frame<'_>, pinned: bool) {
-        let now = f.input().time;
-        self.clock = self.time_service.now();
-        self.lockscreen.locked = false;
-        self.sys.dnd_enabled = false;
-        self.shade_stage = 0;
-        self.power_open = false;
-
-        if pinned && let Some(idx) = self.heads_up_index(now) {
+    /// Keep the active heads-up banner visible until the user interacts with it.
+    pub fn pin_heads_up_debug(&mut self, now: f64) {
+        if let Some(idx) = self.heads_up_index(now) {
             self.notifications[idx].heads_up_until = Some(f64::INFINITY);
         }
-
-        let viewport = f.viewport();
-        let phone = Rect {
-            height: viewport.width * 2960.0 / 1440.0,
-            ..viewport
-        };
-        f.within(viewport, |f| {
-            self.wallpapers.home.paint(f, phone, self.sys.wallpaper_idx);
-        });
-        if let Some(idx) = self.heads_up_index(now) {
-            self.render_heads_up_source(
-                f,
-                Rect { height: 30.0, ..viewport },
-                idx,
-                Color(255, 255, 255, 255),
-            );
-        }
-        self.render_heads_up_banner(f, viewport, 38.0, now);
     }
 
     /// Snapshot live notification & shade state as JSON for the browser debugger inspector.
     pub fn debug_notifications_state_json(&self, mode: u32, now: f64) -> String {
+        if mode == 4 {
+            let (screen, app) = match self.mode {
+                ShellMode::Fullscreen(app) => ("fullscreen", app.name()),
+                ShellMode::Overview => ("recents", ""),
+                ShellMode::Home => ("home", ""),
+                _ => ("other", ""),
+            };
+            let switch_offset = self
+                .quick_switch_frame(self.last_phone_rect.width)
+                .map_or(0.0, |(_, _, offset, _)| offset);
+            return format!(
+                "{{\"mode\":\"{screen}\",\"app\":\"{app}\",\"taskCount\":{},\"recentsProgress\":{},\"appTransitionActive\":{},\"quickSwitchOffset\":{switch_offset}}}",
+                self.tasks.len(),
+                self.overview_anim.value,
+                !matches!(self.app_transition, AppTransition::None),
+            );
+        }
+
         fn esc(s: &str) -> String {
             let mut out = String::with_capacity(s.len());
             for ch in s.chars() {

@@ -17,8 +17,8 @@ pub mod haptics;
 pub mod notification_led;
 pub mod power;
 pub mod shiraz;
-pub mod wifi;
 mod time;
+pub mod wifi;
 
 use crate::services::{
     AmbientLightBackend, DeviceBackends, FingerprintBackend, FlashlightBackend, FontBackend,
@@ -36,7 +36,12 @@ pub(crate) fn find_in_path(bin: &str) -> Option<PathBuf> {
             }
         }
     }
-    for dir in ["/run/current-system/sw/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+    for dir in [
+        "/run/current-system/sw/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+    ] {
         let cand = Path::new(dir).join(bin);
         if cand.is_file() {
             return Some(cand);

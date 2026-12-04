@@ -1,11 +1,12 @@
 use super::*;
 
+pub(super) const REVEAL_DURATION: f64 = 0.45;
+
 const ID: u64 = SHADE_ID + 600;
 const MIN_ACTIVE_TILES: usize = 4;
 const DEFAULT_ACTIVE_TILES: usize = 16;
 const TILE_HEIGHT: f32 = 78.0;
 const ROW_PITCH: f32 = 86.0;
-const FIRST_ROW: f32 = 92.0;
 const AVAILABLE_HEADER: f32 = 66.0;
 
 fn key(tile: QsTileKind) -> &'static str {
@@ -71,6 +72,7 @@ fn available_tiles(tiles: &[QsTileKind]) -> impl Iterator<Item = QsTileKind> + '
 
 struct EditorLayout {
     body: Rect,
+    first_row: f32,
     active_count: usize,
     available_count: usize,
     section_y: f32,
@@ -83,11 +85,13 @@ impl EditorLayout {
             height: (phone.height - (top - phone.y) - 70.0).max(0.0),
             ..phone
         };
+        let first_row = phone.y + QS_EXPANDED_GRID_TOP - body.y;
         Self {
             body,
+            first_row,
             active_count,
             available_count: QsTileKind::DEFAULT_ORDER.len() - active_count,
-            section_y: FIRST_ROW + active_count.div_ceil(2) as f32 * ROW_PITCH + 4.0,
+            section_y: first_row + active_count.div_ceil(2) as f32 * ROW_PITCH + 4.0,
         }
     }
 
@@ -101,7 +105,7 @@ impl EditorLayout {
 
     fn tile(&self, index: usize, scroll: f32) -> Rect {
         let (row, origin) = if index < self.active_count {
-            (index, FIRST_ROW)
+            (index, self.first_row)
         } else {
             (index - self.active_count, self.section_y + AVAILABLE_HEADER)
         };
@@ -123,7 +127,7 @@ impl EditorLayout {
             return Some(self.active_count + 1);
         }
         let col = usize::from(point[0] >= self.body.x + self.body.width * 0.5);
-        let row = ((y - FIRST_ROW).max(0.0) / ROW_PITCH) as usize;
+        let row = ((y - self.first_row).max(0.0) / ROW_PITCH) as usize;
         Some((row * 2 + col).min(self.active_count))
     }
 }
@@ -193,9 +197,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
         } else {
             let to = slot.min(count - 1);
-            if to != index {
-                let tile = self.qs_tiles.remove(index);
-                self.qs_tiles.insert(to, tile);
+            if bhoo::reorder::move_reorder_item(&mut self.qs_tiles, index, to) {
                 self.save_qs_tiles(now);
             }
         }
@@ -270,42 +272,28 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         pointer_down: bool,
         now: f64,
     ) {
-        let p = self.sys.palette();
         let progress = self.qs_edit_anim.value.clamp(0.0, 1.0);
-        if progress <= 0.005 {
-            return;
-        }
+        let backdrop = self.sys.palette().qs_backdrop;
+        f.circular_reveal(phone, self.qs_edit_origin, progress, backdrop, |f, _| {
+            self.paint_qs_tile_editor(f, phone, status_h, pointer_down, now);
+        });
+    }
 
-        let [ox, oy] = self.qs_edit_origin;
-        let radius = lerp(16.0, phone.width.hypot(phone.height) * 1.04, progress);
-        if progress >= 0.995 {
-            f.paint_rect(phone, 0.0, p.qs_backdrop);
-        } else {
-            f.paint_rect(
-                Rect {
-                    x: ox - radius,
-                    y: oy - radius,
-                    width: radius * 2.0,
-                    height: radius * 2.0,
-                },
-                radius,
-                p.qs_backdrop,
-            );
-        }
-        let alpha = |rect: Rect| {
-            if progress >= 0.995 {
-                return 1.0;
-            }
-            let distance = (rect.x + rect.width * 0.5 - ox).hypot(rect.y + rect.height * 0.5 - oy);
-            smoothstep(distance - 4.0, distance + 12.0, radius)
-        };
-
+    fn paint_qs_tile_editor(
+        &mut self,
+        f: &mut Frame<'_>,
+        phone: Rect,
+        status_h: f32,
+        pointer_down: bool,
+        now: f64,
+    ) {
+        let p = self.sys.palette();
         let top = phone.y + status_h;
         let layout = EditorLayout::new(phone, top, self.qs_tiles.len());
         let max_scroll = layout.max_scroll();
         self.last_scroll_max[5] = max_scroll;
         self.qs_edit_scroll = self.qs_edit_scroll.clamp(0.0, max_scroll);
-        let interactive = self.qs_edit_open && progress >= 0.95;
+        let interactive = self.qs_edit_open && self.qs_edit_anim.value >= 1.0;
         let dt =
             (now - self.qs_edit_last_frame.replace(now).unwrap_or(now)).clamp(0.0, 0.04) as f32;
         if !pointer_down {
@@ -339,13 +327,25 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             && index < active_count
             && slot < active_count
         {
-            let tile = tiles.remove(index);
-            tiles.insert(slot, tile);
+            bhoo::reorder::move_reorder_item(&mut tiles, index, slot);
         }
 
         let scroll = self.qs_edit_scroll;
+        let viewport = Rect {
+            y: layout.body.y + scroll,
+            ..layout.body
+        };
+        let placements = self.qs_edit_reorder.layout(
+            f,
+            viewport,
+            0.15 * f64::from(self.sys.anim_scale()),
+            tiles
+                .iter()
+                .enumerate()
+                .map(|(index, tile)| (*tile as u64, layout.tile(index, 0.0))),
+        );
         let instruction = Rect {
-            y: layout.body.y + 27.0 - scroll,
+            y: layout.body.y + 22.0 - scroll,
             height: 36.0,
             ..layout.body
         };
@@ -365,17 +365,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             f.styled_text(
                 instruction,
                 active_hint,
-                p.on_surface_variant.opacity(alpha(instruction)),
+                p.on_surface_variant,
                 text_style(13.0, 400, 1),
             );
-            f.paint_rect(
-                section,
-                22.0,
-                p.settings_bg.opacity(alpha(Rect {
-                    height: 28.0,
-                    ..section
-                })),
-            );
+            f.paint_rect(section, 22.0, p.settings_bg);
             let caption = Rect {
                 height: AVAILABLE_HEADER,
                 ..section
@@ -394,12 +387,20 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             f.styled_text(
                 caption,
                 available_hint,
-                p.on_surface_variant.opacity(alpha(caption)),
+                p.on_surface_variant,
                 text_style(13.0, 400, 1),
             );
 
-            for (index, &tile) in tiles.iter().enumerate() {
-                let bounds = layout.tile(index, scroll);
+            for (index, (&tile, presented)) in tiles.iter().zip(placements).enumerate() {
+                let is_lifted = lifted.is_some_and(|(_, _, lifted_tile)| lifted_tile == tile);
+                let bounds = if is_lifted {
+                    layout.tile(index, scroll)
+                } else {
+                    Rect {
+                        y: presented.y - scroll,
+                        ..presented
+                    }
+                };
                 if bounds.y + bounds.height <= layout.body.y
                     || bounds.y >= layout.body.y + layout.body.height
                 {
@@ -407,15 +408,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 }
                 self.last_qs_edit_tiles
                     .push((index, bounds.intersect(layout.body)));
-                let a = alpha(bounds);
-                if a <= 0.01 {
+                if is_lifted {
+                    f.paint_rect(bounds, 28.0, p.outline.opacity(0.16));
                     continue;
                 }
-                if lifted.is_some_and(|(_, _, lifted_tile)| lifted_tile == tile) {
-                    f.paint_rect(bounds, 28.0, p.outline.opacity(0.16 * a));
-                    continue;
-                }
-                if self.paint_editor_tile(f, bounds, tile, a, interactive && lifted.is_none())
+                if self.paint_editor_tile(f, bounds, tile, 1.0, interactive && lifted.is_none())
                     && index >= active_count
                 {
                     add = Some(index - active_count);
@@ -445,12 +442,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             height: layout.body.y - phone.y,
             ..phone
         };
-        let header_alpha = alpha(Rect {
-            y: top + 21.0,
-            height: 44.0,
-            ..phone
-        });
-        f.paint_rect(header, 0.0, p.qs_backdrop.opacity(header_alpha));
+        f.paint_rect(header, 0.0, p.qs_backdrop);
         let back = Rect {
             x: phone.x + 13.0,
             y: top + 21.0,
@@ -463,43 +455,32 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             width: 61.0,
             height: back.height,
         };
-        if header_alpha > 0.01 {
-            let back_target = f.target(ID, back, "Done editing", interactive, Role::Button);
-            let reset_target = f.target(ID + 1, reset, "Reset tiles", interactive, Role::Button);
-            f.state_layer(back_target, 22.0, p.on_surface.opacity(header_alpha));
-            f.state_layer(reset_target, 22.0, p.on_surface.opacity(header_alpha));
-            paint_sys_icon(
-                f,
-                back.inset(11.0),
-                SysIcon::Back,
-                p.on_surface.opacity(header_alpha),
-            );
-            f.styled_text(
-                Rect {
-                    x: phone.x + 77.0,
-                    width: 100.0,
-                    ..back
-                },
-                "Edit",
-                p.on_surface.opacity(header_alpha),
-                text_style(21.0, 500, 0),
-            );
-            f.styled_text(
-                reset,
-                "RESET",
-                p.on_surface.opacity(header_alpha),
-                text_style(12.5, 500, 1),
-            );
-            if back_target.clicked {
-                self.qs_edit_open = false;
-                self.qs_edit_anim.set(0.0, now, 0.28, 0.24);
-                self.qs_edit_drag = None;
-            }
-            if reset_target.clicked {
-                self.qs_tiles = defaults();
-                self.qs_edit_scroll = 0.0;
-                self.save_qs_tiles(now);
-            }
+        let back_target = f.target(ID, back, "Done editing", interactive, Role::Button);
+        let reset_target = f.target(ID + 1, reset, "Reset tiles", interactive, Role::Button);
+        f.state_layer(back_target, 22.0, p.on_surface);
+        f.state_layer(reset_target, 22.0, p.on_surface);
+        paint_sys_icon(f, back.inset(11.0), SysIcon::Back, p.on_surface);
+        f.styled_text(
+            Rect {
+                x: phone.x + 77.0,
+                width: 100.0,
+                ..back
+            },
+            "Edit",
+            p.on_surface,
+            text_style(21.0, 500, 0),
+        );
+        f.styled_text(reset, "RESET", p.on_surface, text_style(12.5, 500, 1));
+        if back_target.clicked {
+            self.qs_edit_open = false;
+            self.qs_edit_anim
+                .set(0.0, now, REVEAL_DURATION, REVEAL_DURATION);
+            self.qs_edit_drag = None;
+        }
+        if reset_target.clicked {
+            self.qs_tiles = defaults();
+            self.qs_edit_scroll = 0.0;
+            self.save_qs_tiles(now);
         }
     }
 }

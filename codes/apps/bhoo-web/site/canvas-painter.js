@@ -1,7 +1,10 @@
+import {drawProjectiveGL, drawProjectiveSoftware, drawProjectiveMesh, screenHomography, projectiveSourceBounds, shiftProjectiveSource} from './projective-mesh.mjs';
 // Shared Bhoo packet protocol, drawn into a caller-provided canvas region.
 const decoder=new TextDecoder();
 const roleNames=['button','checkbox','radio group','radio','switch','slider','tab list','tab','list','list item','progress','tooltip','group','text field','menu','menu item','link','toggle button','status','dialog','dialog description','carousel','carousel item'];
-const imageCache=new Map();let imageCacheBytes=0;
+// Image IDs are allocated inside each WASM instance and restart on reload.
+const imageCaches = new WeakMap();
+const imageCacheLimit = 16 * 1024 * 1024;
 const PERSIAN_RE=/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 function takeColor(view,at){return `rgba(${view.getUint8(at)},${view.getUint8(at+1)},${view.getUint8(at+2)},${view.getUint8(at+3)/255})`;}
 export function paintPacket(ctx, engine, packet, box, clip, sansFamily = "Arial"){
@@ -12,7 +15,7 @@ export function paintPacket(ctx, engine, packet, box, clip, sansFamily = "Arial"
   const v=new DataView(packet.buffer,packet.byteOffset,packet.byteLength);
   if(v.getUint32(0,true)!==0x42484f4f||v.getUint32(4,true)!==1)throw Error('Unsupported Bhoo render packet');
   const count=v.getUint32(8,true),active=Boolean(v.getUint32(12,true)),wake=v.getFloat64(16,true),semanticCount=v.getUint32(24,true);
-  let at=32;const renderedText=[],ripples=[],paths=[],layers=[];
+  let at=32;const renderedText=[],ripples=[],paths=[],layers=[],transforms=[];
   const rect=()=>{const b=[0,4,8,12].map(offset=>v.getFloat32(at+offset,true));at+=16;return b;};
   const text=()=>{const n=v.getUint32(at,true);at+=4;const value=decoder.decode(packet.subarray(at,at+n));at=(at+n+3)&~3;return value;};
   ctx.font=defaultFont;ctx.textBaseline='alphabetic';
@@ -40,8 +43,25 @@ export function paintPacket(ctx, engine, packet, box, clip, sansFamily = "Arial"
     }
     else if(tag===13){const origin=v.getFloat32(at,true),scale=v.getFloat32(at+4,true);at+=8;ctx.save();ctx.translate(0,origin);ctx.scale(1,scale);ctx.translate(0,-origin);}
     else if(tag===14){ctx.restore();}
-    else if(tag===20){const tx_ox=v.getFloat32(at,true),tx_oy=v.getFloat32(at+4,true),tx=v.getFloat32(at+8,true),ty=v.getFloat32(at+12,true),sx=v.getFloat32(at+16,true),sy=v.getFloat32(at+20,true),rot=v.getFloat32(at+24,true);at+=28;ctx.save();ctx.translate(tx_ox+tx,tx_oy+ty);ctx.rotate(rot);ctx.scale(sx,sy);ctx.translate(-tx_ox,-tx_oy);}
-    else if(tag===21){ctx.restore();}
+    else if(tag===20){const tx_ox=v.getFloat32(at,true),tx_oy=v.getFloat32(at+4,true),tx=v.getFloat32(at+8,true),ty=v.getFloat32(at+12,true),sx=v.getFloat32(at+16,true),sy=v.getFloat32(at+20,true),rot=v.getFloat32(at+24,true);at+=28;ctx.save();transforms.push(null);ctx.translate(tx_ox+tx,tx_oy+ty);ctx.rotate(rot);ctx.scale(sx,sy);ctx.translate(-tx_ox,-tx_oy);}
+    else if(tag===25){
+      const matrix=Array.from({length:9},(_,i)=>v.getFloat32(at+i*4,true));at+=36;
+      const parent=ctx, width=ctx.canvas.width, height=ctx.canvas.height;
+      const transform=ctx.getTransform(), screenProjection=screenHomography(matrix,transform);
+      const [x0,y0,sw,sh]=screenProjection?projectiveSourceBounds(screenProjection,width,height):[0,0,width,height];
+      const projection=screenProjection&&shiftProjectiveSource(screenProjection,x0,y0);
+      const surface=typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(sw,sh):document.createElement('canvas');
+      surface.width=sw;surface.height=sh;
+      ctx=surface.getContext('2d');ctx.setTransform(transform.a,transform.b,transform.c,transform.d,transform.e-x0,transform.f-y0);
+      ctx.font=parent.font;ctx.textBaseline=parent.textBaseline;ctx.textAlign=parent.textAlign;
+      transforms.push({parent,surface,projection,width,height});
+    }
+    else if(tag===21){
+      if(!transforms.length)throw Error('Unbalanced Bhoo transform stack');
+      const projected=transforms.pop();
+      if(!projected)ctx.restore();
+      else{ctx=projected.parent;if(projected.projection){ctx.save();ctx.setTransform(1,0,0,1,0,0);if(!drawProjectiveGL(ctx,projected.surface,projected.projection,projected.width,projected.height)&&!drawProjectiveSoftware(ctx,projected.surface,projected.projection,projected.width,projected.height))drawProjectiveMesh(ctx,projected.surface,projected.projection,[0,0,projected.surface.width,projected.surface.height],24,24);ctx.restore();}}
+    }
     else if(tag===22){
       const [lx,ly,lw,lh]=rect(),alpha=Math.max(0,Math.min(1,v.getFloat32(at,true)));at+=4;
       const cw=ctx.canvas.width,ch=ctx.canvas.height;
@@ -65,6 +85,14 @@ export function paintPacket(ctx, engine, packet, box, clip, sansFamily = "Arial"
         layers.push({parent:ctx,surface,x0,y0,pw,ph,alpha,skipped:false});
         ctx=lctx;
       }
+    }
+    else if(tag===24){
+      const [x,y,w,h]=rect(),radius=v.getFloat32(at,true);at+=4;
+      ctx.save();ctx.beginPath();
+      if(w>0&&h>0)ctx.roundRect(x,y,w,h,Math.max(0,Math.min(radius,w/2,h/2)));
+      else ctx.rect(0,0,0,0);
+      ctx.clip();
+      layers.push({parent:ctx,skipped:true});
     }
     else if(tag===23){
       const layer=layers.pop();if(!layer)throw Error('Unbalanced Bhoo layer stack');
@@ -95,10 +123,52 @@ export function paintPacket(ctx, engine, packet, box, clip, sansFamily = "Arial"
     else if(tag===18){const [x,y,bw,bh]=rect();ctx.fillStyle=takeColor(v,at);at+=4;if(bw<=0||bh<=0)continue;ctx.beginPath();ctx.ellipse(x+bw/2,y+bh/2,bw/2,bh/2,0,0,Math.PI*2);ctx.fill();}
     else if(tag===17){const p=Array.from({length:3},(_,i)=>[v.getFloat32(at+i*8,true),v.getFloat32(at+i*8+4,true)]);at+=24;const count=v.getUint32(at,true),width=v.getFloat32(at+4,true);at+=8;const color=takeColor(v,at);at+=4;ctx.save();ctx.beginPath();ctx.moveTo(...p[0]);for(let i=1;i<Math.min(count,3);i++)ctx.lineTo(...p[i]);ctx.lineWidth=width;ctx.strokeStyle=color;ctx.lineCap='butt';ctx.lineJoin='miter';ctx.stroke();ctx.restore();}
     else if(tag===15){const color=takeColor(v,at);at+=4;const bounds=rect(),contours=v.getUint32(at,true);at+=4;ctx.save();ctx.beginPath();ctx.rect(...bounds);ctx.clip();ctx.fillStyle=color;ctx.beginPath();for(let c=0;c<contours;c++){const n=v.getUint32(at,true);at+=4;for(let i=0;i<n;i++){const x=v.getFloat32(at,true),y=v.getFloat32(at+4,true);at+=8;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);}ctx.closePath();}ctx.fill('evenodd');ctx.restore();}
-    else if(tag===16){const [x,y,bw,bh]=rect(),uv=[0,4,8,12].map(o=>v.getFloat32(at+o,true));at+=16;const radius=v.getFloat32(at,true);at+=4;const alpha=v.getUint8(at+3)/255;at+=4;const id=v.getUint32(at,true),iw=v.getUint32(at+4,true),ih=v.getUint32(at+8,true),ptr=v.getUint32(at+12,true);at+=16;let entry=imageCache.get(id);if(!entry){const bytes=iw*ih*4;if(bytes>16*1024*1024||ptr+bytes>engine.memory.buffer.byteLength)throw Error('Invalid image buffer');while(imageCacheBytes+bytes>16*1024*1024&&imageCache.size){const [key,old]=imageCache.entries().next().value;imageCache.delete(key);imageCacheBytes-=old.bytes;}const surface=typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(iw,ih):document.createElement('canvas');surface.width=iw;surface.height=ih;surface.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(engine.memory.buffer.slice(ptr,ptr+bytes)),iw,ih),0,0);entry={surface,bytes};imageCache.set(id,entry);imageCacheBytes+=bytes;}else{imageCache.delete(id);imageCache.set(id,entry);}ctx.save();ctx.globalAlpha*=alpha;ctx.beginPath();ctx.roundRect(x,y,bw,bh,Math.max(0,Math.min(radius,bw/2,bh/2)));ctx.clip();const flipX=uv[2]<uv[0],flipY=uv[3]<uv[1];ctx.translate(x+(flipX?bw:0),y+(flipY?bh:0));ctx.scale(flipX?-1:1,flipY?-1:1);ctx.drawImage(entry.surface,Math.min(uv[0],uv[2])*iw,Math.min(uv[1],uv[3])*ih,Math.abs(uv[2]-uv[0])*iw,Math.abs(uv[3]-uv[1])*ih,0,0,bw,bh);ctx.restore();}
+    else if(tag===16){
+      const [x,y,bw,bh]=rect(),uv=[0,4,8,12].map(o=>v.getFloat32(at+o,true));at+=16;
+      const radius=v.getFloat32(at,true);at+=4;
+      const alpha=v.getUint8(at+3)/255;at+=4;
+      const id=v.getUint32(at,true),iw=v.getUint32(at+4,true),ih=v.getUint32(at+8,true),ptr=v.getUint32(at+12,true);at+=16;
+
+      let cache = imageCaches.get(engine);
+      if (!cache) {
+        cache = { entries: new Map(), bytes: 0 };
+        imageCaches.set(engine, cache);
+      }
+      let entry = cache.entries.get(id);
+      if (entry) {
+        cache.entries.delete(id);
+      } else {
+        const bytes = iw * ih * 4;
+        const buffer = engine.memory.buffer;
+        if (bytes > imageCacheLimit || ptr + bytes > buffer.byteLength) {
+          throw Error('Invalid image buffer');
+        }
+        while (cache.bytes + bytes > imageCacheLimit) {
+          const [key, oldest] = cache.entries.entries().next().value;
+          cache.entries.delete(key);
+          cache.bytes -= oldest.bytes;
+        }
+        const surface = typeof OffscreenCanvas !== 'undefined'
+          ? new OffscreenCanvas(iw, ih) : document.createElement('canvas');
+        surface.width = iw;
+        surface.height = ih;
+        surface.getContext('2d').putImageData(
+          new ImageData(new Uint8ClampedArray(buffer.slice(ptr, ptr + bytes)), iw, ih), 0, 0);
+        entry = { surface, bytes };
+        cache.bytes += bytes;
+      }
+      cache.entries.set(id, entry);
+
+      ctx.save();ctx.globalAlpha*=alpha;ctx.beginPath();ctx.roundRect(x,y,bw,bh,Math.max(0,Math.min(radius,bw/2,bh/2)));ctx.clip();
+      const flipX=uv[2]<uv[0],flipY=uv[3]<uv[1];
+      ctx.translate(x+(flipX?bw:0),y+(flipY?bh:0));ctx.scale(flipX?-1:1,flipY?-1:1);
+      ctx.drawImage(entry.surface,Math.min(uv[0],uv[2])*iw,Math.min(uv[1],uv[3])*ih,Math.abs(uv[2]-uv[0])*iw,Math.abs(uv[3]-uv[1])*ih,0,0,bw,bh);
+      ctx.restore();
+    }
     else throw Error(`Unknown drawing command ${tag}`);
   }
   if(layers.length){rootCtx.restore();throw Error('Unbalanced Bhoo layer stack');}
+  if(transforms.length){rootCtx.restore();throw Error('Unbalanced Bhoo transform stack');}
   const semantics=[];
   for(let i=0;i<semanticCount;i++){
     const id=v.getBigUint64(at,true).toString();at+=8;

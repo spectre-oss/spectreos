@@ -2,10 +2,12 @@
 
 use super::{find_in_path, run_cmd_capture};
 use crate::services::wifi::{WifiBackend, WifiStatus};
-use spectre_settings::state::WifiNetwork;
+use spectre_settings::state::{WifiNetwork, WifiPassword};
 use std::{
     collections::BTreeMap,
+    io::Write,
     path::Path,
+    process::{Command, Stdio},
     sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
@@ -13,7 +15,7 @@ use std::{
 enum WifiCmd {
     SetEnabled(bool),
     SetAirplane(bool),
-    Join(WifiNetwork),
+    Join(WifiNetwork, Option<WifiPassword>),
 }
 
 pub struct NmcliWifiBackend {
@@ -53,7 +55,13 @@ impl NmcliWifiBackend {
                             ],
                             "Could not change cellular radio",
                         ),
-                        Ok(WifiCmd::Join(network)) => {
+                        Ok(WifiCmd::Join(network, Some(password))) => {
+                            error = join_with_password(&nmcli, &network, password)
+                                .err()
+                                .map(|_| "Could not connect. Check the Wi-Fi password and try again.".to_owned());
+                            continue;
+                        }
+                        Ok(WifiCmd::Join(network, None)) => {
                             let mut args = vec!["--wait".into(), "30".into()];
                             let mut join = match network.profile {
                                 Some(uuid) => {
@@ -91,6 +99,32 @@ impl NmcliWifiBackend {
             }
             let _ = tx.send(command);
         }
+    }
+}
+
+// nmcli reads the secret from a private pipe. Keep its interactive output out of the journal.
+fn join_with_password(nmcli: &Path, network: &WifiNetwork, password: WifiPassword) -> std::io::Result<()> {
+    let mut command = Command::new(nmcli);
+    command.args(["--wait", "30"]);
+    let prefix = if let Some(uuid) = &network.profile {
+        command.args(["connection", "up", "uuid", uuid, "passwd-file", "/dev/stdin"]);
+        "802-11-wireless-security.psk:"
+    } else {
+        command.args(["--ask", "device", "wifi", "connect", &network.ssid]);
+        ""
+    };
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let written = writeln!(child.stdin.take().expect("piped stdin"), "{prefix}{}", password.0);
+    let status = child.wait()?;
+    if status.success() {
+        Ok(())
+    } else {
+        written?;
+        Err(std::io::Error::other("Wi-Fi association failed"))
     }
 }
 
@@ -175,7 +209,7 @@ fn query_nmcli(nmcli: &Path) -> WifiStatus {
             "wifi",
             "list",
             "--rescan",
-            "no",
+            "auto",
         ],
     )
     .unwrap_or_default();
@@ -204,14 +238,42 @@ impl WifiBackend for NmcliWifiBackend {
     fn set_airplane(&mut self, airplane: bool) {
         self.send(WifiCmd::SetAirplane(airplane));
     }
-    fn join(&mut self, network: WifiNetwork) {
-        self.send(WifiCmd::Join(network));
+    fn join(&mut self, network: WifiNetwork, password: Option<WifiPassword>) {
+        self.send(WifiCmd::Join(network, password));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn password_is_piped_for_new_and_saved_connections() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let dir = std::env::temp_dir().join(format!("wisp-wifi-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let nmcli = dir.join("nmcli");
+        fs::write(&nmcli, r#"#!/bin/sh
+set -eu
+IFS= read -r line
+case "$*" in
+    "--wait 30 --ask device wifi connect Test AP") test "$line" = 'example passphrase' ;;
+    "--wait 30 connection up uuid sample-uuid passwd-file /dev/stdin")
+        test "$line" = '802-11-wireless-security.psk:example passphrase' ;;
+    *) exit 1 ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&nmcli, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut network = networks(" :Test AP:50:WPA2", "").remove(0);
+        for profile in [None, Some("sample-uuid".to_string())] {
+            network.profile = profile;
+            let password = WifiPassword("example passphrase".into());
+            assert_eq!(format!("{password:?}"), "[redacted]");
+            join_with_password(&nmcli, &network, password).unwrap();
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn active_access_point_wins_and_profiles_match_escaped_names() {

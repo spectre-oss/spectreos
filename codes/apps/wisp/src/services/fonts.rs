@@ -122,23 +122,41 @@ impl FontPolicy {
         match role {
             FontRole::Serif => {
                 if prefer_persian {
-                    format!("\"{}\", \"{}\", Georgia, serif", self.persian_family, self.serif_family)
+                    format!(
+                        "\"{}\", \"{}\", Georgia, serif",
+                        self.persian_family, self.serif_family
+                    )
                 } else {
-                    format!("\"{}\", Georgia, \"{}\", serif", self.serif_family, self.persian_family)
+                    format!(
+                        "\"{}\", Georgia, \"{}\", serif",
+                        self.serif_family, self.persian_family
+                    )
                 }
             }
             FontRole::Monospace => {
                 if prefer_persian {
-                    format!("\"{}\", \"{}\", monospace", self.persian_family, self.mono_family)
+                    format!(
+                        "\"{}\", \"{}\", monospace",
+                        self.persian_family, self.mono_family
+                    )
                 } else {
-                    format!("\"{}\", \"{}\", monospace", self.mono_family, self.persian_family)
+                    format!(
+                        "\"{}\", \"{}\", monospace",
+                        self.mono_family, self.persian_family
+                    )
                 }
             }
             FontRole::Sans => {
                 if prefer_persian {
-                    format!("\"{}\", \"{}\", Arial, sans-serif", self.persian_family, self.latin_family)
+                    format!(
+                        "\"{}\", \"{}\", Arial, sans-serif",
+                        self.persian_family, self.latin_family
+                    )
                 } else {
-                    format!("\"{}\", Arial, \"{}\", sans-serif", self.latin_family, self.persian_family)
+                    format!(
+                        "\"{}\", Arial, \"{}\", sans-serif",
+                        self.latin_family, self.persian_family
+                    )
                 }
             }
         }
@@ -349,7 +367,10 @@ impl FontService {
             .persian_sans
             .as_ref()
             .and_then(|f| f.path.clone())
-            .or_else(|| self.backend.resolve_script_font(FontScript::Persian, &self.policy))
+            .or_else(|| {
+                self.backend
+                    .resolve_script_font(FontScript::Persian, &self.policy)
+            })
     }
 
     /// Resolve a font path for a specific script bucket.
@@ -450,7 +471,11 @@ mod tests {
         let policy = FontPolicy::default();
         assert_eq!(policy.latin_family, "Roboto");
         assert_eq!(policy.persian_family, "Shabnam");
-        assert!(policy.css_font_stack(FontRole::Sans, true).starts_with("\"Shabnam\""));
+        assert!(
+            policy
+                .css_font_stack(FontRole::Sans, true)
+                .starts_with("\"Shabnam\"")
+        );
 
         let xml = policy.to_fontconfig_xml();
         assert!(xml.contains("<string>fa</string>"));
@@ -502,7 +527,11 @@ mod tests {
             fn resolve_primary_font(&self, _policy: &FontPolicy) -> Option<PathBuf> {
                 Some(PathBuf::from("/usr/share/fonts/roboto/Roboto-Regular.ttf"))
             }
-            fn resolve_script_font(&self, script: FontScript, _policy: &FontPolicy) -> Option<PathBuf> {
+            fn resolve_script_font(
+                &self,
+                script: FontScript,
+                _policy: &FontPolicy,
+            ) -> Option<PathBuf> {
                 match script {
                     FontScript::Persian => Some(PathBuf::from(
                         "/run/current-system/sw/share/fonts/shabnam-fonts/Shabnam-FD.ttf",
@@ -528,7 +557,11 @@ mod tests {
             svc.persian_font_path().unwrap(),
             PathBuf::from("/run/current-system/sw/share/fonts/shabnam-fonts/Shabnam-FD.ttf")
         );
-        let env_dirs = svc.bhoo_font_dirs_env().unwrap().to_string_lossy().into_owned();
+        let env_dirs = svc
+            .bhoo_font_dirs_env()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         assert!(env_dirs.contains("shabnam-fonts"));
         assert!(env_dirs.contains("roboto"));
 
