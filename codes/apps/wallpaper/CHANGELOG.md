@@ -2,6 +2,12 @@
 
 All notable changes to SpectreOS Wallpaper & Style (`spectre-wallpaper`) and the bundled Live Wallpaper engine (`spectre-live-wallpaper`) are documented in this file.
 
+## [0.2.0](https://github.com/spectre-oss/spectreos/releases/tag/wallpaper-v0.2.0) (2026-12-04)
+
+### Features
+
+* **wallpaper:** add SpectreOS Wallpaper & Style and live wallpaper applications ([b044b9f](https://github.com/spectre-oss/spectreos/commit/b044b9feacadac5921c71053f5791f668432dd39))
+
 ## [0.1.0] - 2026-11-26
 
 - Initial standalone Android 13 Wallpaper & Style application (`org.spectreos.Wallpaper`, `spectre-wallpaper`) built on `libbhoo`, `libbhoo-wayland`, `spectre-sdk`, and `spectre-files`.

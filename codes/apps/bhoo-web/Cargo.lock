@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "libbhoo"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fancy-regex",
  "regex",
@@ -580,7 +580,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "spectre-calendar"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "spectre-files"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "libbhoo",
@@ -610,7 +610,7 @@ version = "0.1.0"
 
 [[package]]
 name = "spectre-settings"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libbhoo",
 ]
@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "wisp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "chrono-tz",
