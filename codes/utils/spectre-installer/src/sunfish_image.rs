@@ -15,7 +15,10 @@ const MAX_RAW: usize = 4096 * BLOCK;
 
 /// Build all the Sunfish disk structures from a populated root and boot inputs.
 pub fn assemble_boot(boot: &Path, root: &Path, output: &Path) -> io::Result<()> {
-    let staging = tempfile::tempdir()?;
+    let staging = match output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(parent) => tempfile::tempdir_in(parent)?,
+        None => tempfile::tempdir()?,
+    };
     let gpt = staging.path().join("gpt.raw");
     let esp = staging.path().join("esp.img");
     write_gpt(&gpt)?;

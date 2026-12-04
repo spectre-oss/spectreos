@@ -1,6 +1,6 @@
 [package]
 name = "spectre-installer"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
@@ -14,8 +14,8 @@ bhoo = { package = "libbhoo", path = "../../libs/ui/libbhoo", default-features =
 
 [features]
 embedded-ui = []
-bundled-nix = ["native-wayland", "dep:ring", "dep:rustix"]
-native-wayland = ["bhoo/wayland", "dep:png", "dep:tempfile", "dep:android-sparse-image", "dep:ureq", "dep:serde", "dep:serde_json", "dep:sha2", "dep:zstd", "dep:crc32fast", "dep:fatfs", "dep:ext4-view", "dep:zip", "dep:rfd"]
+bundled-nix = ["native-wayland", "dep:ring"]
+native-wayland = ["bhoo/wayland", "dep:png", "dep:tempfile", "dep:android-sparse-image", "dep:ureq", "dep:serde", "dep:serde_json", "dep:sha2", "dep:zstd", "dep:crc32fast", "dep:fatfs", "dep:ext4-view", "dep:zip", "dep:rfd", "dep:rustix"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 android-sparse-image = { path = "vendor/android-sparse-image", optional = true }

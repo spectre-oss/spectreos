@@ -486,6 +486,7 @@ pub(crate) fn restore_and_build_with_progress(
     ];
     copy.extend(plan.roots.iter().map(String::as_str));
     let runtime = NixRuntime::new(Path::new(store))?;
+    let copy_staging = tempfile::tempdir_in(store)?;
     on_progress(
         25,
         "Connecting to SpectreOS package cache…",
@@ -497,7 +498,7 @@ pub(crate) fn restore_and_build_with_progress(
     let mut last_err = None;
     for attempt in 1..=3u32 {
         let mut restore = runtime.command();
-        restore.args(&copy);
+        restore.env("TMPDIR", copy_staging.path()).args(&copy);
         match run_nix_streaming(
             restore,
             "Could not restore the signed Sunfish cache",

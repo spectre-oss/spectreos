@@ -17,6 +17,102 @@ const REPO: &str = "spectre-oss/spectreos";
 use crate::sunfish_image::USERDATA;
 const IMAGE_LIMIT: u64 = 16 * 1024 * 1024 * 1024;
 const PART_LIMIT: u64 = 1536 * 1024 * 1024;
+/// Free space required in the local build cache for Pixel 4a cached image assembly (`working_space`).
+pub(crate) const RECOMMENDED_CACHE_SPACE_BYTES: u64 = 24 * 1024 * 1024 * 1024;
+/// Extra headroom threshold below which we warn that free disk space is tight.
+pub(crate) const TIGHT_CACHE_SPACE_BYTES: u64 = 30 * 1024 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CacheDiskStatus {
+    Ok,
+    Tight,
+    Low,
+    Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CacheDiskInfo {
+    pub(crate) display_path: String,
+    pub(crate) available_bytes: Option<u64>,
+    pub(crate) required_bytes: u64,
+}
+
+impl CacheDiskInfo {
+    pub(crate) fn status(&self) -> CacheDiskStatus {
+        match self.available_bytes {
+            Some(avail) if avail < self.required_bytes => CacheDiskStatus::Low,
+            Some(avail) if avail < TIGHT_CACHE_SPACE_BYTES => CacheDiskStatus::Tight,
+            Some(_) => CacheDiskStatus::Ok,
+            None => CacheDiskStatus::Unknown,
+        }
+    }
+
+    pub(crate) fn required_gib(&self) -> f64 {
+        self.required_bytes as f64 / (1u64 << 30) as f64
+    }
+
+    pub(crate) fn available_gib(&self) -> Option<f64> {
+        self.available_bytes
+            .map(|b| b as f64 / (1u64 << 30) as f64)
+    }
+
+    pub(crate) fn deficit_gib(&self) -> Option<f64> {
+        let avail = self.available_bytes?;
+        (avail < self.required_bytes)
+            .then(|| (self.required_bytes - avail) as f64 / (1u64 << 30) as f64)
+    }
+}
+
+pub(crate) fn sunfish_cache_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .map(|p| p.join(".cache"))
+        })
+        .map(|base| base.join("spectreos-installer/sunfish"))
+}
+
+fn display_cache_path(cache_dir: Option<&std::path::Path>) -> String {
+    let Some(dir) = cache_dir else {
+        return "~/.cache/spectreos-installer/sunfish".into();
+    };
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
+        && let Ok(rel) = dir.strip_prefix(&home)
+    {
+        return format!("~/{}", rel.display());
+    }
+    if std::env::var_os("XDG_CACHE_HOME").is_some() {
+        return "$XDG_CACHE_HOME/spectreos-installer/sunfish".into();
+    }
+    "~/.cache/spectreos-installer/sunfish".into()
+}
+
+pub(crate) fn available_bytes_for(path: &std::path::Path) -> Option<u64> {
+    let mut probe = Some(path);
+    while let Some(cur) = probe {
+        if cur.exists() {
+            return rustix::fs::statvfs(cur)
+                .ok()
+                .map(|fs| fs.f_bavail.saturating_mul(fs.f_frsize));
+        }
+        probe = cur.parent();
+    }
+    None
+}
+
+pub(crate) fn cache_disk_info() -> CacheDiskInfo {
+    let dir = sunfish_cache_dir();
+    let display_path = display_cache_path(dir.as_deref());
+    let available_bytes = dir.as_deref().and_then(available_bytes_for);
+    CacheDiskInfo {
+        display_path,
+        available_bytes,
+        required_bytes: RECOMMENDED_CACHE_SPACE_BYTES,
+    }
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Release {
@@ -408,7 +504,6 @@ fn download_cached(
     local_firmware: bool,
     factory_zip: Option<std::path::PathBuf>,
 ) -> Result<Image, Error> {
-    use std::path::PathBuf;
     let tag = &release.tag_name;
     let public = option_env!("SPECTRE_SUNFISH_RELEASE_PUBLIC_KEY")
         .ok_or("This installer is missing the Sunfish release signing public key")?;
@@ -448,20 +543,36 @@ fn download_cached(
     )?;
     let nix_key = option_env!("SPECTRE_SUNFISH_NIX_CACHE_KEY")
         .ok_or("This installer is missing the Sunfish Nix cache public key")?;
-    let cache_dir = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|p| p.join(".cache"))
-        })
-        .ok_or("No user cache directory for the Sunfish Nix store")?
-        .join("spectreos-installer/sunfish");
+    let cache_dir =
+        sunfish_cache_dir().ok_or("No user cache directory for the Sunfish Nix store")?;
     let store = cache_dir.join("store");
     std::fs::create_dir_all(&cache_dir)?;
 
-    // Check/extract firmware blobs BEFORE checking/downloading packages so users without the
+    let check_cache_space = |stage: &str| -> Result<u64, Error> {
+        let filesystem = rustix::fs::statvfs(&cache_dir)?;
+        let available = filesystem.f_bavail.saturating_mul(filesystem.f_frsize);
+        if available < manifest.working_space {
+            return Err(format!(
+                "This release needs {:.1} GiB free in the installer cache ({:.1} GiB available{stage}). Free up disk space and avoid other disk activity before retrying.",
+                manifest.working_space as f64 / (1 << 30) as f64,
+                available as f64 / (1 << 30) as f64,
+            )
+            .into());
+        }
+        Ok(available)
+    };
+    let initial_available = check_cache_space("")?;
+    let _ = progress.send(Progress::with_log(
+        2,
+        "Disk space check passed",
+        format!(
+            "Cache disk space OK: {:.1} GiB free ({:.1} GiB required). Keep PC awake and avoid installing apps or heavy disk writes.",
+            initial_available as f64 / (1 << 30) as f64,
+            manifest.working_space as f64 / (1 << 30) as f64
+        ),
+    ));
+
+    // Check/extract firmware blobs BEFORE downloading Nix packages so users without the
     // factory ZIP are prompted right away, while verified cached blobs are reused instantly.
     let firmware_dir = if local_firmware {
         let mut last_fw_status = String::new();
@@ -482,21 +593,12 @@ fn download_cached(
         None
     };
 
-    let filesystem = rustix::fs::statvfs(&cache_dir)?;
-    let available = filesystem.f_bavail.saturating_mul(filesystem.f_frsize);
-    if available < manifest.working_space {
-        return Err(format!(
-            "This release needs {:.1} GiB free in the installer cache ({:.1} GiB available)",
-            manifest.working_space as f64 / (1 << 30) as f64,
-            available as f64 / (1 << 30) as f64
-        )
-        .into());
-    }
+    let available = check_cache_space(" after firmware check")?;
     let _ = progress.send(Progress::with_log(
         15,
-        "Disk space check passed",
+        "Disk space verified — downloading boot files…",
         format!(
-            "Cache disk space OK: {:.1} GiB free ({:.1} GiB required)",
+            "Verified {:.1} GiB free in cache ({:.1} GiB required)",
             available as f64 / (1 << 30) as f64,
             manifest.working_space as f64 / (1 << 30) as f64
         ),
@@ -1115,6 +1217,23 @@ mod tests {
         }
         assert_eq!(next_raw, 2648);
         assert_eq!(fills, 1);
+    }
+
+    #[test]
+    fn cache_disk_info_classifies_ok_tight_low_and_unknown() {
+        use super::{CacheDiskInfo, CacheDiskStatus, RECOMMENDED_CACHE_SPACE_BYTES};
+        let gib = 1u64 << 30;
+        let mk = |avail| CacheDiskInfo {
+            display_path: "~/.cache/spectreos-installer/sunfish".into(),
+            available_bytes: avail,
+            required_bytes: RECOMMENDED_CACHE_SPACE_BYTES,
+        };
+        assert_eq!(mk(Some(40 * gib)).status(), CacheDiskStatus::Ok);
+        assert_eq!(mk(Some(26 * gib)).status(), CacheDiskStatus::Tight);
+        assert_eq!(mk(Some(12 * gib)).status(), CacheDiskStatus::Low);
+        assert_eq!(mk(Some(12 * gib)).deficit_gib(), Some(12.0));
+        assert_eq!(mk(Some(30 * gib)).status(), CacheDiskStatus::Ok);
+        assert_eq!(mk(None).status(), CacheDiskStatus::Unknown);
     }
 
     #[test]

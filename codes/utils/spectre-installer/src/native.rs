@@ -240,7 +240,6 @@ const RED_BUTTON_DISABLED: Color = Color(104, 28, 32, 230);
 const RED_TEXT: Color = Color(255, 232, 232, 255);
 const RED_MUTED: Color = Color(255, 194, 194, 255);
 
-#[derive(Default)]
 struct View {
     entered: f64,
     search: String,
@@ -251,6 +250,38 @@ struct View {
     drag: Option<[f32; 2]>,
     exit_at: Option<f64>,
     scroll: f32,
+    disk_info: release::CacheDiskInfo,
+    disk_checked_at: Option<Instant>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            entered: 0.0,
+            search: String::new(),
+            log_open: false,
+            log_scroll: 0.0,
+            log_pinned: false,
+            slide: None,
+            drag: None,
+            exit_at: None,
+            scroll: 0.0,
+            disk_info: release::cache_disk_info(),
+            disk_checked_at: Some(Instant::now()),
+        }
+    }
+}
+
+impl View {
+    fn refresh_disk_info(&mut self) {
+        let stale = self
+            .disk_checked_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+        if stale {
+            self.disk_info = release::cache_disk_info();
+            self.disk_checked_at = Some(Instant::now());
+        }
+    }
 }
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
@@ -441,6 +472,119 @@ fn log_line_color(line: &str) -> Color {
     }
 }
 
+fn disk_status_colors(status: release::CacheDiskStatus) -> (Color, Color, Color) {
+    match status {
+        release::CacheDiskStatus::Ok => (
+            Color(112, 206, 152, 200),
+            Color(20, 38, 28, 236),
+            Color(178, 240, 202, 255),
+        ),
+        release::CacheDiskStatus::Tight => (
+            Color(238, 188, 92, 215),
+            Color(44, 34, 18, 238),
+            Color(250, 224, 168, 255),
+        ),
+        release::CacheDiskStatus::Low => (
+            Color(242, 86, 86, 235),
+            Color(74, 18, 22, 244),
+            Color(255, 206, 206, 255),
+        ),
+        release::CacheDiskStatus::Unknown => (
+            Color(138, 146, 164, 190),
+            Color(26, 28, 36, 234),
+            WHITE,
+        ),
+    }
+}
+
+fn draw_disk_space_banner(f: &mut Frame<'_>, bounds: Rect, info: &release::CacheDiskInfo) {
+    let status = info.status();
+    let (border, fill, accent) = disk_status_colors(status);
+    f.paint_rect(bounds, 10.0, border);
+    f.paint_rect(bounds.inset(1.0), 9.0, fill);
+    let headline = match (status, info.available_gib(), info.deficit_gib()) {
+        (release::CacheDiskStatus::Ok, Some(avail), _) => format!(
+            "Build cache space: {:.1} GiB free ({:.0} GiB required) · OK",
+            avail,
+            info.required_gib()
+        ),
+        (release::CacheDiskStatus::Tight, Some(avail), _) => format!(
+            "Build cache space tight: {:.1} GiB free ({:.0} GiB required)",
+            avail,
+            info.required_gib()
+        ),
+        (release::CacheDiskStatus::Low, Some(avail), Some(deficit)) => format!(
+            "Not enough free space: {:.1} GiB free ({:.0} GiB required — free {:.1} GiB)",
+            avail,
+            info.required_gib(),
+            deficit
+        ),
+        _ => format!(
+            "Requires at least {:.0} GiB free disk space for the build cache",
+            info.required_gib()
+        ),
+    };
+    let subline = if status == release::CacheDiskStatus::Low {
+        format!(
+            "Cache path: {} · Free up space before starting",
+            info.display_path
+        )
+    } else {
+        format!(
+            "Cache path: {} (+ ~2.5 GiB for Google factory ZIP)",
+            info.display_path
+        )
+    };
+    f.styled_text(
+        rect(bounds.x + 12.0, bounds.y + 8.0, bounds.width - 24.0, 20.0),
+        &headline,
+        accent,
+        TextStyle {
+            size: 13.0,
+            weight: 600,
+            family: FontFamily::Sans,
+            ..TextStyle::default()
+        },
+    );
+    f.styled_text(
+        rect(bounds.x + 12.0, bounds.y + 30.0, bounds.width - 24.0, 20.0),
+        &subline,
+        Color(200, 204, 214, 235),
+        TextStyle {
+            size: 11.8,
+            family: FontFamily::Sans,
+            ..TextStyle::default()
+        },
+    );
+}
+
+fn draw_disk_activity_notice(f: &mut Frame<'_>, bounds: Rect, info: &release::CacheDiskInfo) {
+    f.paint_rect(bounds, 10.0, Color(232, 184, 92, 195));
+    f.paint_rect(bounds.inset(1.0), 9.0, Color(42, 34, 18, 236));
+    let raw = format!(
+        "! Keep PC plugged in & awake. Do not install apps, run updates, or write large files while the ~{:.0} GiB build cache is active.",
+        info.required_gib(),
+    );
+    let max_chars = (((bounds.width - 28.0) / 7.0).floor() as usize).max(32);
+    let text = wrap_log_line(&raw, max_chars).join("\n");
+    f.paragraph(
+        rect(
+            bounds.x + 12.0,
+            bounds.y + 8.0,
+            bounds.width - 24.0,
+            bounds.height - 14.0,
+        ),
+        &text,
+        Color(248, 224, 174, 255),
+        TextStyle {
+            size: 12.2,
+            family: FontFamily::Sans,
+            ..TextStyle::default()
+        },
+        16.5,
+    );
+}
+
 fn draw_log_box(
     f: &mut Frame<'_>,
     bounds: Rect,
@@ -607,62 +751,125 @@ impl View {
         }
         match app.page {
             Page::Intro => {
-                title(f, rect(x, y, width, 54.0), "SpectreOS", heading_size, false);
+                self.refresh_disk_info();
+                let left_w = if wide {
+                    (w * 0.54).clamp(460.0, 590.0)
+                } else {
+                    (w - 48.0).max(0.0)
+                };
+                let bullet_step = if wide { 56.0 } else { 68.0 };
+                let card_h = 114.0 + 4.0 * bullet_step + 12.0;
+                let total_h = 94.0 + card_h + 16.0 + 42.0;
+                let scroll = if h < total_h + 72.0 {
+                    self.scroll_offset(f, w, h, total_h + 96.0)
+                } else {
+                    0.0
+                };
+                let top = if wide {
+                    ((h - total_h) / 2.0).max(56.0)
+                } else {
+                    62.0
+                } - scroll;
+                title(
+                    f,
+                    rect(x, top, left_w, 50.0),
+                    "SpectreOS",
+                    heading_size,
+                    false,
+                );
                 body(
                     f,
-                    rect(x, y + 65.0, width, 55.0),
+                    rect(x, top + 54.0, left_w, 30.0),
                     "An independent Linux operating system for phones.",
                 );
-                body(
-                    f,
-                    rect(x, y + 113.0, width, 55.0),
-                    "Open software for the hardware you already own.",
+
+                // Upfront storage & safety checklist right at the start of installation
+                let card = rect(x, top + 92.0, left_w, card_h);
+                let card_border = match self.disk_info.status() {
+                    release::CacheDiskStatus::Low => Color(235, 84, 84, 220),
+                    release::CacheDiskStatus::Tight => Color(224, 176, 88, 195),
+                    _ => Color(78, 84, 98, 210),
+                };
+                f.paint_rect(card, 14.0, card_border);
+                let inner = card.inset(1.5);
+                f.paint_rect(inner, 12.5, Color(18, 20, 26, 236));
+                let cx = inner.x + 16.0;
+                let cw = (inner.width - 32.0).max(100.0);
+                f.styled_text(
+                    rect(cx, inner.y + 12.0, cw, 22.0),
+                    "Before you begin — Storage & safety",
+                    WHITE,
+                    TextStyle {
+                        size: 14.5,
+                        weight: 600,
+                        family: FontFamily::Sans,
+                        ..TextStyle::default()
+                    },
                 );
+                draw_disk_space_banner(f, rect(cx, inner.y + 40.0, cw, 56.0), &self.disk_info);
+
+                let mut by = inner.y + 108.0;
+                let max_chars = ((cw / 7.3).floor() as usize).max(32);
+                for bullet in [
+                    "• Build cache (24 GiB): Preparing the Pixel 4a image needs up to 24 GiB free in your cache folder to download, verify, and build the OS image.",
+                    "• Do not use the disk during install: Do not install apps, run updates, or download large files while building or flashing — low space fails it.",
+                    "• Power & sleep safety: Plug in this PC, do not sleep, hibernate, or close the lid, and charge the phone to at least 50% before starting.",
+                    "• Back up & USB safety: Installation erases userdata on the phone. Use a direct USB data cable and never unplug or reboot once flashing starts.",
+                ] {
+                    let wrapped = wrap_log_line(bullet, max_chars).join("\n");
+                    f.paragraph(
+                        rect(cx, by, cw, bullet_step),
+                        &wrapped,
+                        Color(214, 217, 226, 245),
+                        TextStyle {
+                            size: 12.5,
+                            family: FontFamily::Sans,
+                            ..TextStyle::default()
+                        },
+                        17.5,
+                    );
+                    by += bullet_step;
+                }
+
                 if button(
                     f,
                     2,
-                    rect(x, y + 176.0, width, 40.0),
-                    "Continue",
+                    rect(x, card.y + card.height + 16.0, left_w, 42.0),
+                    "I understand, continue",
                     true,
                     true,
                 ) {
                     app.pending_page = Some(Page::Phone);
                 }
-                let size = if wide {
-                    (w * 0.33).min(420.0).min(h * 0.72)
-                } else {
-                    125.0
-                };
-                let ghost_y = if wide {
-                    (h - size) / 2.0
-                } else {
-                    (y + 230.0).min(h - size - 15.0)
-                };
-                let ghost_x = if wide {
-                    (w * 0.57).max(w / 2.0 + 50.0)
-                } else {
-                    w - size - 25.0
-                };
-                f.paint_tinted_image(
-                    rect(ghost_x, ghost_y + (1.0 - fade) * 22.0, size, size),
-                    ghost,
-                    ImageFit::Contain,
-                    0.0,
-                    Color(255, 255, 255, 220),
-                );
+
+                if wide {
+                    let ghost_x = (x + left_w + 48.0).max(w * 0.61);
+                    let size = (w - ghost_x - 36.0).clamp(150.0, 360.0).min(h * 0.62);
+                    let ghost_y = (h - size) / 2.0;
+                    f.paint_tinted_image(
+                        rect(ghost_x, ghost_y + (1.0 - fade) * 22.0, size, size),
+                        ghost,
+                        ImageFit::Contain,
+                        0.0,
+                        Color(255, 255, 255, 220),
+                    );
+                }
             }
             Page::Phone => self.phone_picker(f, app, w, h, heading_size),
             Page::Version if !app.preview => {
+                self.refresh_disk_info();
                 production.draw_versions(
                     f,
                     app,
                     rect(x, y.min(76.0), width, (h - y.min(76.0) - 66.0).max(200.0)),
                     heading_size,
+                    &self.disk_info,
                     &mut self.log_scroll,
                     &mut self.log_pinned,
                 );
             }
             Page::Version => {
+                self.refresh_disk_info();
                 title(
                     f,
                     rect(x, y, width, 54.0),
@@ -691,6 +898,8 @@ impl View {
                 ) {
                     app.pending_page = Some(Page::Fastboot);
                 }
+                draw_disk_space_banner(f, rect(x, y + 252.0, width, 56.0), &self.disk_info);
+                draw_disk_activity_notice(f, rect(x, y + 318.0, width, 52.0), &self.disk_info);
             }
             Page::Fastboot => {
                 let scroll = if wide {
@@ -957,7 +1166,7 @@ impl View {
             if app.page == Page::Install {
                 if app.progress < 100 && production.flash_error.is_none() {
                     f.paragraph(rect(x, footer.y + 6.0, (w - 2.0 * x).max(0.0), 46.0),
-                        "Do not interrupt installation. Stopping midway can leave the phone unable to boot.",
+                        "Do not unplug USB, power off the phone, sleep this PC, or run heavy disk/update tasks — interrupting midway can leave the phone unable to boot.",
                         Color(238, 207, 153, 255), TextStyle { size: 13.0, family: FontFamily::Sans, ..TextStyle::default() }, 17.0);
                 } else if button(
                     f,
@@ -1177,7 +1386,7 @@ impl View {
         for bullet in [
             "• SpectreOS is experimental software. Installing it can break or brick your\n  phone, cause boot failures, or make hardware stop working.",
             "• Whatever happens to your phone, warranty, or data is strictly on your own\n  responsibility.",
-            "• All personal data on userdata will be permanently erased. Do not disconnect\n  the USB cable during flashing.",
+            "• All personal data on userdata will be permanently erased. Keep this PC\n  plugged in/awake, avoid disk updates, and never unplug USB while flashing.",
         ] {
             f.paragraph(
                 rect(cx, cy, cw, 44.0),
@@ -1975,6 +2184,7 @@ impl Production {
         app: &Installer,
         b: Rect,
         size: f32,
+        disk_info: &release::CacheDiskInfo,
         log_scroll: &mut f32,
         log_pinned: &mut bool,
     ) {
@@ -2032,9 +2242,11 @@ impl Production {
                 2.5,
                 WHITE,
             );
-            let log_y = y + 48.0;
             let log_w = (f.viewport().width - b.x * 2.0).clamp(b.width, 860.0);
-            let log_h = (b.y + b.height - log_y).clamp(140.0, 320.0);
+            let notice_y = y + 46.0;
+            draw_disk_activity_notice(f, rect(b.x, notice_y, log_w, 48.0), disk_info);
+            let log_y = notice_y + 58.0;
+            let log_h = (b.y + b.height - log_y).clamp(130.0, 290.0);
             draw_log_box(
                 f,
                 rect(b.x, log_y, log_w, log_h),
@@ -2120,6 +2332,16 @@ impl Production {
                 self.prepare_release(release.clone());
                 return;
             }
+        }
+        let after_list_y = b.y + 133.0 + self.releases.len().max(1) as f32 * 48.0 + 12.0;
+        let notice_w = (f.viewport().width - b.x * 2.0).clamp(b.width, 640.0);
+        if after_list_y + 116.0 <= b.y + b.height + 10.0 {
+            draw_disk_space_banner(f, rect(b.x, after_list_y, notice_w, 56.0), disk_info);
+            draw_disk_activity_notice(
+                f,
+                rect(b.x, after_list_y + 64.0, notice_w, 48.0),
+                disk_info,
+            );
         }
         if self.lookup.is_none()
             && self.error.is_some()
