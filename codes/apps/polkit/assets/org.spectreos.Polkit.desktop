@@ -9,4 +9,4 @@ Terminal=false
 NoDisplay=true
 Categories=System;
 Keywords=authentication;polkit;
-StartupWMClass=org.spectreos.Polkit
+StartupWMClass=org.spectreos.Polkit.Preview

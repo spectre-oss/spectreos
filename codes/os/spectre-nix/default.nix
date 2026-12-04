@@ -85,7 +85,7 @@ import (mobile + "/lib/eval-with-configuration.nix") (evalArgs // {
           wispPackage = bundledApps.wisp;
           wallpaperPackage = bundledApps.wallpaper;
           updaterPackage = bundledApps.updater;
-          polkitPreviewPackage = bundledApps.polkit;
+          polkitPackage = bundledApps.polkit;
           keyboardPackage = bundledApps.keyboard;
           settingsPackage = bundledApps.settings;
           filesPackage = bundledApps.files;

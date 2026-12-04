@@ -1,7 +1,7 @@
 # Wisp Wayland compositor + SpectreOS System UI service (shared across all devices).
 # Device-specific adjustments (scale, extra environment, splash policy) are
 # configured through `spectre.wisp.*` and `mobile.beautification.*`.
-{ config, lib, pkgs, wispPackage ? null, wallpaperPackage ? null, updaterPackage ? null, polkitPreviewPackage ? null, settingsPackage ? null, filesPackage ? null, ... }:
+{ config, lib, pkgs, wispPackage ? null, wallpaperPackage ? null, updaterPackage ? null, polkitPackage ? null, settingsPackage ? null, filesPackage ? null, ... }:
 let
   cfg = config.spectre.wisp;
   powerKey = pkgs.writeText "spectre-power-key.conf" ''
@@ -42,7 +42,9 @@ let
     lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}") cfg.extraEnv
   );
   polkitAgent = pkgs.writeShellScript "wisp-polkit-agent" ''
-    exec ${pkgs.util-linux}/bin/setpriv --pdeathsig TERM ${pkgs.polkit_gnome}/libexec/polkit-gnome-authentication-agent-1
+    exec ${pkgs.util-linux}/bin/setpriv --pdeathsig TERM ${if polkitPackage != null
+      then "${polkitPackage}/bin/spectre-polkit --agent"
+      else "${pkgs.polkit_gnome}/libexec/polkit-gnome-authentication-agent-1"}
   '';
   wispLauncher = pkgs.writeShellScript "wisp-launcher" ''
     export PATH="/run/wrappers/bin:/run/current-system/sw/bin:/home/spectre/.local/bin:''${PATH:-/usr/bin:/bin}"
@@ -142,7 +144,7 @@ in {
       wispPackage
       wallpaperPackage
       updaterPackage
-      polkitPreviewPackage
+      polkitPackage
       settingsPackage
       filesPackage
     ];

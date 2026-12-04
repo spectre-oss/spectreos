@@ -1,3 +1,5 @@
+use zeroize::{Zeroize, Zeroizing};
+
 use bhoo::{Color, Frame, Key, MotionPreference, Rect, Role, TextStyle};
 
 const TEXT: Color = Color(235, 238, 246, 255);
@@ -17,16 +19,40 @@ pub enum Decision {
 
 #[derive(Default)]
 pub struct Prompt {
-    password: String,
+    password: Zeroizing<String>,
+    live: Option<LivePrompt>,
     rejected: bool,
     initialized: bool,
 }
 
+struct LivePrompt {
+    message: String,
+    account: String,
+    challenge: String,
+}
+
 impl Prompt {
+    pub fn live(message: String, account: String, challenge: String, retry: bool) -> Self {
+        Self {
+            live: Some(LivePrompt {
+                message,
+                account,
+                challenge,
+            }),
+            rejected: retry,
+            ..Self::default()
+        }
+    }
+
+    /// The caller forwards these bytes to polkit. Only polkit can approve the request.
+    pub fn take_response(&mut self) -> Zeroizing<String> {
+        std::mem::take(&mut self.password)
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub fn set_demo_password(&mut self, id: u64, value: &str) {
         if id == PASSWORD_ID {
-            self.password = value
+            *self.password = value
                 .chars()
                 .filter(|ch| !ch.is_control())
                 .take(24)
@@ -41,8 +67,8 @@ impl Prompt {
     }
 
     fn authenticate(&mut self) -> Decision {
-        let approved = self.password == "demo";
-        self.password.clear();
+        let approved = self.password.as_str() == "demo";
+        self.password.zeroize();
         self.rejected = !approved;
         if approved {
             Decision::Approved
@@ -88,10 +114,33 @@ impl Prompt {
         let left = x + 24.0;
         let content = (width - 48.0).max(0.0);
 
+        let live = self.live.as_ref();
+        let badge = if live.is_some() {
+            "SYSTEM AUTHENTICATION"
+        } else {
+            "SIMULATED REQUEST"
+        };
+        let title = if live.is_some() {
+            "Authentication required"
+        } else {
+            "Install system update"
+        };
+        let message = live.map_or("System Updater needs admin access.", |request| {
+            request.message.as_str()
+        });
+        let account = live.map_or("spectre", |request| request.account.as_str());
+        let field_label = live.map_or("Demo password", |request| {
+            let challenge = request.challenge.trim().trim_end_matches(':');
+            if challenge.is_empty() {
+                "Password"
+            } else {
+                challenge
+            }
+        });
         label(
             frame,
             rect(left, y + 23.0, content, 19.0),
-            "SIMULATED REQUEST",
+            badge,
             ACCENT,
             11.0,
             700,
@@ -99,7 +148,7 @@ impl Prompt {
         label(
             frame,
             rect(left, y + 51.0, content, 36.0),
-            "Install system update",
+            title,
             TEXT,
             25.0,
             650,
@@ -107,7 +156,7 @@ impl Prompt {
         label(
             frame,
             rect(left, y + 92.0, content, 22.0),
-            "System Updater needs admin access.",
+            message,
             MUTED,
             13.0,
             400,
@@ -121,7 +170,7 @@ impl Prompt {
         label(
             frame,
             rect(left + 14.0, y + 132.0, content - 28.0, 18.0),
-            "spectre",
+            account,
             TEXT,
             14.0,
             650,
@@ -136,12 +185,13 @@ impl Prompt {
         );
 
         let field = rect(left, y + 189.0, content, 49.0);
-        let response = frame.target(PASSWORD_ID, field, "Demo password", true, Role::TextField);
+        let response = frame.target(PASSWORD_ID, field, field_label, true, Role::TextField);
         if !self.initialized || response.clicked {
             frame.request_focus(PASSWORD_ID);
             self.initialized = true;
         }
 
+        let max_len = if live.is_some() { 512 } else { 24 };
         let mut submit = false;
         if let Some(key) = frame.input().key.filter(|key| key.pressed) {
             match key.key {
@@ -151,10 +201,16 @@ impl Prompt {
                     self.password.pop();
                     self.rejected = false;
                 }
+                Key::Space
+                    if frame.focused_id() == Some(PASSWORD_ID) && self.password.len() < max_len =>
+                {
+                    self.password.push(' ');
+                    self.rejected = false;
+                }
                 Key::Character(ch)
                     if frame.focused_id() == Some(PASSWORD_ID)
                         && !ch.is_control()
-                        && self.password.len() < 24 =>
+                        && self.password.len() + ch.len_utf8() <= max_len =>
                 {
                     self.password.push(ch);
                     self.rejected = false;
@@ -178,11 +234,7 @@ impl Prompt {
             Color(18, 22, 32, 255),
         );
         let mask = "•".repeat(self.password.chars().count());
-        let shown = if mask.is_empty() {
-            "Demo password"
-        } else {
-            &mask
-        };
+        let shown = if mask.is_empty() { field_label } else { &mask };
         label(
             frame,
             rect(left + 13.0, field.y, content - 26.0, 49.0),
@@ -191,7 +243,13 @@ impl Prompt {
             14.0,
             500,
         );
-        let hint = if self.rejected {
+        let hint = if live.is_some() {
+            if self.rejected {
+                "Authentication failed. Try again."
+            } else {
+                "Enter the credentials for this account."
+            }
+        } else if self.rejected {
             "Incorrect demo password. Try demo."
         } else {
             "Use demo. Keep your real password private."
@@ -217,7 +275,7 @@ impl Prompt {
         ) {
             return Decision::Cancelled;
         }
-        let enabled = !self.password.is_empty();
+        let enabled = live.is_some() || !self.password.is_empty();
         let approved = button(
             frame,
             3,
@@ -233,6 +291,9 @@ impl Prompt {
             enabled,
         );
         if enabled && (approved || submit) {
+            if self.live.is_some() {
+                return Decision::Approved;
+            }
             let decision = self.authenticate();
             frame.wake_at(frame.time() + 0.01);
             frame.request_focus(PASSWORD_ID);

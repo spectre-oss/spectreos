@@ -4,14 +4,21 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-description = "Native SpectreOS authentication prompt preview"
+description = "Native SpectreOS polkit authentication agent"
 
 [features]
 default = []
-wayland = ["bhoo/wayland"]
+wayland = ["bhoo/wayland", "dep:libc"]
 
 [dependencies]
 bhoo = { package = "libbhoo", version = "0.3.0", default-features = false }
+
+libc = { version = "0.2", optional = true }
+zeroize = "1"
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
 
 [[bin]]
 name = "spectre-polkit"

@@ -1,5 +1,5 @@
 { lib, rustPlatform, pkg-config, makeWrapper, libglvnd, libdrm, libinput, seatd, libgbm, mesa, systemd
-, libxkbcommon, wayland, roboto, shabnam-fonts, src, app
+, libxkbcommon, wayland, polkit, roboto, shabnam-fonts, src, app
 }:
 let
   readAppVersion = app: fallback:
@@ -51,7 +51,7 @@ let
       pname = "spectre-polkit";
       version = readAppVersion "polkit" "0.1.0";
       features = [ "wayland" ];
-      libs = [ libglvnd mesa wayland libxkbcommon ];
+      libs = [ libglvnd mesa wayland libxkbcommon polkit ];
       bins = [ "spectre-polkit" ];
       extraPath = "/run/current-system/sw/bin";
       postInstallAssets = ''

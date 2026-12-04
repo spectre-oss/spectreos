@@ -27,11 +27,11 @@ use std::{
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
+    event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key, NamedKey},
     platform::wayland::{EventLoopBuilderExtWayland, WindowAttributesExtWayland},
-    window::{Window, WindowId},
+    window::{ImePurpose, Window, WindowId},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -45,6 +45,8 @@ pub struct WindowOptions {
     /// Whether the window should request client/server window decorations (titlebar/borders).
     /// Set `false` for mobile/fullscreen Wayland apps inside Wisp.
     pub decorations: bool,
+    /// Opt in to Wayland text input in password mode for a dedicated prompt window.
+    pub password_ime: bool,
     /// TTF/OTF path. Otherwise tries BHOO_FONT, then common Linux/NixOS font paths.
     pub font: Option<PathBuf>,
     /// Optional PPM capture of the frame presented with FrameAction::Exit.
@@ -62,6 +64,7 @@ impl Default for WindowOptions {
             app_id: None,
             size: [420, 360],
             decorations: true,
+            password_ime: false,
             font: None,
             capture: None,
             motion: MotionPreference::Full,
@@ -545,6 +548,10 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                 }
                 self.ui.text_metrics = graphics.renderer.text_metrics();
                 self.ui.text_metrics.system_font = crate::SystemFont::load_session();
+                if self.options.password_ime {
+                    graphics.window.set_ime_purpose(ImePurpose::Password);
+                    graphics.window.set_ime_allowed(true);
+                }
                 graphics.window.request_redraw();
                 self.graphics = Some(graphics);
             }
@@ -742,6 +749,23 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                         graphics.window.request_redraw();
                     }
                 }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) if self.options.password_ime => {
+                for ch in text.chars().filter(|ch| !ch.is_control()) {
+                    self.input.push_event_at(
+                        Input {
+                            key: Some(KeyInput {
+                                key: UiKey::Character(ch),
+                                pressed: true,
+                                repeat: false,
+                                shift: false,
+                            }),
+                            ..Input::default()
+                        },
+                        event_now_ns,
+                    );
+                }
+                graphics.window.request_redraw();
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 let state = modifiers.state();

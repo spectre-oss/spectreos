@@ -1,5 +1,5 @@
 {
-  description = "SpectreOS administrator authentication preview";
+  description = "SpectreOS polkit authentication agent";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/b6018f87da91d19d0ab4cf979885689b469cdd41";
@@ -23,6 +23,7 @@
             mesa
             wayland
             libxkbcommon
+            polkit
           ];
           spectre-polkit = pkgs.rustPlatform.buildRustPackage {
             pname = "spectre-polkit";
@@ -45,7 +46,7 @@
             '';
 
             meta = with pkgs.lib; {
-              description = "SpectreOS administrator authentication preview";
+              description = "SpectreOS polkit authentication agent";
               license = licenses.gpl3Only;
               platforms = platforms.linux;
               mainProgram = "spectre-polkit";
@@ -71,6 +72,7 @@
             mesa
             wayland
             libxkbcommon
+            polkit
           ];
         in {
           default = pkgs.mkShell {

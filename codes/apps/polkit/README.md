@@ -1,6 +1,6 @@
-# SpectreOS authentication preview
+# SpectreOS authentication
 
-A standalone libbhoo window for reviewing how the administrator prompt looks and behaves when the system updater requests an install. The mock request shows the requesting app, action, administrator account, masked input, and Cancel and Authenticate controls.
+The libbhoo system authentication dialog displays the polkit action, account and challenge. Wisp launches the session agent with `spectre-polkit --agent`. Polkit owns the privileged authentication session and decides whether to approve the request. Password responses travel from the dialog to its parent over a subprocess pipe. The agent serializes requests, prefers the current account when eligible, and retries an unsuccessful authentication up to three total attempts.
 
 ## Run the updater scenario
 
@@ -27,7 +27,7 @@ when building SpectreOS from this source. From a terminal in Wisp:
 spectre-updater --demo-auth "$(command -v spectre-polkit)"
 ```
 
-The system's existing polkit agent continues to handle live requests.
+The separately launched preview uses demo input. The Wisp session agent handles real administrator requests on source-based SpectreOS builds.
 
 ## Browser workbench
 
@@ -38,6 +38,6 @@ The SpectreOS keyboard slides up in password mode over 240 ms while the prompt m
 
 ## Scope and validation
 
-The updater preview runs without its system worker and uses fake update metadata. The child process sends only its result through its exit status. The mock has no polkit agent registration, PAM, real credentials, Nix activity, or Wisp configuration changes. The prototype uses a dark palette and reduced motion. Wisp on-screen keyboard behavior and real polkit integration are still to be verified.
+The updater preview runs without its system worker and uses fake update metadata. The demo sends its result through the child process exit status. The live password field uses Wayland text input with the password purpose. It masks responses and supplies no surrounding text to the input method.
 
 The Wayland input fixtures in [test](test) cover incorrect entry followed by a corrected password, and Escape cancellation. Set `BHOO_POLKIT_INPUT_SCRIPT` to the absolute path of a fixture and run the updater with `--open-prompt` to replay it. Use `BHOO_POLKIT_CAPTURE` with an absolute .ppm path to capture the initial frame.
