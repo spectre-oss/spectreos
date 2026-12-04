@@ -109,6 +109,7 @@ struct NixProgressTracker {
     last_percent: u32,
     last_status: String,
     last_emit: Instant,
+    last_log_bucket: u32,
     errors: Vec<String>,
 }
 
@@ -131,11 +132,12 @@ impl NixProgressTracker {
             last_percent: initial_percent,
             last_status: String::new(),
             last_emit: Instant::now() - Duration::from_secs(1),
+            last_log_bucket: 0,
             errors: Vec::new(),
         }
     }
 
-    fn feed_line(&mut self, line: &str, on_progress: &mut dyn FnMut(u32, &str)) {
+    fn feed_line(&mut self, line: &str, on_progress: &mut dyn FnMut(u32, &str, Option<&str>)) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return;
@@ -164,6 +166,13 @@ impl NixProgressTracker {
                     NixPhase::Copy => {
                         if kind == ACT_COPY_PATHS {
                             self.copy_paths_id = Some(id);
+                            self.emit(
+                                26,
+                                "Copying signed SpectreOS packages from cache…",
+                                Some("Starting Nix package download from cache.spectre.foo"),
+                                true,
+                                on_progress,
+                            );
                         } else if kind == ACT_COPY_PATH {
                             self.copy_path_bytes.insert(id, 0);
                         } else if kind == ACT_QUERY_PATH_INFO {
@@ -174,14 +183,28 @@ impl NixProgressTracker {
                                     "Checking SpectreOS package cache ({})…",
                                     self.queried_paths
                                 );
-                                self.emit(pct, &msg, false, on_progress);
+                                let log = (self.queried_paths == 1
+                                    || self.queried_paths.is_multiple_of(500))
+                                .then_some(msg.as_str());
+                                self.emit(pct, &msg, log, false, on_progress);
                             }
                         }
                     }
                     NixPhase::Build => {
                         self.build_events += 1;
                         let pct = (73 + (self.build_events / 4).min(6) as u32).min(79);
-                        self.emit(pct, "Building SpectreOS filesystem image…", false, on_progress);
+                        let text = value["text"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let log_owned = text.map(|t| format!("Nix build: {t}"));
+                        self.emit(
+                            pct,
+                            "Building SpectreOS filesystem image…",
+                            log_owned.as_deref(),
+                            false,
+                            on_progress,
+                        );
                     }
                 }
             }
@@ -228,7 +251,11 @@ impl NixProgressTracker {
         }
     }
 
-    fn emit_copy_progress(&mut self, force: bool, on_progress: &mut dyn FnMut(u32, &str)) {
+    fn emit_copy_progress(
+        &mut self,
+        force: bool,
+        on_progress: &mut dyn FnMut(u32, &str, Option<&str>),
+    ) {
         if self.expected_paths == 0 && self.expected_bytes == 0 {
             return;
         }
@@ -260,24 +287,38 @@ impl NixProgressTracker {
                 self.expected_paths,
             )
         };
-        self.emit(pct, &msg, force, on_progress);
+        let bucket = (frac * 10.0).floor() as u32;
+        let log = if bucket > self.last_log_bucket
+            || (self.last_log_bucket == 0 && self.expected_paths > 0)
+        {
+            self.last_log_bucket = bucket.max(1);
+            Some(msg.as_str())
+        } else {
+            None
+        };
+        self.emit(pct, &msg, log, force, on_progress);
     }
 
     fn emit(
         &mut self,
         percent: u32,
         status: &str,
+        log: Option<&str>,
         force: bool,
-        on_progress: &mut dyn FnMut(u32, &str),
+        on_progress: &mut dyn FnMut(u32, &str, Option<&str>),
     ) {
         let percent = percent.max(self.last_percent);
         let elapsed = self.last_emit.elapsed() >= Duration::from_millis(120);
-        if force || percent > self.last_percent || (elapsed && status != self.last_status) {
+        if force
+            || log.is_some()
+            || percent > self.last_percent
+            || (elapsed && status != self.last_status)
+        {
             self.last_percent = percent;
             self.last_status.clear();
             self.last_status.push_str(status);
             self.last_emit = Instant::now();
-            on_progress(percent, status);
+            on_progress(percent, status, log);
         }
     }
 
@@ -332,7 +373,7 @@ fn run_nix_streaming(
     mut command: Command,
     stage: &str,
     phase: NixPhase,
-    on_progress: &mut dyn FnMut(u32, &str),
+    on_progress: &mut dyn FnMut(u32, &str, Option<&str>),
 ) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut child = command
         .args(["--log-format", "internal-json", "-v", "--option", "log-lines", "8"])
@@ -385,7 +426,7 @@ pub fn build_for_test(
         return Err("Cache plan is too large".into());
     }
     let plan: CachePlan = serde_json::from_slice(&bytes)?;
-    restore_and_build_with_progress(&plan, store, key, cache_override, &mut |_, _| {})
+    restore_and_build_with_progress(&plan, store, key, cache_override, &mut |_, _, _| {})
 }
 
 pub(crate) fn restore_and_build_with_progress(
@@ -393,7 +434,7 @@ pub(crate) fn restore_and_build_with_progress(
     store: &str,
     key: &str,
     cache_override: Option<&str>,
-    on_progress: &mut dyn FnMut(u32, &str),
+    on_progress: &mut dyn FnMut(u32, &str, Option<&str>),
 ) -> Result<PathBuf, Box<dyn Error>> {
     if !Path::new(store).is_absolute() || store == "/" || store.contains('?') {
         return Err("Specify an absolute directory for the private Nix store".into());
@@ -445,7 +486,14 @@ pub(crate) fn restore_and_build_with_progress(
     ];
     copy.extend(plan.roots.iter().map(String::as_str));
     let runtime = NixRuntime::new(Path::new(store))?;
-    on_progress(25, "Connecting to SpectreOS package cache…");
+    on_progress(
+        25,
+        "Connecting to SpectreOS package cache…",
+        Some(&format!(
+            "Restoring {} signed root path(s) from {cache}",
+            plan.roots.len()
+        )),
+    );
     let mut last_err = None;
     for attempt in 1..=3u32 {
         let mut restore = runtime.command();
@@ -461,10 +509,8 @@ pub(crate) fn restore_and_build_with_progress(
                 break;
             }
             Err(err) if attempt < 3 => {
-                on_progress(
-                    25,
-                    &format!("Package download interrupted, retrying ({attempt}/3)…"),
-                );
+                let retry_msg = format!("Package download interrupted, retrying ({attempt}/3)…");
+                on_progress(25, &retry_msg, Some(&retry_msg));
                 std::thread::sleep(Duration::from_secs(u64::from(attempt) * 2));
                 last_err = Some(err);
             }
@@ -478,7 +524,11 @@ pub(crate) fn restore_and_build_with_progress(
         return Err(err);
     }
 
-    on_progress(73, "Building SpectreOS filesystem image…");
+    on_progress(
+        73,
+        "Building SpectreOS filesystem image…",
+        Some("All signed packages restored; building ext4 rootfs image offline…"),
+    );
     let installable = format!("{}^out", plan.recipe);
     let staging = tempfile::tempdir_in(store)?;
     let mut build = runtime.command();
@@ -512,7 +562,7 @@ pub(crate) fn restore_and_build_with_progress(
     if std::str::from_utf8(&built)?.trim() != plan.output {
         return Err("The offline image build did not return the planned output".into());
     }
-    on_progress(80, "Filesystem image built");
+    on_progress(80, "Filesystem image built", Some("Offline ext4 rootfs image built and verified"));
     Ok(Path::new(store).join(plan.output.trim_start_matches('/')))
 }
 
@@ -524,7 +574,9 @@ mod tests {
     fn nix_progress_tracker_parses_copy_paths_and_errors() {
         let mut tracker = NixProgressTracker::new(NixPhase::Copy);
         let mut updates: Vec<(u32, String)> = Vec::new();
-        let mut record = |pct: u32, msg: &str| updates.push((pct, msg.to_owned()));
+        let mut record = |pct: u32, msg: &str, _log: Option<&str>| {
+            updates.push((pct, msg.to_owned()))
+        };
 
         tracker.feed_line(
             r#"@nix {"action":"start","id":10,"level":3,"parent":0,"text":"copying 4 paths","type":103}"#,

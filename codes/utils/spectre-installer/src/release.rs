@@ -56,6 +56,7 @@ struct Part {
 pub(crate) struct Progress {
     pub(crate) percent: u32,
     pub(crate) status: String,
+    pub(crate) log: Option<String>,
 }
 
 impl Progress {
@@ -63,19 +64,50 @@ impl Progress {
         Self {
             percent,
             status: status.into(),
+            log: None,
+        }
+    }
+
+    pub(crate) fn with_log(
+        percent: u32,
+        status: impl Into<String>,
+        log: impl Into<String>,
+    ) -> Self {
+        Self {
+            percent,
+            status: status.into(),
+            log: Some(log.into()),
         }
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct UBootPayload {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) info: crate::sunfish_uboot::UBootInfo,
+    pub(crate) source: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FlashOptions {
+    pub(crate) replace_uboot: bool,
+}
+
 pub(crate) struct Image {
     file: File,
+    uboot: Option<UBootPayload>,
 }
 
 impl Image {
     pub(crate) fn for_transfer(&self) -> io::Result<Self> {
         Ok(Self {
             file: self.file.try_clone()?,
+            uboot: self.uboot.clone(),
         })
+    }
+
+    pub(crate) fn uboot_info(&self) -> Option<(&crate::sunfish_uboot::UBootInfo, &'static str)> {
+        self.uboot.as_ref().map(|u| (&u.info, u.source))
     }
 }
 
@@ -86,6 +118,8 @@ struct CachedManifest {
     tag: String,
     plan: crate::cached_image::CachePlan,
     boot: Vec<Part>,
+    #[serde(default)]
+    uboot: Option<Part>,
     image_size: u64,
     image_sha256: String,
     working_space: u64,
@@ -202,14 +236,30 @@ fn copy_checked(
     Ok(())
 }
 
+fn bundled_uboot_payload() -> Result<Option<UBootPayload>, Error> {
+    let Some(bytes) = crate::sunfish_uboot::bundled() else {
+        return Ok(None);
+    };
+    let info = crate::sunfish_uboot::validate(bytes)?;
+    Ok(Some(UBootPayload {
+        bytes: bytes.to_vec(),
+        info,
+        source: "bundled SpectreOS U-Boot (codes/u-boot)",
+    }))
+}
+
 pub(crate) fn download(
     release: Release,
     progress: mpsc::Sender<Progress>,
     factory_zip: Option<std::path::PathBuf>,
 ) -> Result<Image, Error> {
-    let _ = progress.send(Progress::new(0, "Reading SpectreOS release manifest…"));
-    let agent = agent();
     let tag = &release.tag_name;
+    let _ = progress.send(Progress::with_log(
+        0,
+        "Reading SpectreOS release manifest…",
+        format!("Fetching release manifest sunfish.json for {tag}"),
+    ));
+    let agent = agent();
     let mut bytes = Vec::new();
     asset(&agent, tag, "sunfish.json")?
         .take(65537)
@@ -269,6 +319,15 @@ pub(crate) fn download(
             idx + 1,
             manifest.parts.len()
         );
+        let _ = progress.send(Progress::with_log(
+            ((received) * 85 / total.max(1)) as u32,
+            label.clone(),
+            format!(
+                "Downloading {} ({:.1} MiB)",
+                part.name,
+                part.size as f64 / (1024.0 * 1024.0)
+            ),
+        ));
         copy_checked(
             asset(&agent, tag, &part.name)?,
             File::create(&path)?,
@@ -296,6 +355,14 @@ pub(crate) fn download(
         rest: readers,
     };
     let mut file = NamedTempFile::new()?;
+    let _ = progress.send(Progress::with_log(
+        85,
+        "Decompressing and verifying SpectreOS image…",
+        format!(
+            "Decompressing sparse image ({:.2} GiB) and checking SHA-256",
+            manifest.image_size as f64 / (1024.0 * 1024.0 * 1024.0)
+        ),
+    ));
     copy_checked(
         zstd::stream::read::Decoder::new(input)?,
         file.as_file_mut(),
@@ -309,8 +376,22 @@ pub(crate) fn download(
         },
     )?;
     inspect(file.as_file_mut())?;
+    let uboot = bundled_uboot_payload()?;
+    if let Some(u) = &uboot {
+        let _ = progress.send(Progress::with_log(
+            100,
+            "SpectreOS image ready",
+            format!(
+                "Verified {} ({} B, sha256={}…)",
+                u.source,
+                u.info.image_bytes,
+                &u.info.sha256[..12]
+            ),
+        ));
+    }
     Ok(Image {
         file: file.into_file(),
+        uboot,
     })
 }
 
@@ -332,6 +413,11 @@ fn download_cached(
         .take(65)
         .read_to_end(&mut signature)?;
     verify_manifest_signature(public, bytes, &signature)?;
+    let _ = progress.send(Progress::with_log(
+        1,
+        "Verified SpectreOS release signature",
+        format!("Verified Ed25519 signature for {tag}"),
+    ));
     let manifest: CachedManifest = serde_json::from_slice(bytes)?;
     let boot_files = [
         "BOOTAA64.EFI",
@@ -374,11 +460,18 @@ fn download_cached(
     // Check/extract firmware blobs BEFORE checking/downloading packages so users without the
     // factory ZIP are prompted right away, while verified cached blobs are reused instantly.
     let firmware_dir = if local_firmware {
+        let mut last_fw_status = String::new();
         Some(crate::sunfish_firmware::ensure_cached(
             &cache_dir,
             factory_zip.as_deref(),
             |status, pct| {
-                let _ = progress.send(Progress::new(pct, status));
+                let event = if status != last_fw_status {
+                    last_fw_status = status.to_owned();
+                    Progress::with_log(pct, status, status)
+                } else {
+                    Progress::new(pct, status)
+                };
+                let _ = progress.send(event);
             },
         )?)
     } else {
@@ -395,6 +488,15 @@ fn download_cached(
         )
         .into());
     }
+    let _ = progress.send(Progress::with_log(
+        15,
+        "Disk space check passed",
+        format!(
+            "Cache disk space OK: {:.1} GiB free ({:.1} GiB required)",
+            available as f64 / (1 << 30) as f64,
+            manifest.working_space as f64 / (1 << 30) as f64
+        ),
+    ));
     let work = TempDir::new_in(&cache_dir)?;
     for (index, name) in boot_files.into_iter().enumerate() {
         let part = manifest
@@ -406,9 +508,14 @@ fn download_cached(
             (1..=PART_LIMIT).contains(&part.size) && hex_digest(&part.sha256),
             "Invalid Sunfish boot asset metadata",
         )?;
-        let _ = progress.send(Progress::new(
+        let _ = progress.send(Progress::with_log(
             15 + (index as u32 * 2),
-            format!("Downloading SpectreOS boot files ({}/5)…", index + 1),
+            format!("Downloading boot file {}/5 ({name})…", index + 1),
+            format!(
+                "Downloading boot asset {}/5: {name} ({:.1} KiB)",
+                index + 1,
+                part.size as f64 / 1024.0
+            ),
         ));
         copy_checked(
             asset(agent, tag, name)?,
@@ -417,26 +524,104 @@ fn download_cached(
             &part.sha256,
             |_| {},
         )?;
-        let _ = progress.send(Progress::new(
+        let _ = progress.send(Progress::with_log(
             15 + ((index as u32 + 1) * 2),
-            format!("Downloading SpectreOS boot files ({}/5)…", index + 1),
+            format!("Verified boot file {}/5 ({name})", index + 1),
+            format!("Verified {name} (sha256={}…)", &part.sha256[..12]),
         ));
     }
+
+    // Resolve U-Boot payload: prefer signed release asset when declared, else fall back to
+    // the bundled U-Boot compiled from `codes/u-boot` (`spectre-oss/spectre-uboot`).
+    let uboot = if let Some(uboot_part) = &manifest.uboot {
+        checked(
+            uboot_part.name == crate::sunfish_uboot::UBOOT_ASSET_NAME
+                && (1..=crate::sunfish_uboot::MAX_UBOOT_BYTES as u64).contains(&uboot_part.size)
+                && hex_digest(&uboot_part.sha256),
+            "Invalid Sunfish U-Boot release asset metadata",
+        )?;
+        let _ = progress.send(Progress::with_log(
+            24,
+            "Downloading signed Pixel 4a U-Boot…",
+            format!(
+                "Downloading {} ({:.1} KiB)",
+                uboot_part.name,
+                uboot_part.size as f64 / 1024.0
+            ),
+        ));
+        let mut uboot_bytes = Vec::with_capacity(uboot_part.size as usize);
+        copy_checked(
+            asset(agent, tag, &uboot_part.name)?,
+            &mut uboot_bytes,
+            uboot_part.size,
+            &uboot_part.sha256,
+            |_| {},
+        )?;
+        let info = crate::sunfish_uboot::validate(&uboot_bytes)?;
+        let _ = progress.send(Progress::with_log(
+            25,
+            "Verified signed Pixel 4a U-Boot",
+            format!(
+                "Verified signed release U-Boot ({} B, DTB {} B, sha256={}…)",
+                info.image_bytes,
+                info.dtb_bytes,
+                &info.sha256[..12]
+            ),
+        ));
+        Some(UBootPayload {
+            bytes: uboot_bytes,
+            info,
+            source: "signed release U-Boot",
+        })
+    } else {
+        let bundled = bundled_uboot_payload()?;
+        if let Some(u) = &bundled {
+            let _ = progress.send(Progress::with_log(
+                25,
+                "Verified bundled Pixel 4a U-Boot",
+                format!(
+                    "Verified {} ({} B, DTB {} B, sha256={}…)",
+                    u.source,
+                    u.info.image_bytes,
+                    u.info.dtb_bytes,
+                    &u.info.sha256[..12]
+                ),
+            ));
+        }
+        bundled
+    };
+
     let root = crate::cached_image::restore_and_build_with_progress(
         &manifest.plan,
         store.to_str().ok_or("Invalid Sunfish store path")?,
         nix_key,
         None,
-        &mut |pct, status| {
-            let _ = progress.send(Progress::new(pct, status));
+        &mut |pct, status, log| {
+            let event = match log {
+                Some(line) => Progress::with_log(pct, status, line),
+                None => Progress::new(pct, status),
+            };
+            let _ = progress.send(event);
         },
     )?;
-    let _ = progress.send(Progress::new(80, "Assembling SpectreOS system image…"));
+    let _ = progress.send(Progress::with_log(
+        80,
+        "Assembling SpectreOS system image…",
+        "Assembling nested GPT + FAT32 ESP + ext4 rootfs into userdata.sparse",
+    ));
     let assembled = work.path().join("userdata.sparse");
     crate::sunfish_image::assemble_boot(work.path(), &root.join("rootfs.img"), &assembled)?;
     let mut file = File::open(&assembled)?;
     let verify_end = if firmware_dir.is_some() { 95 } else { 100 };
     let verify_span = verify_end - 80;
+    let _ = progress.send(Progress::with_log(
+        81,
+        "Verifying SpectreOS image digest…",
+        format!(
+            "Verifying assembled sparse image ({:.2} GiB) against signed SHA-256",
+            manifest.image_size as f64 / (1024.0 * 1024.0 * 1024.0)
+        ),
+    ));
     copy_checked(
         &mut file,
         io::sink(),
@@ -449,17 +634,37 @@ fn download_cached(
             ));
         },
     )?;
+    let _ = progress.send(Progress::with_log(
+        verify_end as u32,
+        "Sparse image SHA-256 verified",
+        format!(
+            "Sparse image digest matched (sha256={}…)",
+            &manifest.image_sha256[..12]
+        ),
+    ));
     if let Some(firmware) = firmware_dir.as_ref() {
-        let _ = progress.send(Progress::new(96, "Applying Pixel 4a firmware blobs…"));
+        let _ = progress.send(Progress::with_log(
+            96,
+            "Applying Pixel 4a firmware blobs…",
+            "Appending local Pixel 4a firmware cpio overlay to initrd and rebuilding userdata.sparse",
+        ));
         drop(file);
         std::fs::remove_file(&assembled)?;
         crate::sunfish_firmware::append_to_initrd(firmware, &work.path().join("initrd"))?;
         crate::sunfish_image::assemble_boot(work.path(), &root.join("rootfs.img"), &assembled)?;
         file = File::open(&assembled)?;
     }
-    let _ = progress.send(Progress::new(100, "SpectreOS image ready"));
-    inspect(&mut file)?;
-    Ok(Image { file })
+    let (header, chunks) = inspect(&mut file)?;
+    let _ = progress.send(Progress::with_log(
+        100,
+        "SpectreOS image ready",
+        format!(
+            "Image ready: {} sparse chunks covering {:.2} GiB userdata",
+            chunks.len(),
+            header.total_size() as f64 / (1024.0 * 1024.0 * 1024.0)
+        ),
+    ));
+    Ok(Image { file, uboot })
 }
 
 struct Concat {
@@ -535,27 +740,204 @@ fn inspect(file: &mut File) -> Result<(FileHeader, Vec<ChunkHeader>), Error> {
     Ok((header, chunks))
 }
 
-pub(crate) fn flash(mut image: Image, progress: mpsc::Sender<u32>) -> Result<(), Error> {
-    let file = &mut image.file;
-    let (header, chunks) = inspect(file)?;
+pub(crate) fn flash(
+    mut image: Image,
+    options: FlashOptions,
+    progress: mpsc::Sender<Progress>,
+) -> Result<(), Error> {
+    let _ = progress.send(Progress::with_log(
+        0,
+        "Validating image geometry…",
+        "Inspecting sparse userdata image before opening Fastboot",
+    ));
+    let (header, chunks) = inspect(&mut image.file)?;
+    let uboot_to_flash = if options.replace_uboot {
+        let payload = image
+            .uboot
+            .as_ref()
+            .ok_or("U-Boot replacement requested, but no Pixel 4a U-Boot image is available")?;
+        let verified = crate::sunfish_uboot::validate(&payload.bytes)?;
+        checked(
+            verified == payload.info,
+            "Pixel 4a U-Boot verification mismatch before flashing",
+        )?;
+        let _ = progress.send(Progress::with_log(
+            1,
+            "Validated Pixel 4a U-Boot image",
+            format!(
+                "Validated {} ({} B, DTB {} B, sha256={}…)",
+                payload.source,
+                verified.image_bytes,
+                verified.dtb_bytes,
+                &verified.sha256[..12]
+            ),
+        ));
+        Some(payload.clone())
+    } else {
+        let _ = progress.send(Progress::with_log(
+            1,
+            "Keeping existing U-Boot",
+            "User chose NOT to replace U-Boot: boot and dtbo partitions will remain untouched",
+        ));
+        None
+    };
+
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?;
     runtime.block_on(async {
+        let _ = progress.send(Progress::with_log(
+            2,
+            "Connecting to Pixel 4a Fastboot…",
+            "Opening USB bootloader Fastboot and verifying product/lock/geometry",
+        ));
         let mut phone = tokio::time::timeout(Duration::from_secs(12), verified_phone()).await??;
         let limit = parse_hex(
             &tokio::time::timeout(Duration::from_secs(4), phone.get_var("max-download-size"))
                 .await??,
         )?;
         checked(limit >= 1024 * 1024, "Fastboot download limit is too small")?;
+        let _ = progress.send(Progress::with_log(
+            3,
+            "Fastboot device verified",
+            format!(
+                "Verified Pixel 4a (product=sunfish, unlocked=yes, max-download-size={} MiB)",
+                limit / (1024 * 1024)
+            ),
+        ));
+
+        let data_start_pct: u32 = if let Some(uboot) = uboot_to_flash.as_ref() {
+            let current_slot = tokio::time::timeout(Duration::from_secs(4), phone.get_var("current-slot"))
+                .await
+                .ok()
+                .and_then(Result::ok);
+            let has_slot_boot = tokio::time::timeout(Duration::from_secs(4), phone.get_var("has-slot:boot"))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .is_some_and(|v| v.trim() == "yes");
+            let has_slot_dtbo = tokio::time::timeout(Duration::from_secs(4), phone.get_var("has-slot:dtbo"))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .is_some_and(|v| v.trim() == "yes");
+            let targets = crate::sunfish_uboot::resolve_slot_partitions(
+                current_slot.as_deref(),
+                has_slot_boot,
+                has_slot_dtbo,
+            )?;
+
+            let boot_part_size = parse_hex(
+                &tokio::time::timeout(
+                    Duration::from_secs(4),
+                    phone.get_var(&format!("partition-size:{}", targets.boot_partition)),
+                )
+                .await??,
+            )?;
+            checked(
+                uboot.bytes.len() as u64 <= boot_part_size,
+                "Pixel 4a U-Boot image exceeds the device boot partition size",
+            )?;
+            // Confirm dtbo target exists on this device before erasing.
+            let dtbo_part_size = parse_hex(
+                &tokio::time::timeout(
+                    Duration::from_secs(4),
+                    phone.get_var(&format!("partition-size:{}", targets.dtbo_partition)),
+                )
+                .await??,
+            )?;
+            checked(
+                dtbo_part_size > 0,
+                "Unexpected zero-sized Pixel 4a dtbo partition",
+            )?;
+
+            let _ = progress.send(Progress::with_log(
+                4,
+                format!("Erasing {} for U-Boot…", targets.dtbo_partition),
+                format!(
+                    "Active slot: {} · {}={:.1} MiB · erasing {} ({:.1} MiB)",
+                    targets.slot.as_deref().unwrap_or("none"),
+                    targets.boot_partition,
+                    boot_part_size as f64 / (1024.0 * 1024.0),
+                    targets.dtbo_partition,
+                    dtbo_part_size as f64 / (1024.0 * 1024.0),
+                ),
+            ));
+            tokio::time::timeout(Duration::from_secs(30), phone.erase(&targets.dtbo_partition))
+                .await??;
+            let _ = progress.send(Progress::with_log(
+                6,
+                format!("Uploading U-Boot to {}…", targets.boot_partition),
+                format!(
+                    "Erased {} OK · downloading U-Boot ({:.1} KiB) to bootloader",
+                    targets.dtbo_partition,
+                    uboot.bytes.len() as f64 / 1024.0
+                ),
+            ));
+            tokio::time::timeout(Duration::from_secs(60), async {
+                let mut transfer = phone.download(uboot.bytes.len() as u32).await?;
+                transfer.extend_from_slice(&uboot.bytes).await?;
+                transfer.finish().await?;
+                phone.flash(&targets.boot_partition).await?;
+                Ok::<_, Error>(())
+            })
+            .await??;
+            let _ = progress.send(Progress::with_log(
+                10,
+                format!("U-Boot written to {}", targets.boot_partition),
+                format!(
+                    "Flashed {} OK (stock bootloader Fastboot/abl untouched)",
+                    targets.boot_partition
+                ),
+            ));
+            10
+        } else {
+            4
+        };
+
         let splits = split_image(&header, &chunks, limit.min(64 * 1024 * 1024))?;
+        let total_transfer: u64 = splits.iter().map(|p| p.sparse_size()).sum::<u64>().max(1);
+        let _ = progress.send(Progress::with_log(
+            data_start_pct,
+            format!("Writing userdata (0/{} splits)…", splits.len()),
+            format!(
+                "Starting userdata flash: {} splits ({:.2} GiB total transfer)",
+                splits.len(),
+                total_transfer as f64 / (1024.0 * 1024.0 * 1024.0)
+            ),
+        ));
+
+        let file = &mut image.file;
         let mut buffer = vec![0; 1024 * 1024];
+        let mut sent_total = 0u64;
+        let span = (99 - data_start_pct) as f64;
         for (i, part) in splits.iter().enumerate() {
+            let split_bytes = part.sparse_size();
+            let split_idx = i + 1;
+            let split_count = splits.len();
+            let pct_before =
+                data_start_pct + ((sent_total as f64 / total_transfer as f64) * span) as u32;
+            let _ = progress.send(Progress::with_log(
+                pct_before.min(98),
+                format!(
+                    "Uploading userdata split {split_idx}/{split_count} ({:.1} MiB)…",
+                    split_bytes as f64 / (1024.0 * 1024.0)
+                ),
+                format!(
+                    "[{split_idx}/{split_count}] Downloading {:.1} MiB sparse split to bootloader…",
+                    split_bytes as f64 / (1024.0 * 1024.0)
+                ),
+            ));
+            let mut split_sent = 0u64;
+            let mut last_reported_mb = 0u64;
             tokio::time::timeout(Duration::from_secs(180), async {
-                let mut transfer = phone.download(part.sparse_size() as u32).await?;
+                let mut transfer = phone.download(split_bytes as u32).await?;
                 transfer.extend_from_slice(&part.header.to_bytes()).await?;
+                split_sent += part.header.to_bytes().len() as u64;
                 for chunk in &part.chunks {
-                    transfer.extend_from_slice(&chunk.header.to_bytes()).await?;
+                    let ch_bytes = chunk.header.to_bytes();
+                    transfer.extend_from_slice(&ch_bytes).await?;
+                    split_sent += ch_bytes.len() as u64;
                     if chunk.size == 0 {
                         continue;
                     }
@@ -566,15 +948,61 @@ pub(crate) fn flash(mut image: Image, progress: mpsc::Sender<u32>) -> Result<(),
                         file.read_exact(&mut buffer[..len])?;
                         transfer.extend_from_slice(&buffer[..len]).await?;
                         remaining -= len as u64;
+                        split_sent += len as u64;
+                        let cur_mb = split_sent / (4 * 1024 * 1024);
+                        if cur_mb > last_reported_mb {
+                            last_reported_mb = cur_mb;
+                            let cur_total = sent_total + split_sent;
+                            let pct = data_start_pct
+                                + ((cur_total as f64 / total_transfer as f64) * span) as u32;
+                            let _ = progress.send(Progress::new(
+                                pct.min(98),
+                                format!(
+                                    "Uploading userdata {split_idx}/{split_count} ({:.0}/{:.0} MiB)…",
+                                    cur_total as f64 / (1024.0 * 1024.0),
+                                    total_transfer as f64 / (1024.0 * 1024.0)
+                                ),
+                            ));
+                        }
                     }
                 }
                 transfer.finish().await?;
+                let pct_flash = data_start_pct
+                    + (((sent_total + split_bytes) as f64 / total_transfer as f64) * span) as u32;
+                let _ = progress.send(Progress::new(
+                    pct_flash.min(98),
+                    format!("Writing userdata split {split_idx}/{split_count} to UFS flash…"),
+                ));
                 phone.flash("userdata").await?;
                 Ok::<_, Error>(())
             })
             .await??;
-            let _ = progress.send(((i + 1) * 100 / splits.len()) as u32);
+            sent_total += split_bytes;
+            let pct_done =
+                data_start_pct + ((sent_total as f64 / total_transfer as f64) * span) as u32;
+            let _ = progress.send(Progress::with_log(
+                pct_done.min(99),
+                format!(
+                    "Flashed userdata split {split_idx}/{split_count} ({:.0}/{:.0} MiB)",
+                    sent_total as f64 / (1024.0 * 1024.0),
+                    total_transfer as f64 / (1024.0 * 1024.0)
+                ),
+                format!(
+                    "[{split_idx}/{split_count}] Flashed userdata OK ({:.2}/{:.2} GiB)",
+                    sent_total as f64 / (1024.0 * 1024.0 * 1024.0),
+                    total_transfer as f64 / (1024.0 * 1024.0 * 1024.0)
+                ),
+            ));
         }
+        let _ = progress.send(Progress::with_log(
+            100,
+            "Installation complete",
+            if uboot_to_flash.is_some() {
+                "U-Boot and userdata written successfully — reboot Pixel 4a to start SpectreOS"
+            } else {
+                "Userdata written successfully (existing U-Boot kept) — reboot Pixel 4a to start SpectreOS"
+            },
+        ));
         Ok(())
     })
 }

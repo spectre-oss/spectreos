@@ -40,6 +40,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         spectre_installer::sunfish_image::assemble(gpt, esp, root, output)?;
         return spectre_installer::cached_image::check_sparse_image(output);
     }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--verify-sunfish-uboot")) {
+        let image = args.next().ok_or("Usage: --verify-sunfish-uboot IMAGE")?;
+        let bytes = std::fs::read(&image)?;
+        let info = spectre_installer::sunfish_uboot::validate(&bytes)?;
+        println!(
+            "Verified Pixel 4a U-Boot: {} bytes (kernel {} B, dtb {} B, sha256={})",
+            info.image_bytes, info.kernel_bytes, info.dtb_bytes, info.sha256
+        );
+        return Ok(());
+    }
     if mode.as_deref() == Some(std::ffi::OsStr::new("--test-sparse")) {
         let image = args.next().ok_or("Usage: --test-sparse IMAGE")?;
         return spectre_installer::cached_image::check_sparse_image(std::path::Path::new(&image));

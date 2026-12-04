@@ -27,6 +27,7 @@ enum Page {
     Phone,
     Version,
     Fastboot,
+    Consent,
     Install,
 }
 
@@ -72,6 +73,7 @@ impl Installer {
             Page::Phone => "Select your phone",
             Page::Version => "Select a version",
             Page::Fastboot => "Enter Fastboot Mode",
+            Page::Consent => "Experimental software warning",
             Page::Install if self.progress == 100 => "Preview complete",
             Page::Install => "Installing SpectreOS",
         };
@@ -115,6 +117,9 @@ impl Installer {
                 }
             }
             Page::Fastboot => self.draw_fastboot(frame),
+            Page::Consent => {
+                frame.label("Experimental software. Proceed at your own responsibility.");
+            }
             Page::Install => {
                 self.draw_install(frame);
                 return;
@@ -186,3 +191,5 @@ pub mod cached_image;
 pub mod sunfish_image;
 #[cfg(all(feature = "native-wayland", not(target_arch = "wasm32")))]
 pub mod sunfish_firmware;
+#[cfg(all(feature = "native-wayland", not(target_arch = "wasm32")))]
+pub mod sunfish_uboot;

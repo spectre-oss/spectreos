@@ -32,11 +32,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Set up Wayland build and smoke-test dependencies
+      - uses: actions/checkout@v4
+        with:
+          repository: spectre-oss/spectre-uboot
+          ref: f8c04469e8284aa2f1691a30aa3b7dc59fa0b8cd
+          path: codes/u-boot
+          persist-credentials: false
+      - name: Set up Wayland, U-Boot, and smoke-test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libegl-mesa0 libwayland-dev libxkbcommon-dev nix-bin weston
+          sudo apt-get install -y bison device-tree-compiler flex gcc-aarch64-linux-gnu libegl1-mesa-dev libegl-mesa0 libgnutls28-dev libwayland-dev libxkbcommon-dev nix-bin python3 weston
           rustup update stable
+      - name: Build and verify Pixel 4a U-Boot from codes/u-boot
+        run: |
+          export SPECTRE_OS_BUILD_DIR="$RUNNER_TEMP/uboot"
+          bash codes/os/spectre-nix/scripts/build-uboot.sh pixel-4a
+          uboot="$SPECTRE_OS_BUILD_DIR/uboot-pixel-4a/out/u-boot-sm7150-google-sunfish.img"
+          test -s "$uboot"
+          echo "SPECTRE_SUNFISH_UBOOT=$uboot" >> "$GITHUB_ENV"
       - name: Fetch the pinned static Nix runtime
         run: |
           store="$RUNNER_TEMP/installer-nix-store"
@@ -53,6 +66,7 @@ jobs:
         run: |
           cargo +stable test --locked --release --features bundled-nix --lib
           cargo +stable build --locked --release --features bundled-nix --bin spectre-installer-wayland
+          target/release/spectre-installer-wayland --verify-sunfish-uboot "$SPECTRE_SUNFISH_UBOOT"
           mkdir -p release
           install -m 755 target/release/spectre-installer-wayland release/spectre-installer-wayland-linux-x86_64
           cd release

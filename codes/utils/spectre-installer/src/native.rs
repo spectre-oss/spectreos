@@ -25,13 +25,18 @@ pub fn run(
             }
         })?;
 
-    let smoke_archive = smoke && std::env::var("BHOO_SMOKE_PAGE").as_deref() == Ok("archive");
+    let smoke_page = std::env::var("BHOO_SMOKE_PAGE").ok();
+    let smoke_archive = smoke && smoke_page.as_deref() == Some("archive");
+    let smoke_consent = smoke && smoke_page.as_deref() == Some("consent");
+    let smoke_fastboot = smoke && smoke_page.as_deref() == Some("fastboot");
+    let smoke_install = smoke && smoke_page.as_deref() == Some("install");
     let start_page = if smoke {
-        match std::env::var("BHOO_SMOKE_PAGE").as_deref() {
-            Ok("phone") => Page::Phone,
-            Ok("version") | Ok("archive") => Page::Version,
-            Ok("fastboot") => Page::Fastboot,
-            Ok("install") => Page::Install,
+        match smoke_page.as_deref() {
+            Some("phone") => Page::Phone,
+            Some("version") | Some("archive") => Page::Version,
+            Some("fastboot") => Page::Fastboot,
+            Some("consent") => Page::Consent,
+            Some("install") => Page::Install,
             _ => Page::Intro,
         }
     } else {
@@ -39,7 +44,13 @@ pub fn run(
     };
     let mut installer = Installer {
         page: start_page,
-        preview,
+        preview: preview || smoke_consent || smoke_fastboot || smoke_install,
+        detection: if smoke_fastboot {
+            Detection::DemoReady
+        } else {
+            Detection::Waiting
+        },
+        progress: if smoke_install { 62 } else { 0 },
         ..Installer::default()
     };
     let ghost = load_ghost()?;
@@ -52,6 +63,7 @@ pub fn run(
     )?;
     let mut view = View {
         log_open: true,
+        log_pinned: true,
         ..View::default()
     };
     let mut production = Production {
@@ -64,6 +76,9 @@ pub fn run(
         }),
         ..Production::default()
     };
+    if smoke_consent {
+        production.replace_uboot = true;
+    }
     let mut generation = 0;
     let mut pending = false;
     let mut next_check = Instant::now();
@@ -88,8 +103,17 @@ pub fn run(
             {
                 if let Some(page) = installer.pending_page.take() {
                     installer.page = page;
-                    installer.progress = 0;
-                    installer.detection = Detection::Waiting;
+                    if page == Page::Consent {
+                        production.consent_accepted = false;
+                    }
+                    if page != Page::Consent && page != Page::Install {
+                        installer.detection = Detection::Waiting;
+                    }
+                    if page == Page::Install {
+                        installer.progress = 0;
+                        view.log_pinned = true;
+                        view.log_scroll = 0.0;
+                    }
                     generation += 1;
                     pending = false;
                     next_check = Instant::now();
@@ -108,11 +132,11 @@ pub fn run(
                     next_check = Instant::now() + Duration::from_millis(1500);
                 }
             }
-            if installer.page == Page::Fastboot && preview && frame.time() - view.entered > 2.6 {
+            if installer.page == Page::Fastboot && installer.preview && frame.time() - view.entered > 2.6 {
                 installer.detection = Detection::DemoReady;
             }
             if installer.page == Page::Fastboot
-                && !preview
+                && !installer.preview
                 && !pending
                 && Instant::now() >= next_check
                 && installer.detection != Detection::Ready
@@ -125,15 +149,19 @@ pub fn run(
                 pending = requests.try_send((generation, product)).is_ok();
             }
 
-            if !preview {
+            if !installer.preview {
                 production.poll(&mut installer);
                 if installer.page == Page::Version && !installer.poco {
                     production.lookup();
                 }
             }
-            if installer.page == Page::Install && preview {
-                installer.progress =
-                    (((frame.time() - view.entered) / 9.0) * 100.0).clamp(0.0, 100.0) as u32;
+            if installer.page == Page::Install && installer.preview {
+                let target_pct = if smoke_install {
+                    62
+                } else {
+                    (((frame.time() - view.entered) / 9.0) * 100.0).clamp(0.0, 100.0) as u32
+                };
+                installer.progress = target_pct;
             }
             frame.without_input(view.exit_at.is_some(), |frame| {
                 view.draw(frame, &mut installer, &ghost, &mut production);
@@ -201,12 +229,24 @@ pub fn run(
 
 const WHITE: Color = Color(235, 235, 237, 255);
 const MUTED: Color = Color(197, 197, 205, 255);
+const RED_BG: Color = Color(76, 8, 12, 242);
+const RED_HEADER: Color = Color(172, 20, 28, 255);
+const RED_CARD: Color = Color(108, 14, 20, 246);
+const RED_BORDER: Color = Color(245, 72, 72, 255);
+const RED_PILL: Color = Color(148, 20, 28, 255);
+const RED_BUTTON: Color = Color(220, 32, 38, 255);
+const RED_BUTTON_HOVER: Color = Color(244, 52, 58, 255);
+const RED_BUTTON_DISABLED: Color = Color(104, 28, 32, 230);
+const RED_TEXT: Color = Color(255, 232, 232, 255);
+const RED_MUTED: Color = Color(255, 194, 194, 255);
 
 #[derive(Default)]
 struct View {
     entered: f64,
     search: String,
     log_open: bool,
+    log_scroll: f32,
+    log_pinned: bool,
     slide: Option<usize>,
     drag: Option<[f32; 2]>,
     exit_at: Option<f64>,
@@ -287,6 +327,196 @@ fn button(
     r.clicked || (enabled && f.focused_id() == Some(id) && f.pressed_key(Key::Enter))
 }
 
+fn danger_button(
+    f: &mut Frame<'_>,
+    id: u64,
+    bounds: Rect,
+    text: &str,
+    filled: bool,
+    enabled: bool,
+) -> bool {
+    let r = f.target(id, bounds, text, enabled, Role::Button);
+    let background = if !enabled {
+        RED_BUTTON_DISABLED
+    } else if filled && r.hovered {
+        RED_BUTTON_HOVER
+    } else if filled {
+        RED_BUTTON
+    } else if r.hovered {
+        Color(138, 22, 28, 245)
+    } else {
+        Color(112, 16, 22, 240)
+    };
+    if !filled {
+        f.paint_rect(bounds, 20.0, Color(235, 88, 92, 210));
+        f.paint_rect(bounds.inset(1.0), 19.0, background);
+    } else {
+        f.paint_rect(bounds, 20.0, background);
+    }
+    f.styled_text(
+        bounds,
+        text,
+        if enabled {
+            Color(255, 250, 250, 255)
+        } else {
+            Color(225, 168, 168, 210)
+        },
+        TextStyle {
+            size: 14.0,
+            weight: if filled { 600 } else { 500 },
+            align: 1,
+            ..TextStyle::default()
+        },
+    );
+    r.clicked || (enabled && f.focused_id() == Some(id) && f.pressed_key(Key::Enter))
+}
+
+fn wrap_log_line(line: &str, max_chars: usize) -> Vec<String> {
+    let max_chars = max_chars.max(18);
+    if line.chars().count() <= max_chars {
+        return vec![line.to_owned()];
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut cur_len = 0usize;
+    for word in line.split_whitespace() {
+        let wlen = word.chars().count();
+        if cur_len > 0 && cur_len + 1 + wlen <= max_chars {
+            cur.push(' ');
+            cur.push_str(word);
+            cur_len += 1 + wlen;
+        } else if cur_len == 0 && wlen <= max_chars {
+            cur.push_str(word);
+            cur_len = wlen;
+        } else {
+            if cur_len > 0 {
+                out.push(std::mem::take(&mut cur));
+                cur_len = 0;
+            }
+            if wlen + 2 <= max_chars {
+                cur.push_str("  ");
+                cur.push_str(word);
+                cur_len = 2 + wlen;
+            } else {
+                // Single token longer than a line: split cleanly across continuation lines.
+                let mut first = true;
+                for ch in word.chars() {
+                    if cur_len == 0 && !first {
+                        cur.push_str("  ");
+                        cur_len = 2;
+                    }
+                    if cur_len >= max_chars {
+                        out.push(std::mem::take(&mut cur));
+                        cur.push_str("  ");
+                        cur_len = 2;
+                    }
+                    cur.push(ch);
+                    cur_len += 1;
+                    first = false;
+                }
+            }
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn log_line_color(line: &str) -> Color {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("failed") || lower.contains("error") {
+        Color(255, 148, 142, 255)
+    } else if lower.contains("warning") || lower.contains("retry") || lower.contains("erasing") {
+        Color(246, 206, 134, 255)
+    } else if lower.contains(" ok")
+        || lower.contains("verified")
+        || lower.contains("ready")
+        || lower.contains("complete")
+        || lower.contains("successfully")
+    {
+        Color(158, 232, 186, 255)
+    } else {
+        Color(206, 208, 218, 255)
+    }
+}
+
+fn draw_log_box(
+    f: &mut Frame<'_>,
+    bounds: Rect,
+    lines: &[String],
+    scroll: &mut f32,
+    pinned: &mut bool,
+) {
+    if bounds.height < 48.0 || bounds.width < 120.0 {
+        return;
+    }
+    // Subtle outer border + dark terminal fill
+    f.paint_rect(bounds, 12.0, Color(62, 64, 74, 230));
+    let inner = bounds.inset(1.0);
+    f.paint_rect(inner, 11.0, Color(12, 13, 17, 238));
+
+    let pad_x = 12.0;
+    let pad_y = 10.0;
+    let line_h = 18.0;
+    let text_w = (inner.width - pad_x * 2.0 - 8.0).max(60.0);
+    let max_chars = ((text_w / 7.4).floor() as usize).max(20);
+
+    let mut wrapped: Vec<(String, Color)> = Vec::new();
+    for raw in lines {
+        let color = log_line_color(raw);
+        for seg in wrap_log_line(raw, max_chars) {
+            wrapped.push((seg, color));
+        }
+    }
+    if wrapped.is_empty() {
+        wrapped.push(("Waiting for log output…".into(), MUTED));
+    }
+
+    let content_h = wrapped.len() as f32 * line_h + pad_y * 2.0;
+    let max_scroll = (content_h - inner.height).max(0.0);
+    let delta = f.scroll_y(inner);
+    if delta.abs() > 0.01 {
+        *scroll = (*scroll + delta).clamp(0.0, max_scroll);
+        *pinned = max_scroll <= 1.0 || (*scroll >= max_scroll - 6.0);
+    } else if *pinned {
+        *scroll = max_scroll;
+    } else {
+        *scroll = (*scroll).clamp(0.0, max_scroll);
+    }
+
+    let scroll_y = *scroll;
+    f.within(inner, |f| {
+        for (idx, (text, color)) in wrapped.iter().enumerate() {
+            let ly = inner.y + pad_y + idx as f32 * line_h - scroll_y;
+            if ly + line_h < inner.y || ly > inner.y + inner.height {
+                continue;
+            }
+            f.styled_text(
+                rect(inner.x + pad_x, ly, text_w, line_h),
+                text,
+                *color,
+                TextStyle {
+                    size: 12.0,
+                    family: FontFamily::Monospace,
+                    ..TextStyle::default()
+                },
+            );
+        }
+        if max_scroll > 1.0 {
+            let track_h = (inner.height - 16.0).max(24.0);
+            let thumb_h = ((inner.height / content_h) * track_h).clamp(24.0, track_h);
+            let frac = (scroll_y / max_scroll).clamp(0.0, 1.0);
+            let thumb_y = inner.y + 8.0 + frac * (track_h - thumb_h);
+            f.paint_rect(
+                rect(inner.x + inner.width - 6.0, thumb_y, 3.0, thumb_h),
+                1.5,
+                Color(126, 130, 146, 200),
+            );
+        }
+    });
+}
+
 fn load_ghost() -> Result<Image, Box<dyn std::error::Error>> {
     let mut png = png::Decoder::new(std::io::Cursor::new(include_bytes!("../web/spectre.png")))
         .read_info()?;
@@ -326,15 +556,32 @@ impl View {
             (w - 48.0).max(0.0)
         };
         let heading_size = if wide { 45.0 } else { 29.0 };
-        f.styled_text(
-            rect(0.0, 17.0, w, 30.0),
-            "SpectreOSS",
-            WHITE,
-            TextStyle {
-                align: 1,
-                ..TextStyle::default()
-            },
-        );
+        if app.page == Page::Consent {
+            f.paint_rect(rect(0.0, 0.0, w, h), 0.0, RED_BG);
+            f.paint_rect(rect(0.0, 0.0, w, 46.0), 0.0, RED_HEADER);
+            f.paint_rect(rect(0.0, 46.0, w, 2.0), 0.0, RED_BORDER);
+            f.styled_text(
+                rect(0.0, 12.0, w, 24.0),
+                "!  EXPERIMENTAL SOFTWARE — PROCEED AT YOUR OWN RESPONSIBILITY  !",
+                Color(255, 245, 245, 255),
+                TextStyle {
+                    size: 13.0,
+                    weight: 600,
+                    align: 1,
+                    ..TextStyle::default()
+                },
+            );
+        } else {
+            f.styled_text(
+                rect(0.0, 17.0, w, 30.0),
+                "SpectreOSS",
+                WHITE,
+                TextStyle {
+                    align: 1,
+                    ..TextStyle::default()
+                },
+            );
+        }
         let t = (f.time() - self.entered).max(0.0);
         let fade = if f.reduced_motion() {
             1.0
@@ -396,7 +643,14 @@ impl View {
             }
             Page::Phone => self.phone_picker(f, app, w, h, heading_size),
             Page::Version if !app.preview => {
-                production.draw_versions(f, app, rect(x, y, width, h - y), heading_size);
+                production.draw_versions(
+                    f,
+                    app,
+                    rect(x, y.min(76.0), width, (h - y.min(76.0) - 66.0).max(200.0)),
+                    heading_size,
+                    &mut self.log_scroll,
+                    &mut self.log_pinned,
+                );
             }
             Page::Version => {
                 title(
@@ -432,68 +686,217 @@ impl View {
                 let scroll = if wide {
                     0.0
                 } else {
-                    self.scroll_offset(f, w, h, 610.0)
+                    self.scroll_offset(f, w, h, 780.0)
                 };
-                let y = y - scroll;
+                let top = if wide {
+                    ((h - 540.0) / 2.0).max(60.0)
+                } else {
+                    68.0
+                } - scroll;
                 title(
                     f,
-                    rect(x, y, width, 54.0),
+                    rect(x, top, width, 54.0),
                     "Enter Fastboot Mode",
                     heading_size,
                     false,
                 );
                 body(
                     f,
-                    rect(x, y + 64.0, width, 44.0),
+                    rect(x, top + 60.0, width, 34.0),
                     &format!("1. Power off your {}.", app.phone_name()),
                 );
                 body(
                     f,
-                    rect(x, y + 108.0, width, 64.0),
+                    rect(x, top + 96.0, width, 46.0),
                     "2. Hold Volume Down and Power together until Fastboot appears.",
                 );
                 body(
                     f,
-                    rect(x, y + 168.0, width, 48.0),
+                    rect(x, top + 144.0, width, 34.0),
                     "3. Connect a USB data cable to this computer.",
                 );
-                body(f, rect(x, y + 222.0, width, 54.0), app.fastboot_status());
-                if app.preview
-                    && button(
-                        f,
-                        6,
-                        rect(x, y + 276.0, width, 40.0),
-                        "Simulate installation",
-                        true,
-                        app.detection == Detection::DemoReady,
-                    )
-                {
-                    app.pending_page = Some(Page::Install);
-                }
-                if !app.preview && app.detection == Detection::Ready && production.image.is_some() {
-                    let (label, note) = if production.confirm {
-                        (
-                            "Erase userdata and install",
-                            "Existing files will be erased. Do not disconnect the phone during installation.",
-                        )
-                    } else {
-                        (
-                            "I have compatible U-Boot installed",
-                            "Compatible Sunfish U-Boot must already be installed.",
-                        )
-                    };
-                    body(f, rect(x, y + 267.0, width, 46.0), note);
-                    if button(f, 10, rect(x, y + 318.0, width, 40.0), label, true, true) {
-                        if production.confirm {
-                            if production.begin_flash() {
-                                app.pending_page = Some(Page::Install);
-                            }
-                        } else {
-                            production.confirm = true;
-                        }
+                body(f, rect(x, top + 184.0, width, 46.0), app.fastboot_status());
+
+                let ready_for_options = if app.preview {
+                    app.detection == Detection::DemoReady
+                } else {
+                    app.detection == Detection::Ready && production.image.is_some()
+                };
+                if ready_for_options {
+                    let uboot_available = app.preview || production.has_uboot();
+                    if !uboot_available {
+                        production.replace_uboot = false;
                     }
-                } else if !app.preview {
-                    production.confirm = false;
+                    f.styled_text(
+                        rect(x, top + 234.0, width, 24.0),
+                        "Bootloader option (U-Boot)",
+                        WHITE,
+                        TextStyle {
+                            size: 14.0,
+                            weight: 600,
+                            family: FontFamily::Sans,
+                            ..TextStyle::default()
+                        },
+                    );
+                    let keep_bounds = rect(x, top + 262.0, width, 66.0);
+                    let keep_resp = f.target(
+                        11,
+                        keep_bounds,
+                        "Keep existing U-Boot (do not replace)",
+                        true,
+                        Role::Button,
+                    );
+                    if keep_resp.clicked {
+                        production.replace_uboot = false;
+                    }
+                    let keep_selected = !production.replace_uboot;
+                    f.paint_rect(
+                        keep_bounds,
+                        12.0,
+                        if keep_selected {
+                            Color(156, 230, 184, 210)
+                        } else {
+                            Color(64, 66, 76, 200)
+                        },
+                    );
+                    f.paint_rect(
+                        keep_bounds.inset(1.5),
+                        10.5,
+                        if keep_resp.hovered {
+                            Color(36, 40, 44, 236)
+                        } else if keep_selected {
+                            Color(24, 34, 30, 236)
+                        } else {
+                            Color(22, 23, 28, 224)
+                        },
+                    );
+                    f.styled_text(
+                        rect(keep_bounds.x + 14.0, keep_bounds.y + 10.0, width - 28.0, 22.0),
+                        if keep_selected {
+                            "●  Keep existing U-Boot (do not replace)"
+                        } else {
+                            "○  Keep existing U-Boot (do not replace)"
+                        },
+                        WHITE,
+                        TextStyle {
+                            size: 14.0,
+                            weight: 600,
+                            family: FontFamily::Sans,
+                            ..TextStyle::default()
+                        },
+                    );
+                    f.paragraph(
+                        rect(keep_bounds.x + 14.0, keep_bounds.y + 34.0, width - 28.0, 28.0),
+                        "Writes userdata only. Does not touch boot or dtbo.",
+                        MUTED,
+                        TextStyle {
+                            size: 12.5,
+                            family: FontFamily::Sans,
+                            ..TextStyle::default()
+                        },
+                        16.0,
+                    );
+
+                    let replace_bounds = rect(x, top + 336.0, width, 74.0);
+                    let replace_resp = f.target(
+                        12,
+                        replace_bounds,
+                        "Install / replace U-Boot on boot partition",
+                        uboot_available,
+                        Role::Button,
+                    );
+                    if replace_resp.clicked && uboot_available {
+                        production.replace_uboot = true;
+                    }
+                    let replace_selected = production.replace_uboot && uboot_available;
+                    f.paint_rect(
+                        replace_bounds,
+                        12.0,
+                        if replace_selected {
+                            Color(242, 198, 120, 225)
+                        } else {
+                            Color(64, 66, 76, 200)
+                        },
+                    );
+                    f.paint_rect(
+                        replace_bounds.inset(1.5),
+                        10.5,
+                        if !uboot_available {
+                            Color(26, 26, 30, 190)
+                        } else if replace_resp.hovered {
+                            Color(46, 40, 32, 236)
+                        } else if replace_selected {
+                            Color(40, 32, 22, 236)
+                        } else {
+                            Color(22, 23, 28, 224)
+                        },
+                    );
+                    f.styled_text(
+                        rect(
+                            replace_bounds.x + 14.0,
+                            replace_bounds.y + 10.0,
+                            width - 28.0,
+                            22.0,
+                        ),
+                        if replace_selected {
+                            "●  Install / replace U-Boot (active boot + erase dtbo)"
+                        } else {
+                            "○  Install / replace U-Boot (active boot + erase dtbo)"
+                        },
+                        if uboot_available {
+                            WHITE
+                        } else {
+                            Color(136, 138, 146, 255)
+                        },
+                        TextStyle {
+                            size: 14.0,
+                            weight: 600,
+                            family: FontFamily::Sans,
+                            ..TextStyle::default()
+                        },
+                    );
+                    let replace_desc = if !uboot_available {
+                        "No verified Pixel 4a U-Boot image is bundled in this build."
+                    } else if let Some((info, _)) = production.uboot_summary() {
+                        if info.image_bytes > 0 {
+                            "Verified SpectreOS U-Boot from codes/u-boot. Stock Fastboot (abl) stays untouched."
+                        } else {
+                            "Verified SpectreOS U-Boot. Stock Fastboot (abl) stays untouched."
+                        }
+                    } else {
+                        "Erases active dtbo and flashes verified SpectreOS U-Boot to active boot slot. Stock Fastboot (abl) stays untouched."
+                    };
+                    f.paragraph(
+                        rect(
+                            replace_bounds.x + 14.0,
+                            replace_bounds.y + 34.0,
+                            width - 28.0,
+                            36.0,
+                        ),
+                        replace_desc,
+                        if uboot_available {
+                            MUTED
+                        } else {
+                            Color(126, 128, 136, 255)
+                        },
+                        TextStyle {
+                            size: 12.5,
+                            family: FontFamily::Sans,
+                            ..TextStyle::default()
+                        },
+                        16.0,
+                    );
+
+                    if button(
+                        f,
+                        10,
+                        rect(x, top + 422.0, width, 42.0),
+                        "Continue to risk warning",
+                        true,
+                        true,
+                    ) {
+                        app.pending_page = Some(Page::Consent);
+                    }
                 }
                 let scale = if wide {
                     (h / 405.0).clamp(0.7, 1.6)
@@ -503,11 +906,11 @@ impl View {
                 let phase = if f.reduced_motion() { 5.0 } else { t % 7.0 };
                 let phone = phone(
                     f,
-                    if wide { w * 0.76 } else { w * 0.5 },
+                    if wide { w * 0.78 } else { w * 0.5 },
                     if wide {
                         (h * 0.64).min(h - 82.0)
                     } else {
-                        y + 450.0
+                        top + 615.0
                     },
                     scale,
                     app.poco,
@@ -526,6 +929,7 @@ impl View {
                     true,
                 );
             }
+            Page::Consent => self.consent(f, app, w, h, wide, production),
             Page::Install => self.install(f, app, ghost, w, h, wide, production),
         }
         if fade < 1.0 {
@@ -533,8 +937,13 @@ impl View {
         }
         if app.page != Page::Intro {
             let footer = rect(0.0, (h - 54.0).max(0.0), w, 54.0);
-            f.paint_rect(footer, 0.0, Color(20, 20, 23, 255));
-            f.paint_rect(rect(0.0, footer.y, w, 1.0), 0.0, Color(84, 84, 91, 255));
+            if app.page == Page::Consent {
+                f.paint_rect(footer, 0.0, Color(62, 8, 12, 255));
+                f.paint_rect(rect(0.0, footer.y, w, 2.0), 0.0, RED_BORDER);
+            } else {
+                f.paint_rect(footer, 0.0, Color(20, 20, 23, 255));
+                f.paint_rect(rect(0.0, footer.y, w, 1.0), 0.0, Color(84, 84, 91, 255));
+            }
             if app.page == Page::Install {
                 if app.progress < 100 && production.flash_error.is_none() {
                     f.paragraph(rect(x, footer.y + 6.0, (w - 2.0 * x).max(0.0), 46.0),
@@ -570,16 +979,29 @@ impl View {
                     Some(Page::Phone)
                 }
                 Page::Fastboot => Some(Page::Version),
+                Page::Consent => Some(Page::Fastboot),
                 _ => None,
             };
-            if button(
-                f,
-                3,
-                rect(x, footer.y + 8.0, 75.0, 38.0),
-                "Back",
-                false,
-                previous.is_some(),
-            ) {
+            let clicked_back = if app.page == Page::Consent {
+                danger_button(
+                    f,
+                    3,
+                    rect(x, footer.y + 8.0, 120.0, 38.0),
+                    "Back (Cancel)",
+                    false,
+                    previous.is_some(),
+                )
+            } else {
+                button(
+                    f,
+                    3,
+                    rect(x, footer.y + 8.0, 75.0, 38.0),
+                    "Back",
+                    false,
+                    previous.is_some(),
+                )
+            };
+            if clicked_back {
                 app.pending_page = previous;
             }
         }
@@ -678,6 +1100,229 @@ impl View {
         self.scroll
     }
 
+    fn consent(
+        &mut self,
+        f: &mut Frame<'_>,
+        app: &mut Installer,
+        w: f32,
+        h: f32,
+        wide: bool,
+        production: &mut Production,
+    ) {
+        let card_w = if wide {
+            (w - 120.0).clamp(520.0, 820.0)
+        } else {
+            (w - 36.0).max(240.0)
+        };
+        let card_h = if wide { 496.0 } else { 540.0 };
+        let offset = if h < card_h + 126.0 {
+            self.scroll_offset(f, w, h, card_h + 136.0)
+        } else {
+            0.0
+        };
+        let card_x = ((w - card_w) / 2.0).max(18.0);
+        let card_y = (((h - 54.0 - 48.0 - card_h) / 2.0) + 48.0).max(62.0) - offset;
+        let card = rect(card_x, card_y, card_w, card_h);
+
+        // Bright red outer border + deep crimson warning card
+        f.paint_rect(card, 18.0, RED_BORDER);
+        let inner = card.inset(2.0);
+        f.paint_rect(inner, 16.0, RED_CARD);
+
+        let pad = 26.0;
+        let cw = inner.width - pad * 2.0;
+        let cx = inner.x + pad;
+        let mut cy = inner.y + 22.0;
+
+        // Red alert badge pill
+        let badge = rect(cx, cy, 290.0_f32.min(cw), 28.0);
+        f.paint_rect(badge, 14.0, RED_BUTTON);
+        f.styled_text(
+            badge,
+            "EXPERIMENTAL SOFTWARE WARNING",
+            Color(255, 248, 248, 255),
+            TextStyle {
+                size: 12.0,
+                weight: 600,
+                align: 1,
+                ..TextStyle::default()
+            },
+        );
+        cy += 40.0;
+
+        f.styled_text(
+            rect(cx, cy, cw, 40.0),
+            "You can break your phone — your responsibility",
+            Color(255, 245, 245, 255),
+            TextStyle {
+                size: if wide { 28.0 } else { 22.0 },
+                weight: 600,
+                family: FontFamily::Sans,
+                letter_spacing: -0.5,
+                ..TextStyle::default()
+            },
+        );
+        cy += 48.0;
+
+        for bullet in [
+            "• SpectreOS is experimental software. Installing it can break or brick your\n  phone, cause boot failures, or make hardware stop working.",
+            "• Whatever happens to your phone, warranty, or data is strictly on your own\n  responsibility.",
+            "• All personal data on userdata will be permanently erased. Do not disconnect\n  the USB cable during flashing.",
+        ] {
+            f.paragraph(
+                rect(cx, cy, cw, 44.0),
+                bullet,
+                RED_TEXT,
+                TextStyle {
+                    size: 13.5,
+                    family: FontFamily::Sans,
+                    ..TextStyle::default()
+                },
+                19.0,
+            );
+            cy += if wide { 44.0 } else { 54.0 };
+        }
+
+        // Dynamic red partition action box showing exact U-Boot decision
+        let part_box = rect(cx, cy + 4.0, cw, if wide { 70.0 } else { 82.0 });
+        f.paint_rect(part_box, 12.0, RED_BORDER);
+        f.paint_rect(part_box.inset(1.0), 11.0, RED_PILL);
+        let part_title = if production.replace_uboot {
+            "Selected action: REPLACE U-Boot + flash SpectreOS userdata"
+        } else {
+            "Selected action: KEEP existing U-Boot + flash SpectreOS userdata only"
+        };
+        let part_detail = if production.replace_uboot {
+            "Erases active dtbo slot, flashes verified U-Boot to active boot slot,\nand flashes userdata. Stock Fastboot (abl) is never modified."
+        } else {
+            "Flashes userdata ONLY. Existing U-Boot on boot and dtbo partitions\nwill NOT be modified."
+        };
+        f.styled_text(
+            rect(part_box.x + 14.0, part_box.y + 10.0, part_box.width - 28.0, 20.0),
+            part_title,
+            Color(255, 248, 248, 255),
+            TextStyle {
+                size: 13.5,
+                weight: 600,
+                family: FontFamily::Sans,
+                ..TextStyle::default()
+            },
+        );
+        f.paragraph(
+            rect(part_box.x + 14.0, part_box.y + 32.0, part_box.width - 28.0, 40.0),
+            part_detail,
+            RED_MUTED,
+            TextStyle {
+                size: 12.5,
+                family: FontFamily::Sans,
+                ..TextStyle::default()
+            },
+            16.5,
+        );
+        cy = part_box.y + part_box.height + 14.0;
+
+        // Required red consent checkbox
+        let check_bounds = rect(cx, cy, cw, 56.0);
+        let check_resp = f.target(
+            42,
+            check_bounds,
+            "Accept experimental software risk and full responsibility",
+            true,
+            Role::Button,
+        );
+        if check_resp.clicked
+            || (f.focused_id() == Some(42)
+                && (f.pressed_key(Key::Enter) || f.pressed_key(Key::Space)))
+        {
+            production.consent_accepted = !production.consent_accepted;
+        }
+        f.paint_rect(
+            check_bounds,
+            12.0,
+            if production.consent_accepted {
+                Color(255, 110, 110, 255)
+            } else {
+                Color(215, 62, 68, 220)
+            },
+        );
+        f.paint_rect(
+            check_bounds.inset(1.5),
+            10.5,
+            if check_resp.hovered {
+                Color(148, 22, 28, 250)
+            } else if production.consent_accepted {
+                Color(136, 18, 24, 250)
+            } else {
+                Color(92, 12, 16, 246)
+            },
+        );
+        let box_rect = rect(check_bounds.x + 14.0, check_bounds.y + 16.0, 24.0, 24.0);
+        f.paint_rect(box_rect, 6.0, RED_BORDER);
+        f.paint_rect(
+            box_rect.inset(2.0),
+            4.0,
+            if production.consent_accepted {
+                RED_BUTTON
+            } else {
+                Color(74, 10, 14, 255)
+            },
+        );
+        if production.consent_accepted {
+            f.styled_text(
+                box_rect,
+                "✓",
+                Color(255, 250, 250, 255),
+                TextStyle {
+                    size: 16.0,
+                    weight: 600,
+                    align: 1,
+                    ..TextStyle::default()
+                },
+            );
+        }
+        f.paragraph(
+            rect(
+                check_bounds.x + 50.0,
+                check_bounds.y + 10.0,
+                check_bounds.width - 64.0,
+                40.0,
+            ),
+            "I understand this is experimental software, it can break my phone,\nand whatever happens is strictly my own responsibility.",
+            Color(255, 245, 245, 255),
+            TextStyle {
+                size: 13.5,
+                weight: 600,
+                family: FontFamily::Sans,
+                ..TextStyle::default()
+            },
+            18.5,
+        );
+        cy = check_bounds.y + check_bounds.height + 16.0;
+
+        let action_label = if app.preview {
+            "I Accept All Risk — Simulate installation"
+        } else if production.replace_uboot {
+            "I Accept All Risk — Replace U-Boot & Install SpectreOS"
+        } else {
+            "I Accept All Risk — Erase userdata & Install SpectreOS"
+        };
+        if danger_button(
+            f,
+            43,
+            rect(cx, cy, cw, 44.0),
+            action_label,
+            true,
+            production.consent_accepted,
+        ) {
+            if app.preview {
+                production.consent_accepted = false;
+                app.pending_page = Some(Page::Install);
+            } else if production.begin_flash() {
+                app.pending_page = Some(Page::Install);
+            }
+        }
+    }
+
     fn install(
         &mut self,
         f: &mut Frame<'_>,
@@ -688,14 +1333,19 @@ impl View {
         wide: bool,
         production: &Production,
     ) {
-        let narrow_extent = 280.0 + if self.log_open { 92.0 } else { 0.0 } + 315.0;
+        let log_box_h = if wide {
+            (h - 374.0).max(160.0)
+        } else {
+            210.0
+        };
+        let narrow_extent = 300.0 + if self.log_open { log_box_h + 14.0 } else { 0.0 } + 300.0;
         let offset = if wide {
             0.0
         } else {
             self.scroll_offset(f, w, h, narrow_extent)
         };
-        let x = (w * 0.05).clamp(24.0, 82.0);
-        let width = if wide { w * 0.35 - x } else { w - x * 2.0 };
+        let x = (w * 0.045).clamp(24.0, 68.0);
+        let width = if wide { w * 0.45 - x } else { w - x * 2.0 };
         let heading = if production.flash_error.is_some() {
             "Installation failed"
         } else if app.progress == 100 {
@@ -707,82 +1357,98 @@ impl View {
         } else {
             "Installing SpectreOS"
         };
-        title(f, rect(x, 66.0 - offset, width, 48.0), heading, 29.0, false);
-        body(
-            f,
-            rect(x, 128.0 - offset, width, 56.0),
-            if let Some(error) = &production.flash_error {
-                error
-            } else if app.preview {
-                "Offline walkthrough. No device or files are changed."
-            } else if app.progress == 100 {
-                "Reboot the phone to start SpectreOS."
+        title(f, rect(x, 60.0 - offset, width, 44.0), heading, 29.0, false);
+
+        let status_text = if let Some(error) = &production.flash_error {
+            error.as_str()
+        } else if app.preview {
+            preview_install_status(app.progress, production.replace_uboot)
+        } else if app.progress == 100 {
+            "Reboot the phone to start SpectreOS."
+        } else if !production.flash_status.is_empty() {
+            production.flash_status.as_str()
+        } else {
+            "Writing the verified SpectreOS image to Pixel 4a."
+        };
+        body(f, rect(x, 114.0 - offset, width, 54.0), status_text);
+
+        let mode_badge = if production.replace_uboot {
+            "U-Boot: Replace active boot + erase dtbo"
+        } else {
+            "U-Boot: Keep existing (userdata only)"
+        };
+        f.styled_text(
+            rect(x, 170.0 - offset, width, 22.0),
+            mode_badge,
+            if production.replace_uboot {
+                Color(246, 206, 134, 255)
             } else {
-                "Writing the verified SpectreOS image to Pixel 4a."
+                Color(158, 232, 186, 255)
+            },
+            TextStyle {
+                size: 12.5,
+                weight: 600,
+                family: FontFamily::Sans,
+                ..TextStyle::default()
             },
         );
+
         body(
             f,
-            rect(x, 184.0 - offset, width, 28.0),
+            rect(x, 198.0 - offset, width, 26.0),
             &format!("Progress · {}%", app.progress),
         );
         f.paint_rect(
-            rect(x, 218.0 - offset, width, 4.0),
-            2.0,
+            rect(x, 228.0 - offset, width, 5.0),
+            2.5,
             Color(58, 58, 64, 255),
         );
         f.paint_rect(
-            rect(x, 218.0 - offset, width * app.progress as f32 / 100.0, 4.0),
-            2.0,
-            WHITE,
+            rect(x, 228.0 - offset, width * app.progress as f32 / 100.0, 5.0),
+            2.5,
+            if production.flash_error.is_some() {
+                RED_BORDER
+            } else {
+                WHITE
+            },
         );
-        let toggle = if self.log_open {
-            "−  Installation log"
+
+        let preview_logs;
+        let active_logs: &[String] = if app.preview {
+            preview_logs = preview_install_logs(app.progress, production.replace_uboot);
+            &preview_logs
         } else {
-            "+  Installation log"
+            &production.logs
+        };
+        let toggle = if self.log_open {
+            format!("−  Installation log ({} lines)", active_logs.len())
+        } else {
+            format!("+  Installation log ({} lines)", active_logs.len())
         };
         if button(
             f,
             30,
-            rect(x, 238.0 - offset, width, 34.0),
-            toggle,
+            rect(x, 248.0 - offset, width, 34.0),
+            &toggle,
             false,
             true,
         ) {
             self.log_open = !self.log_open;
         }
-        let mut bottom = 280.0 - offset;
+        let mut bottom = 290.0 - offset;
         if self.log_open {
-            for (threshold, line) in [
-                (0, "Preparing the image"),
-                (25, "Writing the system image"),
-                (65, "Verifying the installation"),
-                (
-                    100,
-                    if app.preview {
-                        "Simulation complete"
-                    } else {
-                        "Userdata image written"
-                    },
-                ),
-            ] {
-                if app.progress >= threshold {
-                    f.styled_text(
-                        rect(x, bottom, width, 23.0),
-                        line,
-                        MUTED,
-                        TextStyle {
-                            size: 13.0,
-                            family: FontFamily::Monospace,
-                            ..TextStyle::default()
-                        },
-                    );
-                    bottom += 23.0;
-                }
-            }
+            let log_rect = rect(x, bottom, width, log_box_h);
+            draw_log_box(
+                f,
+                log_rect,
+                active_logs,
+                &mut self.log_scroll,
+                &mut self.log_pinned,
+            );
+            bottom = log_rect.y + log_rect.height + 10.0;
         }
         let panel = if wide {
-            rect(w * 0.4, 64.0, w * 0.55, h - 138.0)
+            rect(w * 0.48, 60.0, w * 0.475, h - 134.0)
         } else {
             rect(x, bottom + 8.0, width, (h - bottom - 70.0).max(225.0))
         };
@@ -1010,6 +1676,93 @@ fn open_external_url(url: &str) -> bool {
         .is_ok()
 }
 
+fn preview_install_status(progress: u32, replace_uboot: bool) -> &'static str {
+    if progress >= 100 {
+        "Offline walkthrough complete. No device or files were changed."
+    } else if progress < 12 && replace_uboot {
+        "Simulated: erasing dtbo_b and writing verified U-Boot to boot_b…"
+    } else if progress < 12 {
+        "Simulated: verifying Fastboot device (keeping existing U-Boot)…"
+    } else if progress < 88 {
+        "Simulated: uploading and flashing sparse userdata splits…"
+    } else {
+        "Simulated: verifying final userdata split completion…"
+    }
+}
+
+fn preview_install_logs(progress: u32, replace_uboot: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    let base: &[(u32, &str)] = &[
+        (0, "[00:00] Offline preview mode — no USB commands are sent"),
+        (
+            2,
+            "[00:01] Verified device: product=sunfish, is-userspace=no, unlocked=yes",
+        ),
+        (
+            4,
+            "[00:01] Active slot: b · max-download-size: 256 MiB · userdata: 117.7 GiB",
+        ),
+    ];
+    for &(t, line) in base {
+        if progress >= t {
+            lines.push((*line).to_owned());
+        }
+    }
+    if replace_uboot {
+        for &(t, line) in &[
+            (
+                6,
+                "[00:02] Validated bundled U-Boot (622,592 B, ARM64 + google,sunfish DTB)",
+            ),
+            (8, "[00:02] Erasing dtbo_b… Erased dtbo_b OK"),
+            (
+                10,
+                "[00:03] Downloading U-Boot (608 KiB) -> Flashing boot_b OK",
+            ),
+        ] {
+            if progress >= t {
+                lines.push((*line).to_owned());
+            }
+        }
+    } else if progress >= 6 {
+        lines.push(
+            "[00:02] Keeping existing U-Boot (boot and dtbo partitions untouched)".to_owned(),
+        );
+    }
+    for &(t, line) in &[
+        (
+            14,
+            "[00:03] Starting userdata flash: 12 splits (0.74 GiB total transfer)",
+        ),
+        (
+            24,
+            "[00:04] [2/12] Flashed userdata OK (0.12/0.74 GiB)",
+        ),
+        (
+            42,
+            "[00:05] [5/12] Flashed userdata OK (0.31/0.74 GiB)",
+        ),
+        (
+            60,
+            "[00:06] [7/12] Downloading 64.0 MiB sparse split to bootloader…",
+        ),
+        (
+            78,
+            "[00:07] [10/12] Flashed userdata OK (0.62/0.74 GiB)",
+        ),
+        (
+            94,
+            "[00:08] [12/12] Flashed userdata OK (0.74/0.74 GiB)",
+        ),
+        (100, "[00:09] Simulation complete — no device modified"),
+    ] {
+        if progress >= t {
+            lines.push((*line).to_owned());
+        }
+    }
+    lines
+}
+
 #[derive(Default)]
 struct Production {
     factory_zip: Option<std::path::PathBuf>,
@@ -1024,9 +1777,13 @@ struct Production {
     download_progress: u32,
     download_status: String,
     image: Option<release::Image>,
-    confirm: bool,
-    flash: Option<Job<()>>,
+    replace_uboot: bool,
+    consent_accepted: bool,
+    flash: Option<Job<(), release::Progress>>,
+    flash_status: String,
     flash_error: Option<String>,
+    logs: Vec<String>,
+    log_started: Option<Instant>,
     error: Option<String>,
 }
 
@@ -1036,6 +1793,38 @@ impl Production {
             || self.download.is_some()
             || self.archive_picker.is_some()
             || self.flash.is_some()
+    }
+
+    fn has_uboot(&self) -> bool {
+        self.image
+            .as_ref()
+            .and_then(|img| img.uboot_info())
+            .is_some()
+    }
+
+    fn uboot_summary(&self) -> Option<(&crate::sunfish_uboot::UBootInfo, &'static str)> {
+        self.image.as_ref().and_then(|img| img.uboot_info())
+    }
+
+    fn push_log(&mut self, msg: &str) {
+        let trimmed = msg.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let started = *self.log_started.get_or_insert_with(Instant::now);
+        let secs = started.elapsed().as_secs();
+        let entry = format!("[{:02}:{:02}] {trimmed}", secs / 60, secs % 60);
+        if self
+            .logs
+            .last()
+            .is_some_and(|prev| prev.get(8..) == Some(trimmed))
+        {
+            return;
+        }
+        if self.logs.len() >= 250 {
+            self.logs.remove(0);
+        }
+        self.logs.push(entry);
     }
 
     fn lookup(&mut self) {
@@ -1055,12 +1844,17 @@ impl Production {
                 Err(error) => self.error = Some(error),
             }
         }
-        if let Some(job) = &self.download
-            && let Some(progress) = job.progress.try_iter().last()
-        {
+        let mut download_events = Vec::new();
+        if let Some(job) = &self.download {
+            download_events.extend(job.progress.try_iter());
+        }
+        for progress in download_events {
             self.download_progress = progress.percent.min(100);
             if !progress.status.is_empty() {
                 self.download_status = progress.status;
+            }
+            if let Some(line) = progress.log {
+                self.push_log(&line);
             }
         }
         if let Some(result) = Job::poll(&mut self.archive_picker) {
@@ -1080,42 +1874,69 @@ impl Production {
             match result {
                 Ok(image) => {
                     self.image = Some(image);
+                    self.replace_uboot = false;
+                    self.consent_accepted = false;
                     app.pending_page = Some(Page::Fastboot);
                 }
-                Err(error) => self.error = Some(error),
+                Err(error) => {
+                    self.push_log(&format!("Error: {error}"));
+                    self.error = Some(error);
+                }
             }
         }
-        if let Some(job) = &self.flash
-            && let Some(progress) = job.progress.try_iter().last()
-        {
-            app.progress = progress.min(99);
+        let mut flash_events = Vec::new();
+        if let Some(job) = &self.flash {
+            flash_events.extend(job.progress.try_iter());
+        }
+        for progress in flash_events {
+            app.progress = progress.percent.min(99);
+            if !progress.status.is_empty() {
+                self.flash_status = progress.status;
+            }
+            if let Some(line) = progress.log {
+                self.push_log(&line);
+            }
         }
         if let Some(result) = Job::poll(&mut self.flash) {
             match result {
                 Ok(()) => {
                     app.progress = 100;
+                    self.flash_status = "Installation complete".into();
                     self.image = None;
                 }
-                Err(error) => self.flash_error = Some(error),
+                Err(error) => {
+                    self.push_log(&format!("Error: {error}"));
+                    self.flash_error = Some(error);
+                }
             }
         }
     }
 
     fn begin_flash(&mut self) -> bool {
-        let Some(image) = &self.image else {
+        let Some(cloned) = self.image.as_ref().map(|image| image.for_transfer()) else {
             return false;
         };
         self.flash_error = None;
-        self.confirm = false;
-        let image = match image.for_transfer() {
+        self.consent_accepted = false;
+        self.flash_status = "Starting Fastboot installation…".into();
+        let options = release::FlashOptions {
+            replace_uboot: self.replace_uboot,
+        };
+        self.push_log(if options.replace_uboot {
+            "User accepted experimental risk — starting U-Boot + userdata installation"
+        } else {
+            "User accepted experimental risk — starting userdata installation (keeping existing U-Boot)"
+        });
+        let image = match cloned {
             Ok(image) => image,
             Err(error) => {
+                self.push_log(&format!("Error: {error}"));
                 self.flash_error = Some(error.to_string());
                 return true;
             }
         };
         self.flash = Some(Job::start(move |progress| {
-            release::flash(image, progress).map_err(|e| e.to_string())
+            release::flash(image, options, progress).map_err(|e| e.to_string())
         }));
         true
     }
@@ -1126,18 +1947,35 @@ impl Production {
         self.error = None;
         self.browser_note = None;
         self.image = None;
+        self.replace_uboot = false;
+        self.consent_accepted = false;
         self.download_progress = 0;
         self.download_status = "Preparing and verifying the SpectreOS image…".into();
+        self.logs.clear();
+        self.log_started = Some(Instant::now());
+        self.push_log(&format!("Selected release {}", release.tag_name));
         self.download = Some(Job::start(move |progress| {
             release::download(release, progress, factory_zip).map_err(|e| e.to_string())
         }));
     }
 
-    fn draw_versions(&mut self, f: &mut Frame<'_>, app: &Installer, b: Rect, size: f32) {
+    fn draw_versions(
+        &mut self,
+        f: &mut Frame<'_>,
+        app: &Installer,
+        b: Rect,
+        size: f32,
+        log_scroll: &mut f32,
+        log_pinned: &mut bool,
+    ) {
         title(
             f,
             rect(b.x, b.y, b.width, 54.0),
-            "Select a version",
+            if self.download.is_some() {
+                "Preparing SpectreOS"
+            } else {
+                "Select a version"
+            },
             size,
             false,
         );
@@ -1163,15 +2001,15 @@ impl Production {
             return;
         }
         if self.download.is_some() {
-            let y = b.y + 139.0;
+            let y = b.y + 136.0;
             body(
                 f,
-                rect(b.x, y, b.width, 28.0),
-                &format!("{}%", self.download_progress),
+                rect(b.x, y, b.width, 26.0),
+                &format!("Progress · {}%", self.download_progress),
             );
             f.paint_rect(
-                rect(b.x, y + 30.0, b.width, 4.0),
-                2.0,
+                rect(b.x, y + 30.0, b.width, 5.0),
+                2.5,
                 Color(58, 58, 64, 255),
             );
             f.paint_rect(
@@ -1179,10 +2017,20 @@ impl Production {
                     b.x,
                     y + 30.0,
                     b.width * self.download_progress as f32 / 100.0,
-                    4.0,
+                    5.0,
                 ),
-                2.0,
+                2.5,
                 WHITE,
+            );
+            let log_y = y + 48.0;
+            let log_w = (f.viewport().width - b.x * 2.0).clamp(b.width, 860.0);
+            let log_h = (b.y + b.height - log_y).clamp(140.0, 320.0);
+            draw_log_box(
+                f,
+                rect(b.x, log_y, log_w, log_h),
+                &self.logs,
+                log_scroll,
+                log_pinned,
             );
             return;
         }
