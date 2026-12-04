@@ -4,7 +4,7 @@
 //! execute off-thread and arrive via [`UpdaterApp::apply_event`].
 
 use crate::model::{
-    ChannelId, CheckOutcome, KeepGenerations, SystemProbe, TRUSTED_PUBLIC_KEY, UpdatePhase,
+    ChannelId, ChannelManifest, CheckOutcome, KeepGenerations, SystemProbe, TRUSTED_PUBLIC_KEY, UpdatePhase,
     UpdaterAction, UpdaterPage, UpdaterPrefs, WorkerEvent,
 };
 #[cfg(target_arch = "wasm32")]
@@ -148,6 +148,43 @@ impl UpdaterApp {
             request_id: req_id,
             channel: self.prefs.channel,
             cache_url: self.prefs.cache_url.clone(),
+        }
+    }
+
+    pub fn begin_install(&mut self, manifest: ChannelManifest) -> UpdaterAction {
+        let request_id = self.alloc_request_id();
+        self.active_install_id = Some(request_id);
+        self.phase = UpdatePhase::Downloading {
+            target_version: manifest.version.clone(),
+            progress: 0.04,
+            stage_label: "1/3 · Starting delta transfer".into(),
+            detail: "Preparing signed Nix update…".into(),
+        };
+        UpdaterAction::InstallUpdate {
+            request_id,
+            manifest,
+            cache_url: self.prefs.cache_url.clone(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn finish_demo_auth(
+        &mut self,
+        request_id: u64,
+        manifest: ChannelManifest,
+        approved: bool,
+        now: f64,
+    ) {
+        if approved {
+            self.wasm_demo.start_install(request_id, manifest, now);
+        } else {
+            self.active_install_id = None;
+            self.phase = UpdatePhase::UpdateAvailable {
+                manifest,
+                checked_at: "Demo".into(),
+                delta_hint: "Simulated update".into(),
+            };
+            self.show_toast("Authentication cancelled", now);
         }
     }
 
@@ -1013,21 +1050,7 @@ impl UpdaterApp {
                     true,
                     p,
                 ) {
-                    let req_id = self.alloc_request_id();
-                    self.active_install_id = Some(req_id);
-                    self.phase = UpdatePhase::Downloading {
-                        target_version: manifest.version.clone(),
-                        progress: 0.04,
-                        stage_label: "1/3 · Starting delta transfer".into(),
-                        detail: "Preparing signed Nix update…".into(),
-                    };
-                    #[cfg(target_arch = "wasm32")]
-                    self.wasm_demo.start_install(req_id, manifest.clone(), now);
-                    return UpdaterAction::InstallUpdate {
-                        request_id: req_id,
-                        manifest,
-                        cache_url: self.prefs.cache_url.clone(),
-                    };
+                    return self.begin_install(manifest);
                 }
             }
             UpdatePhase::Downloading { .. } => {

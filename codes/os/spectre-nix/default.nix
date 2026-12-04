@@ -77,6 +77,7 @@ import (mobile + "/lib/eval-with-configuration.nix") (evalArgs // {
           wispPackage = if src != null then callApp "wisp" else null;
           wallpaperPackage = if src != null then callApp "wallpaper" else null;
           updaterPackage = if src != null then callApp "updater" else null;
+          polkitPreviewPackage = if src != null then callApp "polkit" else null;
           keyboardPackage = if src != null then callApp "keyboard" else null;
           settingsPackage = if src != null then callApp "settings" else null;
           filesPackage = if src != null then callApp "files" else null;

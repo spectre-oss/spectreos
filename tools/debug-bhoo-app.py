@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEBUG_CRATE = ROOT / "tools" / "bhoo-web-debug"
 WEB_DIR = DEBUG_CRATE / "web"
 PAINTER_JS = ROOT / "codes" / "apps" / "bhoo-web" / "site" / "canvas-painter.js"
-ALL_APPS = ("files", "settings", "calendar", "keyboard", "notifications")
+ALL_APPS = ("files", "settings", "calendar", "keyboard", "notifications", "updater")
 
 
 def parse_apps(raw: str) -> list[str]:
@@ -412,8 +412,8 @@ def main() -> None:
                 self.end_headers()
                 self.wfile.write(data)
                 return
-            if clean == "/bhoo-web/canvas-painter.js":
-                data = PAINTER_JS.read_bytes()
+            if clean in {"/bhoo-web/canvas-painter.js", "/bhoo-web/projective-mesh.mjs"}:
+                data = PAINTER_JS.with_name(Path(clean).name).read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/javascript; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))

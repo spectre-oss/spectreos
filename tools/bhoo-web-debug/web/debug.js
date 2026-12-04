@@ -1377,7 +1377,7 @@ function openEditor(fieldIdStr, label) {
   const fieldId = BigInt(fieldIdStr);
   activeFieldId = fieldIdStr;
   editor = document.createElement('input');
-  editor.type = 'text';
+  editor.type = label === 'Demo password' ? 'password' : 'text';
   editor.className = 'bhoo-edit';
   editor.setAttribute('aria-label', label || 'Text field');
   const len = engine.debug_text_len(fieldId);
@@ -1403,6 +1403,7 @@ function openEditor(fieldIdStr, label) {
       editor.blur();
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      if (label === 'Demo password') push(16, 10);
       editor.blur();
     }
   };

@@ -38,5 +38,63 @@
       { "type": "wait", "ms": 60 },
       { "type": "assertState", "path": "channel", "expected": "f1-stable" }
     ]
+  },
+  {
+    "id": "updater-auth-retry",
+    "name": "Authentication · Retry",
+    "app": "updater",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "tapNode", "label": "Check for update" },
+      { "type": "wait", "ms": 500 },
+      { "type": "tapNode", "label": "Download & install" },
+      { "type": "assertState", "path": "phase", "expected": "auth_required" },
+      { "type": "type", "text": "wrong" },
+      { "type": "key", "key": "Enter" },
+      { "type": "assertState", "path": "phase", "expected": "auth_retry" },
+      { "type": "type", "text": "demo" },
+      { "type": "key", "key": "Enter" },
+      { "type": "wait", "ms": 1700 },
+      { "type": "assertState", "path": "phase", "expected": "reboot_required" }
+    ]
+  },
+  {
+    "id": "updater-auth-cancel",
+    "name": "Authentication · Cancel",
+    "app": "updater",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "tapNode", "label": "Check for update" },
+      { "type": "wait", "ms": 500 },
+      { "type": "tapNode", "label": "Download & install" },
+      { "type": "assertState", "path": "phase", "expected": "auth_required" },
+      { "type": "wait", "ms": 300 },
+      { "type": "tapNode", "label": "Cancel" },
+      { "type": "assertState", "path": "phase", "expected": "update_available" }
+    ]
+  },
+  {
+    "id": "updater-auth-osk",
+    "name": "Authentication · On-screen keyboard",
+    "app": "updater",
+    "pinned": true,
+    "resetBefore": true,
+    "steps": [
+      { "type": "viewport", "w": 400, "h": 832 },
+      { "type": "tapNode", "label": "Check for update" },
+      { "type": "wait", "ms": 500 },
+      { "type": "tapNode", "label": "Download & install" },
+      { "type": "assertState", "path": "phase", "expected": "auth_required" },
+      { "type": "wait", "ms": 300 },
+      { "type": "tap", "x": 120, "y": 632 },
+      { "type": "tap", "x": 100, "y": 576 },
+      { "type": "tap", "x": 318, "y": 688 },
+      { "type": "tap", "x": 338, "y": 576 },
+      { "type": "tap", "x": 369, "y": 745 },
+      { "type": "wait", "ms": 1700 },
+      { "type": "assertState", "path": "phase", "expected": "reboot_required" }
+    ]
   }
 ]

@@ -1,0 +1,6 @@
+[alias]
+dev = "build --features wayland"
+release = "build --release --features wayland"
+app-test = "test --features wayland"
+app-run = "run --features wayland -- --demo"
+app-clean = "clean"

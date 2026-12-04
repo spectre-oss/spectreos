@@ -5,6 +5,8 @@
 //! theme with `~/.config/wisp/settings.conf`, and emits Freedesktop notifications when updates
 //! are discovered or ready to restart.
 
+mod auth_demo;
+
 use bhoo::window::{self, FrameAction, WindowOptions};
 use spectre_updater::worker::{UpdaterWorker, WorkerCommand, read_wisp_dark_theme};
 use spectre_updater::{ChannelId, UpdaterAction, UpdaterApp};
@@ -77,13 +79,20 @@ fn dispatch_action(worker: &UpdaterWorker, action: UpdaterAction) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cli_channel: Option<ChannelId> = None;
+    let mut auth_preview = None;
+    let mut open_prompt = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
-                println!("spectre-updater [--channel p4a-stable|p4a-nightly|f1-stable|f1-nightly]");
+                println!("spectre-updater [--channel p4a-stable|p4a-nightly|f1-stable|f1-nightly]\n                 spectre-updater --demo-auth <path-to-spectre-polkit> [--open-prompt]");
                 return Ok(());
             }
+            "--demo-auth" => {
+                let executable = args.next().ok_or("--demo-auth requires the prompt executable")?;
+                auth_preview = Some(std::fs::canonicalize(executable)?);
+            }
+            "--open-prompt" => open_prompt = true,
             "--channel" => {
                 let val = args.next().ok_or("--channel requires a channel name")?;
                 cli_channel = Some(
@@ -93,6 +102,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             other => return Err(format!("Unexpected argument '{other}'").into()),
         }
+    }
+
+    if let Some(executable) = auth_preview {
+        return auth_demo::run(&executable, open_prompt);
+    }
+    if open_prompt {
+        return Err("--open-prompt requires --demo-auth".into());
     }
 
     let worker = UpdaterWorker::spawn();

@@ -73,6 +73,16 @@ const APPS: &[AppSpec] = &[
         test_args: &["--lib"],
         run_args: Some(&["--features", "wayland", "--", "--window"]),
     },
+    AppSpec {
+        name: "updater",
+        dir: "codes/apps/updater",
+        web_slug: "updater",
+        dev_args: &["--features", "wayland"],
+        release_args: &["--release", "--features", "wayland"],
+        check_args: &["--all-targets", "--features", "wayland"],
+        test_args: &["--lib"],
+        run_args: Some(&["--features", "wayland"]),
+    },
 ];
 
 fn repo_root() -> PathBuf {
@@ -125,7 +135,7 @@ Debug-Only Browser WASM Workbench:
   cargo test-web-watch [app|all] Same as `test-web` with live Rust auto-rebuild and a Reload WASM button
   cargo test-web-check [app|all] Headless debug WASM build + canvas-painter + test/web-tests.json check
 
-Apps: files, settings, calendar, keyboard, wisp (notifications), all
+Apps: files, settings, calendar, keyboard, wisp (notifications), updater, all
 Extra flags (e.g. --port 8770, --offline, --release-wasm, --target-dir PATH) are forwarded."#
     );
 }
@@ -268,7 +278,7 @@ fn main() -> ExitCode {
                 }
                 None => {
                     eprintln!(
-                        "spectre-xtask: unknown app '{trimmed}'. Supported: files, settings, calendar, keyboard, wisp, notifications, all"
+                        "spectre-xtask: unknown app '{trimmed}'. Supported: files, settings, calendar, keyboard, wisp, notifications, updater, all"
                     );
                     return ExitCode::from(2);
                 }

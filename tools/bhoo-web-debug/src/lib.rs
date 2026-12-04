@@ -9,6 +9,9 @@
 use bhoo::*;
 use std::cell::RefCell;
 
+#[cfg(all(feature = "updater", target_arch = "wasm32"))]
+mod updater_keyboard;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AppKind {
     #[cfg(feature = "files")]
@@ -21,6 +24,8 @@ enum AppKind {
     Keyboard,
     #[cfg(feature = "notifications")]
     Notifications,
+    #[cfg(feature = "updater")]
+    Updater,
 }
 
 impl AppKind {
@@ -36,6 +41,8 @@ impl AppKind {
             Self::Keyboard => "keyboard",
             #[cfg(feature = "notifications")]
             Self::Notifications => "notifications",
+            #[cfg(feature = "updater")]
+            Self::Updater => "updater",
         }
     }
 
@@ -51,6 +58,8 @@ impl AppKind {
         out.push(Self::Keyboard);
         #[cfg(feature = "notifications")]
         out.push(Self::Notifications);
+        #[cfg(feature = "updater")]
+        out.push(Self::Updater);
         out
     }
 }
@@ -107,6 +116,15 @@ struct DebugHost {
     notif_push_queue: Vec<u32>,
     #[cfg(feature = "notifications")]
     notif_gmail_buf: String,
+    #[cfg(feature = "updater")]
+    updater: spectre_updater::UpdaterApp,
+    #[cfg(all(feature = "updater", target_arch = "wasm32"))]
+    updater_auth: Option<(
+        u64,
+        spectre_updater::ChannelManifest,
+        spectre_polkit::Prompt,
+        updater_keyboard::PasswordKeyboard,
+    )>,
 }
 
 impl DebugHost {
@@ -206,6 +224,10 @@ impl DebugHost {
             notif_push_queue: vec![1],
             #[cfg(feature = "notifications")]
             notif_gmail_buf: String::new(),
+            #[cfg(feature = "updater")]
+            updater: spectre_updater::UpdaterApp::default(),
+            #[cfg(all(feature = "updater", target_arch = "wasm32"))]
+            updater_auth: None,
         }
     }
 
@@ -292,6 +314,12 @@ impl DebugHost {
                 let mode = self.notif_mode;
                 self.configure_notif_mode(mode);
             }
+            #[cfg(feature = "updater")]
+            Some(AppKind::Updater) => {
+                self.updater = spectre_updater::UpdaterApp::default();
+                #[cfg(target_arch = "wasm32")]
+                { self.updater_auth = None; }
+            }
             None => {}
         }
     }
@@ -354,6 +382,8 @@ pub extern "C" fn debug_back() -> u32 {
                 h.notif_shell.system_key(3, h.last_time);
                 true
             }
+            #[cfg(feature = "updater")]
+            Some(AppKind::Updater) => h.updater.back(h.last_time),
             None => false,
         };
         u32::from(handled)
@@ -504,6 +534,13 @@ pub extern "C" fn debug_edit_commit(id: u64, length: u32) {
             #[cfg(feature = "notifications")]
             Some(AppKind::Notifications) => {
                 h.notif_shell.set_edit_text(id, &value);
+            }
+            #[cfg(all(feature = "updater", target_arch = "wasm32"))]
+            Some(AppKind::Updater) => {
+                if let Some((_, _, prompt, _)) = &mut h.updater_auth {
+                    prompt.set_demo_password(id, &value);
+                }
+                h.edit_buf[..len].fill(0);
             }
             _ => {}
         }
@@ -1245,6 +1282,7 @@ pub extern "C" fn debug_frame(
                 [0.0, scroll]
             },
             time,
+            ..Input::default()
         };
 
         let active = h.active_kind();
@@ -1253,7 +1291,7 @@ pub extern "C" fn debug_frame(
         let mut frame_bus: Vec<String> = Vec::new();
         let mut state_json = String::new();
 
-        #[cfg(feature = "keyboard")]
+        #[cfg(any(feature = "keyboard", all(feature = "updater", target_arch = "wasm32")))]
         let mut extra_kb_cmds: Vec<DrawCommand> = Vec::new();
 
         {
@@ -1290,6 +1328,11 @@ pub extern "C" fn debug_frame(
                 &mut h.notif_push_queue,
                 &mut h.notif_gmail_buf,
             );
+
+            #[cfg(feature = "updater")]
+            let updater = &mut h.updater;
+            #[cfg(all(feature = "updater", target_arch = "wasm32"))]
+            let updater_auth = &mut h.updater_auth;
 
             ui.frame_into(input, bounds, 0.0, commands, |f| match active {
                 #[cfg(feature = "files")]
@@ -1892,14 +1935,108 @@ pub extern "C" fn debug_frame(
                     }
                 }
 
+                #[cfg(feature = "updater")]
+                Some(AppKind::Updater) => {
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some((_, _, prompt, keyboard)) = updater_auth {
+                        let decision = keyboard.show(f, bounds, prompt, &mut extra_kb_cmds);
+                        let auth_phase = if prompt.rejected() { "auth_retry" } else { "auth_required" };
+                        if decision != spectre_polkit::Decision::Pending {
+                            let (request_id, manifest, _, _) = updater_auth.take().unwrap();
+                            updater.finish_demo_auth(
+                                request_id,
+                                manifest,
+                                decision == spectre_polkit::Decision::Approved,
+                                f.time(),
+                            );
+                            f.wake_at(f.time() + 0.01);
+                        }
+                        state_json = format!(r#"{{"app":"updater","phase":"{auth_phase}"}}"#);
+                        return;
+                    }
+                    let act = updater.show(f, bounds, dark);
+                    #[cfg(target_arch = "wasm32")]
+                    if let spectre_updater::UpdaterAction::InstallUpdate { request_id, manifest, .. } = &act {
+                        *updater_auth = Some((*request_id, manifest.clone(), spectre_polkit::Prompt::default(), updater_keyboard::PasswordKeyboard::default()));
+                        f.wake_at(f.time() + 0.01);
+                    }
+                    match &act {
+                        spectre_updater::UpdaterAction::None => {}
+                        spectre_updater::UpdaterAction::Notify { title, body } => {
+                            let nid = alloc_notif_id();
+                            let notif_json = notif_payload_json(
+                                nid,
+                                "System Update",
+                                title,
+                                body,
+                                1,
+                                &["Open Updater"],
+                            );
+                            frame_bus.push(bus_event_json(
+                                "out",
+                                "notification",
+                                "session",
+                                "org.freedesktop.Notifications",
+                                "/org/freedesktop/Notifications",
+                                "org.freedesktop.Notifications",
+                                "Notify",
+                                &format!(
+                                    "{{\"id\":{nid},\"app\":\"System Update\",\"summary\":\"{}\",\"body\":\"{}\"}}",
+                                    json_esc(title),
+                                    json_esc(body)
+                                ),
+                                Some(&notif_json),
+                            ));
+                        }
+                        spectre_updater::UpdaterAction::RebootNow => {
+                            frame_bus.push(bus_event_json(
+                                "out",
+                                "dbus-call",
+                                "system",
+                                "org.freedesktop.login1",
+                                "/org/freedesktop/login1",
+                                "org.freedesktop.login1.Manager",
+                                "Reboot",
+                                "{\"interactive\":false}",
+                                None,
+                            ));
+                        }
+                        other => {
+                            frame_bus.push(bus_event_json(
+                                "out",
+                                "dbus-call",
+                                "session",
+                                "org.spectreos.Updater",
+                                "/org/spectreos/Updater",
+                                "org.spectreos.Updater",
+                                "Action",
+                                &format!("{{\"action\":\"{}\"}}", json_esc(&format!("{other:?}"))),
+                                None,
+                            ));
+                        }
+                    }
+                    if !matches!(act, spectre_updater::UpdaterAction::None) {
+                        frame_logs.push(format!("Updater::{act:?}"));
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        state_json = updater.debug_state_json();
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        state_json = "{\"app\":\"updater\"}".into();
+                    }
+                }
+
                 None => {
                     f.label("No apps enabled in bhoo-web-debug Cargo features.");
                 }
             });
         }
 
-        #[cfg(feature = "keyboard")]
+        #[cfg(any(feature = "keyboard", all(feature = "updater", target_arch = "wasm32")))]
         if !extra_kb_cmds.is_empty() {
+            h.ui.text_metrics.system_font.resolve_commands(&mut extra_kb_cmds);
             h.commands.extend(extra_kb_cmds);
         }
 
@@ -1994,7 +2131,7 @@ fn encode_packet(ui: &Ui, commands: &[DrawCommand], scene: u32, packet: &mut Vec
                 color(packet, *c);
                 f32v(packet, style.size);
                 let family_bits = match style.family {
-                    FontFamily::Sans => 0_u32,
+                    FontFamily::System | FontFamily::Sans => 0_u32,
                     FontFamily::Serif => 1_u32,
                     FontFamily::Monospace => 2_u32,
                 };
@@ -2175,11 +2312,22 @@ fn encode_packet(ui: &Ui, commands: &[DrawCommand], scene: u32, packet: &mut Vec
                     f32v(packet, v);
                 }
             }
+            DrawCommand::PushProjective { matrix } => {
+                u32v(packet, 25);
+                for value in matrix.iter().flatten() {
+                    f32v(packet, *value);
+                }
+            }
             DrawCommand::PopTransform => u32v(packet, 21),
             DrawCommand::PushLayer { bounds, alpha } => {
                 u32v(packet, 22);
                 rect(packet, *bounds);
                 f32v(packet, *alpha);
+            }
+            DrawCommand::PushRoundedLayer { bounds, radius } => {
+                u32v(packet, 24);
+                rect(packet, *bounds);
+                f32v(packet, *radius);
             }
             DrawCommand::PopLayer => u32v(packet, 23),
         }

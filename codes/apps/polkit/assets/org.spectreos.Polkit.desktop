@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Authentication Preview
+Comment=Preview the SpectreOS administrator prompt
+Exec=spectre-polkit --demo
+Icon=system-lock-screen
+Terminal=false
+NoDisplay=true
+Categories=System;
+Keywords=authentication;polkit;
+StartupWMClass=org.spectreos.Polkit

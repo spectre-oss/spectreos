@@ -49,6 +49,7 @@ dependencies = [
  "spectre-calendar",
  "spectre-files",
  "spectre-keyboard",
+ "spectre-polkit",
  "spectre-settings",
  "spectre-updater",
  "spectre-wallpaper",
@@ -617,6 +618,13 @@ dependencies = [
  "libbhoo",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "spectre-polkit"
+version = "0.1.0"
+dependencies = [
+ "libbhoo",
 ]
 
 [[package]]

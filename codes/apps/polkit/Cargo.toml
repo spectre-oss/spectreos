@@ -1,0 +1,26 @@
+[package]
+name = "spectre-polkit"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "Native SpectreOS authentication prompt preview"
+
+[features]
+default = []
+wayland = ["bhoo/wayland"]
+
+[dependencies]
+bhoo = { package = "libbhoo", version = "0.3.0", default-features = false }
+
+[[bin]]
+name = "spectre-polkit"
+path = "src/main.rs"
+required-features = ["wayland"]
+
+[patch.crates-io]
+libbhoo = { path = "../../libs/libbhoo" }
+
+[profile.dev]
+debug = 0
+incremental = false

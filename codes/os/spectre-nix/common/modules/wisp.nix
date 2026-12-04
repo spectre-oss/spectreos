@@ -1,7 +1,7 @@
 # Wisp Wayland compositor + SpectreOS System UI service (shared across all devices).
 # Device-specific adjustments (scale, extra environment, splash policy) are
 # configured through `spectre.wisp.*` and `mobile.beautification.*`.
-{ config, lib, pkgs, wispPackage ? null, wallpaperPackage ? null, updaterPackage ? null, settingsPackage ? null, filesPackage ? null, ... }:
+{ config, lib, pkgs, wispPackage ? null, wallpaperPackage ? null, updaterPackage ? null, polkitPreviewPackage ? null, settingsPackage ? null, filesPackage ? null, ... }:
 let
   cfg = config.spectre.wisp;
   powerKey = pkgs.writeText "spectre-power-key.conf" ''
@@ -142,6 +142,7 @@ in {
       wispPackage
       wallpaperPackage
       updaterPackage
+      polkitPreviewPackage
       settingsPackage
       filesPackage
     ];

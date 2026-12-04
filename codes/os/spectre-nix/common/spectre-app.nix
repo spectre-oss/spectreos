@@ -47,6 +47,18 @@ let
           $out/share/icons/hicolor/scalable/apps/org.spectreos.Updater.svg
       '';
     };
+    polkit = {
+      pname = "spectre-polkit";
+      version = readAppVersion "polkit" "0.1.0";
+      features = [ "wayland" ];
+      libs = [ libglvnd mesa wayland libxkbcommon ];
+      bins = [ "spectre-polkit" ];
+      extraPath = "/run/current-system/sw/bin";
+      postInstallAssets = ''
+        install -Dm644 codes/apps/polkit/assets/org.spectreos.Polkit.desktop \
+          $out/share/applications/org.spectreos.Polkit.desktop
+      '';
+    };
     keyboard = {
       pname = "spectre-keyboard";
       version = readAppVersion "keyboard" "0.2.1";

@@ -16,7 +16,7 @@ settings = ["dep:spectre-settings"]
 calendar = ["dep:spectre-calendar"]
 keyboard = ["dep:spectre-keyboard"]
 notifications = ["dep:wisp"]
-updater = ["dep:spectre-updater"]
+updater = ["dep:spectre-updater", "dep:spectre-polkit", "dep:spectre-keyboard"]
 wallpaper = ["dep:spectre-wallpaper"]
 
 [dependencies]
@@ -26,6 +26,7 @@ spectre-settings = { path = "../../codes/apps/settings", default-features = fals
 spectre-calendar = { path = "../../codes/apps/calendar", default-features = false, optional = true }
 spectre-keyboard = { path = "../../codes/apps/keyboard", default-features = false, optional = true }
 wisp = { path = "../../codes/apps/wisp", default-features = false, optional = true }
+spectre-polkit = { path = "../../codes/apps/polkit", default-features = false, optional = true }
 spectre-updater = { path = "../../codes/apps/updater", default-features = false, optional = true }
 spectre-wallpaper = { path = "../../codes/apps/wallpaper", default-features = false, optional = true }
 
