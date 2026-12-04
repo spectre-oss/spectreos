@@ -52,6 +52,21 @@ struct Part {
     sha256: String,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct Progress {
+    pub(crate) percent: u32,
+    pub(crate) status: String,
+}
+
+impl Progress {
+    pub(crate) fn new(percent: u32, status: impl Into<String>) -> Self {
+        Self {
+            percent,
+            status: status.into(),
+        }
+    }
+}
+
 pub(crate) struct Image {
     file: File,
 }
@@ -136,12 +151,22 @@ pub(crate) fn list(include_prereleases: bool) -> Result<Vec<Release>, Error> {
 
 fn asset(agent: &ureq::Agent, tag: &str, name: &str) -> Result<impl Read + use<>, Error> {
     let url = format!("https://github.com/{REPO}/releases/download/{tag}/{name}");
-    Ok(agent
-        .get(&url)
-        .header("User-Agent", "spectreos-installer")
-        .call()?
-        .into_body()
-        .into_reader())
+    let mut last_err = None;
+    for attempt in 1..=3u32 {
+        match agent
+            .get(&url)
+            .header("User-Agent", "spectreos-installer")
+            .call()
+        {
+            Ok(resp) => return Ok(resp.into_body().into_reader()),
+            Err(err) if attempt < 3 => {
+                last_err = Some(err);
+                std::thread::sleep(Duration::from_secs(u64::from(attempt)));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(last_err.unwrap().into())
 }
 
 fn hex_digest(value: &str) -> bool {
@@ -179,9 +204,10 @@ fn copy_checked(
 
 pub(crate) fn download(
     release: Release,
-    progress: mpsc::Sender<u32>,
+    progress: mpsc::Sender<Progress>,
     factory_zip: Option<std::path::PathBuf>,
 ) -> Result<Image, Error> {
+    let _ = progress.send(Progress::new(0, "Reading SpectreOS release manifest…"));
     let agent = agent();
     let tag = &release.tag_name;
     let mut bytes = Vec::new();
@@ -200,11 +226,8 @@ pub(crate) fn download(
             &release,
             &bytes,
             progress,
-            if local_firmware {
-                Some(factory_zip.ok_or("Download the official Pixel 4a TQ3A.230805.001.S2 factory ZIP, then select the ZIP.")?)
-            } else {
-                None
-            },
+            local_firmware,
+            factory_zip,
         );
         #[cfg(not(feature = "bundled-nix"))]
         return Err("This Sunfish release needs an installer with bundled Nix".into());
@@ -239,15 +262,23 @@ pub(crate) fn download(
     let total: u64 = manifest.parts.iter().map(|part| part.size).sum();
     let mut received = 0;
     let mut paths = Vec::new();
-    for part in &manifest.parts {
+    for (idx, part) in manifest.parts.iter().enumerate() {
         let path = files.path().join(&part.name);
+        let label = format!(
+            "Downloading SpectreOS image part {}/{}…",
+            idx + 1,
+            manifest.parts.len()
+        );
         copy_checked(
             asset(&agent, tag, &part.name)?,
             File::create(&path)?,
             part.size,
             &part.sha256,
             |size| {
-                let _ = progress.send(((received + size) * 85 / total) as u32);
+                let _ = progress.send(Progress::new(
+                    ((received + size) * 85 / total) as u32,
+                    label.clone(),
+                ));
             },
         )?;
         received += part.size;
@@ -271,7 +302,10 @@ pub(crate) fn download(
         manifest.image_size,
         &manifest.image_sha256,
         |n| {
-            let _ = progress.send(85 + (15 * n / manifest.image_size) as u32);
+            let _ = progress.send(Progress::new(
+                85 + (15 * n / manifest.image_size) as u32,
+                "Decompressing and verifying SpectreOS image…",
+            ));
         },
     )?;
     inspect(file.as_file_mut())?;
@@ -285,7 +319,8 @@ fn download_cached(
     agent: &ureq::Agent,
     release: &Release,
     bytes: &[u8],
-    progress: mpsc::Sender<u32>,
+    progress: mpsc::Sender<Progress>,
+    local_firmware: bool,
     factory_zip: Option<std::path::PathBuf>,
 ) -> Result<Image, Error> {
     use std::path::PathBuf;
@@ -309,7 +344,7 @@ fn download_cached(
         manifest.product == "sunfish"
             && manifest.tag == *tag
             && manifest.plan.cache == "https://cache.spectre.foo"
-            && manifest.plan.local_firmware == factory_zip.is_some()
+            && manifest.plan.local_firmware == local_firmware
             && manifest.boot.len() == boot_files.len()
             && manifest.plan.boot_sha256.len() == boot_files.len()
             && manifest
@@ -335,6 +370,21 @@ fn download_cached(
         .join("spectreos-installer/sunfish");
     let store = cache_dir.join("store");
     std::fs::create_dir_all(&cache_dir)?;
+
+    // Check/extract firmware blobs BEFORE checking/downloading packages so users without the
+    // factory ZIP are prompted right away, while verified cached blobs are reused instantly.
+    let firmware_dir = if local_firmware {
+        Some(crate::sunfish_firmware::ensure_cached(
+            &cache_dir,
+            factory_zip.as_deref(),
+            |status, pct| {
+                let _ = progress.send(Progress::new(pct, status));
+            },
+        )?)
+    } else {
+        None
+    };
+
     let filesystem = rustix::fs::statvfs(&cache_dir)?;
     let available = filesystem.f_bavail.saturating_mul(filesystem.f_frsize);
     if available < manifest.working_space {
@@ -346,10 +396,6 @@ fn download_cached(
         .into());
     }
     let work = TempDir::new_in(&cache_dir)?;
-    let firmware = work.path().join("firmware");
-    if let Some(archive) = factory_zip.as_ref() {
-        crate::sunfish_firmware::extract(archive, &firmware)?;
-    }
     for (index, name) in boot_files.into_iter().enumerate() {
         let part = manifest
             .boot
@@ -360,6 +406,10 @@ fn download_cached(
             (1..=PART_LIMIT).contains(&part.size) && hex_digest(&part.sha256),
             "Invalid Sunfish boot asset metadata",
         )?;
+        let _ = progress.send(Progress::new(
+            15 + (index as u32 * 2),
+            format!("Downloading SpectreOS boot files ({}/5)…", index + 1),
+        ));
         copy_checked(
             asset(agent, tag, name)?,
             File::create(work.path().join(name))?,
@@ -367,34 +417,47 @@ fn download_cached(
             &part.sha256,
             |_| {},
         )?;
-        let _ = progress.send((index as u32 + 1) * 5);
+        let _ = progress.send(Progress::new(
+            15 + ((index as u32 + 1) * 2),
+            format!("Downloading SpectreOS boot files ({}/5)…", index + 1),
+        ));
     }
-    let root = crate::cached_image::restore_and_build(
+    let root = crate::cached_image::restore_and_build_with_progress(
         &manifest.plan,
         store.to_str().ok_or("Invalid Sunfish store path")?,
         nix_key,
         None,
+        &mut |pct, status| {
+            let _ = progress.send(Progress::new(pct, status));
+        },
     )?;
-    let _ = progress.send(80);
+    let _ = progress.send(Progress::new(80, "Assembling SpectreOS system image…"));
     let assembled = work.path().join("userdata.sparse");
     crate::sunfish_image::assemble_boot(work.path(), &root.join("rootfs.img"), &assembled)?;
     let mut file = File::open(&assembled)?;
+    let verify_end = if firmware_dir.is_some() { 95 } else { 100 };
+    let verify_span = verify_end - 80;
     copy_checked(
         &mut file,
         io::sink(),
         manifest.image_size,
         &manifest.image_sha256,
         |n| {
-            let _ = progress.send(80 + (20 * n / manifest.image_size) as u32);
+            let _ = progress.send(Progress::new(
+                80 + (verify_span * n / manifest.image_size) as u32,
+                "Verifying SpectreOS image digest…",
+            ));
         },
     )?;
-    if factory_zip.is_some() {
+    if let Some(firmware) = firmware_dir.as_ref() {
+        let _ = progress.send(Progress::new(96, "Applying Pixel 4a firmware blobs…"));
         drop(file);
         std::fs::remove_file(&assembled)?;
-        crate::sunfish_firmware::append_to_initrd(&firmware, &work.path().join("initrd"))?;
+        crate::sunfish_firmware::append_to_initrd(firmware, &work.path().join("initrd"))?;
         crate::sunfish_image::assemble_boot(work.path(), &root.join("rootfs.img"), &assembled)?;
         file = File::open(&assembled)?;
     }
+    let _ = progress.send(Progress::new(100, "SpectreOS image ready"));
     inspect(&mut file)?;
     Ok(Image { file })
 }

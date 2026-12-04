@@ -25,10 +25,11 @@ pub fn run(
             }
         })?;
 
+    let smoke_archive = smoke && std::env::var("BHOO_SMOKE_PAGE").as_deref() == Ok("archive");
     let start_page = if smoke {
         match std::env::var("BHOO_SMOKE_PAGE").as_deref() {
             Ok("phone") => Page::Phone,
-            Ok("version") => Page::Version,
+            Ok("version") | Ok("archive") => Page::Version,
             Ok("fastboot") => Page::Fastboot,
             Ok("install") => Page::Install,
             _ => Page::Intro,
@@ -56,6 +57,11 @@ pub fn run(
     let mut production = Production {
         include_prereleases,
         factory_zip,
+        looked_up: smoke_archive,
+        error: smoke_archive.then(|| {
+            "Download the official Pixel 4a TQ3A.230805.001.S2 factory ZIP, then select the ZIP."
+                .into()
+        }),
         ..Production::default()
     };
     let mut generation = 0;
@@ -962,14 +968,15 @@ fn phone(
 }
 
 use crate::release;
+use crate::sunfish_firmware::FACTORY_DOWNLOAD_PAGE;
 
-struct Job<T> {
+struct Job<T, P = u32> {
     done: mpsc::Receiver<Result<T, String>>,
-    progress: mpsc::Receiver<u32>,
+    progress: mpsc::Receiver<P>,
 }
 
-impl<T: Send + 'static> Job<T> {
-    fn start(work: impl FnOnce(mpsc::Sender<u32>) -> Result<T, String> + Send + 'static) -> Self {
+impl<T: Send + 'static, P: Send + 'static> Job<T, P> {
+    fn start(work: impl FnOnce(mpsc::Sender<P>) -> Result<T, String> + Send + 'static) -> Self {
         let (done_tx, done) = mpsc::channel();
         let (progress_tx, progress) = mpsc::channel();
         std::thread::spawn(move || {
@@ -992,17 +999,30 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
+fn open_external_url(url: &str) -> bool {
+    use std::process::{Command, Stdio};
+    Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
 #[derive(Default)]
 struct Production {
     factory_zip: Option<std::path::PathBuf>,
     archive_picker: Option<Job<Option<std::path::PathBuf>>>,
+    browser_note: Option<&'static str>,
     selected_release: Option<release::Release>,
     include_prereleases: bool,
     releases: Vec<release::Release>,
     lookup: Option<Job<Vec<release::Release>>>,
     looked_up: bool,
-    download: Option<Job<release::Image>>,
+    download: Option<Job<release::Image, release::Progress>>,
     download_progress: u32,
+    download_status: String,
     image: Option<release::Image>,
     confirm: bool,
     flash: Option<Job<()>>,
@@ -1038,12 +1058,16 @@ impl Production {
         if let Some(job) = &self.download
             && let Some(progress) = job.progress.try_iter().last()
         {
-            self.download_progress = progress;
+            self.download_progress = progress.percent.min(100);
+            if !progress.status.is_empty() {
+                self.download_status = progress.status;
+            }
         }
         if let Some(result) = Job::poll(&mut self.archive_picker) {
             match result {
                 Ok(Some(path)) => {
                     self.factory_zip = Some(path);
+                    self.browser_note = None;
                     if let Some(release) = self.selected_release.clone() {
                         self.prepare_release(release);
                     }
@@ -1100,8 +1124,10 @@ impl Production {
         self.selected_release = Some(release.clone());
         let factory_zip = self.factory_zip.clone();
         self.error = None;
+        self.browser_note = None;
         self.image = None;
         self.download_progress = 0;
+        self.download_status = "Preparing and verifying the SpectreOS image…".into();
         self.download = Some(Job::start(move |progress| {
             release::download(release, progress, factory_zip).map_err(|e| e.to_string())
         }));
@@ -1120,7 +1146,11 @@ impl Production {
         } else if self.lookup.is_some() {
             "Checking GitHub for Pixel 4a releases…"
         } else if self.download.is_some() {
-            "Preparing and verifying the SpectreOS image…"
+            if self.download_status.is_empty() {
+                "Preparing and verifying the SpectreOS image…"
+            } else {
+                self.download_status.as_str()
+            }
         } else if let Some(error) = &self.error {
             error
         } else if self.releases.is_empty() {
@@ -1182,6 +1212,34 @@ impl Production {
                         .pick_file())
                 }));
             }
+            if button(
+                f,
+                57,
+                rect(b.x, b.y + 180.0, b.width, 40.0),
+                "Open Google Factory Images",
+                false,
+                true,
+            ) {
+                self.browser_note = Some(if open_external_url(FACTORY_DOWNLOAD_PAGE) {
+                    "Opened developers.google.com/android/images#sunfish in your browser. Click Acknowledge and download 13.0.0 (TQ3A.230805.001.S2)."
+                } else {
+                    "Open https://developers.google.com/android/images#sunfish in your browser, click Acknowledge, and download 13.0.0 (TQ3A.230805.001.S2)."
+                });
+            }
+            let note = self.browser_note.unwrap_or(
+                "Official page: developers.google.com/android/images#sunfish\nOnly the required Pixel 4a firmware blobs are extracted and cached locally.",
+            );
+            f.paragraph(
+                rect(b.x, b.y + 234.0, b.width, 96.0),
+                note,
+                Color(162, 165, 174, 255),
+                TextStyle {
+                    size: 13.0,
+                    family: FontFamily::Sans,
+                    ..TextStyle::default()
+                },
+                19.0,
+            );
             return;
         }
         for (i, release) in self.releases.iter().enumerate() {

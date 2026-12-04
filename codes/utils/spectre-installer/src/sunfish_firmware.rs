@@ -1,18 +1,228 @@
 use android_sparse_image::{ChunkHeader, ChunkType, FileHeader, HEADER_MAGIC};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::Path;
-use zip::ZipArchive;
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use zip::{CompressionMethod, ZipArchive};
 
+pub const FACTORY_DOWNLOAD_PAGE: &str = "https://developers.google.com/android/images#sunfish";
 const FACTORY_SHA256: &str = "aafe4e241ef283c6798166c2ac84181a01a7e92987c65a53503e175a4da897fd";
 const FACTORY_PREFIX: &str = "sunfish-tq3a.230805.001.s2";
 const RADIO: &str = "radio-sunfish-g7150-00112-230505-b-10075601.img";
+const CACHE_DIR_NAME: &str = "firmware-aafe4e24";
+const CACHE_MANIFEST_NAME: &str = "firmware-aafe4e24.sha256";
+const IO_BUF_LEN: usize = 1024 * 1024;
+
+const REQUIRED_BLOBS: &[&str] = &[
+    "ath10k/WCN3990/hw1.0/board-2.bin",
+    "qcom/sm7150/google/sunfish/a615_zap.mbn",
+    "qcom/sm7150/google/sunfish/adsp.mbn",
+    "qcom/sm7150/google/sunfish/adspr.jsn",
+    "qcom/sm7150/google/sunfish/adsps.jsn",
+    "qcom/sm7150/google/sunfish/adspua.jsn",
+    "qcom/sm7150/google/sunfish/cdsp.mbn",
+    "qcom/sm7150/google/sunfish/cdspr.jsn",
+    "qcom/sm7150/google/sunfish/ipa_fws.mbn",
+    "qcom/sm7150/google/sunfish/modem.mbn",
+    "qcom/sm7150/google/sunfish/modemr.jsn",
+    "qcom/sm7150/google/sunfish/modemuw.jsn",
+    "qcom/sm7150/google/sunfish/venus.mbn",
+    "qcom/sm7150/google/sunfish/wlanmdsp.mbn",
+    "qcom/sunfish/fpctzappfingerprint.b00",
+    "qcom/sunfish/fpctzappfingerprint.b01",
+    "qcom/sunfish/fpctzappfingerprint.b02",
+    "qcom/sunfish/fpctzappfingerprint.b03",
+    "qcom/sunfish/fpctzappfingerprint.b04",
+    "qcom/sunfish/fpctzappfingerprint.b05",
+    "qcom/sunfish/fpctzappfingerprint.b06",
+    "qcom/sunfish/fpctzappfingerprint.b07",
+    "qcom/sunfish/fpctzappfingerprint.mdt",
+];
+
+/// Bounded zero-copy `Read + Seek` view into a stored inner archive inside a larger file.
+struct SubFile {
+    file: File,
+    start: u64,
+    len: u64,
+    pos: u64,
+}
+
+impl SubFile {
+    fn new(mut file: File, start: u64, len: u64) -> io::Result<Self> {
+        file.seek(SeekFrom::Start(start))?;
+        Ok(Self {
+            file,
+            start,
+            len,
+            pos: 0,
+        })
+    }
+}
+
+impl Read for SubFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.len.saturating_sub(self.pos);
+        if remaining == 0 {
+            return Ok(0);
+        }
+        let max = (buf.len() as u64).min(remaining) as usize;
+        let read = self.file.read(&mut buf[..max])?;
+        self.pos += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for SubFile {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let next = match style {
+            SeekFrom::Start(offset) => i128::from(offset),
+            SeekFrom::End(offset) => i128::from(self.len) + i128::from(offset),
+            SeekFrom::Current(offset) => i128::from(self.pos) + i128::from(offset),
+        };
+        if next < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Cannot seek before start of embedded archive",
+            ));
+        }
+        let clamped = u64::try_from(next).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Seek offset overflow")
+        })?;
+        self.file.seek(SeekFrom::Start(self.start + clamped))?;
+        self.pos = clamped;
+        Ok(self.pos)
+    }
+}
+
+fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut file = File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn hash_tree(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let ty = entry.file_type()?;
+        if ty.is_dir() {
+            hash_tree(root, &path, out)?;
+        } else if ty.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let rel = rel
+                .to_str()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Non-UTF-8 path"))?
+                .replace('\\', "/");
+            out.insert(rel, sha256_file(&path)?);
+        }
+    }
+    Ok(())
+}
+
+pub fn has_valid_cache(cache_dir: &Path) -> bool {
+    let dir = cache_dir.join(CACHE_DIR_NAME);
+    let manifest_path = cache_dir.join(CACHE_MANIFEST_NAME);
+    if !dir.is_dir() || !manifest_path.is_file() {
+        return false;
+    }
+    let Ok(manifest) = fs::read_to_string(&manifest_path) else {
+        return false;
+    };
+    let mut expected = BTreeMap::new();
+    for line in manifest.lines() {
+        let Some((digest, rel)) = line.split_once("  ") else {
+            return false;
+        };
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        expected.insert(rel.to_owned(), digest.to_owned());
+    }
+    if expected.len() != REQUIRED_BLOBS.len() {
+        return false;
+    }
+    for &rel in REQUIRED_BLOBS {
+        let Some(digest) = expected.get(rel) else {
+            return false;
+        };
+        let path = dir.join(rel);
+        let Ok(actual) = sha256_file(&path) else {
+            return false;
+        };
+        if actual != *digest {
+            return false;
+        }
+    }
+    true
+}
+
+fn write_cache_manifest(cache_dir: &Path, dir: &Path) -> io::Result<()> {
+    let mut hashes = BTreeMap::new();
+    hash_tree(dir, dir, &mut hashes)?;
+    let mut text = String::new();
+    for (rel, digest) in &hashes {
+        text.push_str(digest);
+        text.push_str("  ");
+        text.push_str(rel);
+        text.push('\n');
+    }
+    let tmp = cache_dir.join(format!("{CACHE_MANIFEST_NAME}.tmp"));
+    fs::write(&tmp, text)?;
+    fs::rename(tmp, cache_dir.join(CACHE_MANIFEST_NAME))
+}
+
+/// Returns a verified directory of extracted Pixel 4a firmware blobs, reusing the local
+/// cache when intact or extracting only the required blobs from `archive`.
+pub fn ensure_cached(
+    cache_dir: &Path,
+    archive: Option<&Path>,
+    mut on_progress: impl FnMut(&str, u32),
+) -> Result<PathBuf, Box<dyn Error>> {
+    let target = cache_dir.join(CACHE_DIR_NAME);
+    if has_valid_cache(cache_dir) {
+        on_progress("Using cached Pixel 4a firmware blobs…", 15);
+        return Ok(target);
+    }
+    let archive = archive.ok_or(
+        "Download the official Pixel 4a TQ3A.230805.001.S2 factory ZIP, then select the ZIP.",
+    )?;
+    let staging = tempfile::tempdir_in(cache_dir)?;
+    let extracted = staging.path().join("firmware");
+    extract_with_progress(archive, &extracted, &mut on_progress)?;
+    let manifest_path = cache_dir.join(CACHE_MANIFEST_NAME);
+    let _ = fs::remove_file(&manifest_path);
+    if target.exists() {
+        fs::remove_dir_all(&target)?;
+    }
+    fs::rename(&extracted, &target)?;
+    write_cache_manifest(cache_dir, &target)?;
+    on_progress("Pixel 4a firmware blobs ready", 15);
+    Ok(target)
+}
 
 /// Extracts device-specific blobs from the pinned factory ZIP. Linux firmware
 /// such as ath10k and generic Adreno files belongs to the OS package set.
 pub fn extract(archive: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+    extract_with_progress(archive, output, |_, _| {})
+}
+
+pub fn extract_with_progress(
+    archive: &Path,
+    output: &Path,
+    mut on_progress: impl FnMut(&str, u32),
+) -> Result<(), Box<dyn Error>> {
     let mut file = File::open(archive).map_err(|error| {
         io::Error::new(
             error.kind(),
@@ -22,28 +232,69 @@ pub fn extract(archive: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
             ),
         )
     })?;
+    let total_bytes = file.metadata()?.len().max(1);
+    on_progress("Verifying Pixel 4a factory ZIP…", 0);
     let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash)?;
+    let mut buf = vec![0u8; IO_BUF_LEN];
+    let mut hashed = 0u64;
+    let mut last_pct = 0u32;
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+        hashed += n as u64;
+        let pct = ((hashed * 8) / total_bytes).min(8) as u32;
+        if pct > last_pct {
+            last_pct = pct;
+            on_progress("Verifying Pixel 4a factory ZIP…", pct);
+        }
+    }
     if format!("{:x}", hash.finalize()) != FACTORY_SHA256 {
         return Err("Expected the Google Pixel 4a TQ3A.230805.001.S2 factory ZIP".into());
     }
+    on_progress("Extracting Pixel 4a firmware blobs…", 9);
     file.rewind()?;
-    let mut factory = ZipArchive::new(file)?;
+    let outer_clone = file.try_clone()?;
+    let mut factory = ZipArchive::new(BufReader::with_capacity(256 * 1024, file))?;
     let work = tempfile::tempdir_in(
         output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new(".")),
     )?;
-    let mut inner = tempfile::tempfile_in(work.path())?;
-    io::copy(
-        &mut factory.by_name(&format!("{FACTORY_PREFIX}/image-{FACTORY_PREFIX}.zip"))?,
-        &mut inner,
-    )?;
-    let mut partitions = ZipArchive::new(inner)?;
+    let inner_name = format!("{FACTORY_PREFIX}/image-{FACTORY_PREFIX}.zip");
+    let stored_span = {
+        let entry = factory.by_name(&inner_name)?;
+        if entry.compression() == CompressionMethod::Stored {
+            Some((entry.data_start(), entry.size()))
+        } else {
+            None
+        }
+    };
     let mut vendor = tempfile::tempfile_in(work.path())?;
-    expand_vendor(&mut partitions.by_name("vendor.img")?, &mut vendor)?;
-    drop(partitions);
+    if let Some((start, len)) = stored_span {
+        // Zero-copy: seek directly to `vendor.img` inside the stored inner ZIP without
+        // unpacking ~1.6 GiB of unused Android system/product partitions.
+        let sub = SubFile::new(outer_clone, start, len)?;
+        let mut partitions = ZipArchive::new(BufReader::with_capacity(256 * 1024, sub))?;
+        let mut vendor_entry = partitions.by_name("vendor.img")?;
+        expand_vendor(&mut vendor_entry, &mut vendor)?;
+    } else {
+        let mut inner = tempfile::tempfile_in(work.path())?;
+        {
+            let mut inner_entry = factory.by_name(&inner_name)?;
+            let mut writer = BufWriter::with_capacity(IO_BUF_LEN, &mut inner);
+            copy_buffered(&mut inner_entry, &mut writer, &mut buf)?;
+            writer.flush()?;
+        }
+        inner.rewind()?;
+        let mut partitions = ZipArchive::new(BufReader::with_capacity(256 * 1024, inner))?;
+        let mut vendor_entry = partitions.by_name("vendor.img")?;
+        expand_vendor(&mut vendor_entry, &mut vendor)?;
+    }
+    on_progress("Reading vendor firmware blobs…", 12);
     let fs = ext4_view::Ext4::load(Box::new(vendor))?;
     let payload = work.path().join("firmware");
     let qcom = payload.join("qcom/sm7150/google/sunfish");
@@ -85,11 +336,14 @@ pub fn extract(archive: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
     }
 
     // The pinned FBPK v1 radio image has a single FAT16 modem partition at byte 140.
+    on_progress("Extracting modem firmware blobs…", 14);
     let mut radio = tempfile::tempfile_in(work.path())?;
-    io::copy(
-        &mut factory.by_name(&format!("{FACTORY_PREFIX}/{RADIO}"))?,
-        &mut radio,
-    )?;
+    {
+        let mut radio_entry = factory.by_name(&format!("{FACTORY_PREFIX}/{RADIO}"))?;
+        let mut writer = BufWriter::with_capacity(IO_BUF_LEN, &mut radio);
+        copy_buffered(&mut radio_entry, &mut writer, &mut buf)?;
+        writer.flush()?;
+    }
     let mut header = [0; 140];
     radio.rewind()?;
     radio.read_exact(&mut header)?;
@@ -116,7 +370,45 @@ pub fn extract(archive: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
         return Err("Firmware output directory already exists".into());
     }
     fs::rename(payload, output)?;
+    on_progress("Pixel 4a firmware blobs ready", 15);
     Ok(())
+}
+
+fn copy_buffered(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    buf: &mut [u8],
+) -> io::Result<u64> {
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(buf)?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+    Ok(total)
+}
+
+fn copy_exact_buffered(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    mut remaining: u64,
+    buf: &mut [u8],
+) -> io::Result<u64> {
+    let mut total = 0u64;
+    while remaining > 0 {
+        let want = (buf.len() as u64).min(remaining) as usize;
+        let n = reader.read(&mut buf[..want])?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n])?;
+        remaining -= n as u64;
+        total += n as u64;
+    }
+    Ok(total)
 }
 
 fn sunfish_wifi_board(board: &[u8]) -> io::Result<Vec<u8>> {
@@ -147,11 +439,15 @@ fn sunfish_wifi_board(board: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn expand_vendor(reader: &mut impl Read, output: &mut File) -> Result<(), Box<dyn Error>> {
+    let mut reader = BufReader::with_capacity(IO_BUF_LEN, reader);
+    let mut writer = BufWriter::with_capacity(IO_BUF_LEN, &mut *output);
+    let mut copy_buf = vec![0u8; IO_BUF_LEN];
     let mut header = [0; 28];
     reader.read_exact(&mut header)?;
     if header[..4] != HEADER_MAGIC.to_le_bytes() {
-        output.write_all(&header)?;
-        io::copy(reader, output)?;
+        writer.write_all(&header)?;
+        copy_buffered(&mut reader, &mut writer, &mut copy_buf)?;
+        writer.flush()?;
         return Ok(());
     }
     let header = FileHeader::from_bytes(&header)?;
@@ -167,7 +463,7 @@ fn expand_vendor(reader: &mut impl Read, output: &mut File) -> Result<(), Box<dy
         }
         match chunk.chunk_type {
             ChunkType::Raw if chunk.data_size() == size => {
-                if io::copy(&mut reader.take(size), output)? != size {
+                if copy_exact_buffered(&mut reader, &mut writer, size, &mut copy_buf)? != size {
                     return Err("Truncated vendor sparse data".into());
                 }
             }
@@ -181,12 +477,13 @@ fn expand_vendor(reader: &mut impl Read, output: &mut File) -> Result<(), Box<dy
                 let mut remaining = size;
                 while remaining > 0 {
                     let count = remaining.min(buffer.len() as u64) as usize;
-                    output.write_all(&buffer[..count])?;
+                    writer.write_all(&buffer[..count])?;
                     remaining -= count as u64;
                 }
             }
             ChunkType::DontCare if chunk.data_size() == 0 => {
-                output.seek(SeekFrom::Start(offset))?;
+                writer.flush()?;
+                writer.get_mut().seek(SeekFrom::Start(offset))?;
             }
             ChunkType::Crc32 if size == 0 && chunk.data_size() == 4 => {
                 reader.read_exact(&mut [0; 4])?;
@@ -197,6 +494,8 @@ fn expand_vendor(reader: &mut impl Read, output: &mut File) -> Result<(), Box<dy
     if offset != header.total_size() {
         return Err("Vendor sparse image is incomplete".into());
     }
+    writer.flush()?;
+    drop(writer);
     output.set_len(offset)?;
     Ok(())
 }
@@ -354,6 +653,65 @@ mod tests {
             offset = (data_start + data.len()).next_multiple_of(4);
         }
         assert_eq!(offset, bytes.len());
+        Ok(())
+    }
+
+    #[test]
+    fn subfile_reads_stored_nested_zip_without_extracting_outer_entry() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let inner_path = temp.path().join("inner.zip");
+        {
+            let mut inner = zip::ZipWriter::new(File::create(&inner_path)?);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Stored);
+            inner.start_file("unused-system.img", opts).unwrap();
+            inner.write_all(&vec![0xAA; 16 * 1024])?;
+            inner.start_file("vendor.img", opts).unwrap();
+            inner.write_all(b"VENDOR-PAYLOAD")?;
+            inner.finish().unwrap();
+        }
+        let inner_bytes = fs::read(&inner_path)?;
+        let outer_path = temp.path().join("outer.zip");
+        {
+            let mut outer = zip::ZipWriter::new(File::create(&outer_path)?);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Stored);
+            outer.start_file("prefix/image.zip", opts).unwrap();
+            outer.write_all(&inner_bytes)?;
+            outer.finish().unwrap();
+        }
+        let outer_file = File::open(&outer_path)?;
+        let clone = outer_file.try_clone()?;
+        let mut outer = ZipArchive::new(outer_file).unwrap();
+        let (start, len) = {
+            let entry = outer.by_name("prefix/image.zip").unwrap();
+            assert_eq!(entry.compression(), CompressionMethod::Stored);
+            (entry.data_start(), entry.size())
+        };
+        let sub = SubFile::new(clone, start, len)?;
+        let mut inner = ZipArchive::new(sub).unwrap();
+        let mut data = Vec::new();
+        inner.by_name("vendor.img").unwrap().read_to_end(&mut data)?;
+        assert_eq!(data, b"VENDOR-PAYLOAD");
+        Ok(())
+    }
+
+    #[test]
+    fn cached_firmware_manifest_validates_all_required_blobs_and_detects_tampering()
+    -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join(CACHE_DIR_NAME);
+        for &rel in REQUIRED_BLOBS {
+            let p = dir.join(rel);
+            fs::create_dir_all(p.parent().unwrap())?;
+            fs::write(&p, rel.as_bytes())?;
+        }
+        assert!(!has_valid_cache(temp.path()));
+        write_cache_manifest(temp.path(), &dir)?;
+        assert!(has_valid_cache(temp.path()));
+        // Tamper with one blob -> cache must be rejected.
+        fs::write(dir.join(REQUIRED_BLOBS[0]), b"corrupted")?;
+        assert!(!has_valid_cache(temp.path()));
         Ok(())
     }
 }

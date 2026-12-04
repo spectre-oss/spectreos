@@ -228,7 +228,12 @@ impl Graphics {
             let context = context.make_current(&surface)?;
             (surface, context)
         };
-        surface.set_swap_interval(&context, SwapInterval::Wait(nonzero(1)))?;
+        // On Wayland, `window.pre_present_notify()` already paces redraws to
+        // `wl_surface.frame` callbacks. Keeping EGL swap interval = 1 adds a
+        // second synchronous wait inside `eglSwapBuffers` that blocks the event
+        // loop while the window is minimized, occluded, or on another workspace,
+        // starving `xdg_wm_base.ping` and causing the compositor to disconnect.
+        let _ = surface.set_swap_interval(&context, SwapInterval::DontWait);
         // SAFETY: functions are loaded from the display of the current GLES context.
         let gl = unsafe {
             glow::Context::from_loader_function(|name| {
