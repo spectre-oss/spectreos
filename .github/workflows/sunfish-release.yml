@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: spectre-oss/spectre-kernel
-          ref: 1b6cbfa44b9b206751e1171a26ddf361b1022408
+          ref: 0e88e0c954f7946bd1a6ddda8c77bd9836a5ea6a
           path: codes/kernel
           persist-credentials: false
       - name: Install the ARM64 kernel toolchain
