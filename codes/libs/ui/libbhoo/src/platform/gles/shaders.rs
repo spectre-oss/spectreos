@@ -40,13 +40,14 @@ void main() {
         output_color = vec4(v_color.rgb * alpha, alpha);
         return;
     }
-    // Hot path 2: glyph coverage from R8 font atlas with sRGB luminance-aware contrast tuning
-    // (stem darkening for dark ink on light surfaces; crisp light ink on dark surfaces).
+    // Hot path 2: glyph coverage from R8 font atlas with sRGB-framebuffer gamma correction
+    // (RGBA8 blends in sRGB space, so light text on dark needs gamma < 1 to avoid thinning
+    // antialiased stems and dark text on light needs gamma > 1 to avoid heavy/muddy edges).
     if (v_mode > 0.85 && v_mode < 1.15) {
         float cov = texture(atlas, v_uv).r;
         if (cov > 0.0 && cov < 1.0) {
             float lum = dot(v_color.rgb, vec3(0.2126, 0.7152, 0.0722));
-            cov = pow(cov, mix(0.76, 1.08, lum));
+            cov = pow(cov, mix(1.12, 0.72, lum));
         }
         float alpha = v_color.a * cov;
         output_color = vec4(v_color.rgb * alpha, alpha);

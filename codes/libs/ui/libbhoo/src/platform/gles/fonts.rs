@@ -4,9 +4,14 @@ use harfrust::{Buffer, Direction, Font as HbFont, ShapeOptions, ShaperFont, shap
 use skrifa::{
     FontRef, MetadataProvider,
     instance::{LocationRef, Size},
-    outline::{DrawSettings, HintingInstance, HintingMode, OutlinePen},
+    outline::{
+        DrawSettings, Engine, GlyphStyles, HintingInstance, HintingOptions, OutlineGlyphFormat,
+        OutlinePen, SmoothMode, Target,
+    },
 };
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -72,6 +77,9 @@ pub(super) struct FontFace {
     upem: f32,
     ascent_norm: f32,
     descent_norm: f32,
+    use_autohint: bool,
+    autohint_styles: RefCell<Option<GlyphStyles>>,
+    hinters: RefCell<HashMap<u16, HintingInstance>>,
 }
 
 impl FontFace {
@@ -82,12 +90,22 @@ impl FontFace {
         let hb_font = HbFont::new(shared_blob, 0)?;
         let upem = (hb_font.units_per_em() as f32).max(1.0);
         let m = font_ref.metrics(Size::unscaled(), LocationRef::default());
+        let outlines = font_ref.outline_glyphs();
+        // Match FreeType's FT_LOAD_TARGET_LIGHT: always use the autohinter for non-tricky
+        // TrueType (`glyf`) fonts so vertical stem/x-height alignment works even on unhinted
+        // fonts that include a dummy `prep` stub (e.g. Google Fonts), while CFF/OTF fonts
+        // keep their native vertical stem hinter and hint-reliant fonts keep the interpreter.
+        let use_autohint = outlines.format() == Some(OutlineGlyphFormat::Glyf)
+            && !outlines.require_interpreter();
         Some(Self {
             data,
             hb_font,
             upem,
             ascent_norm: m.ascent / upem,
             descent_norm: m.descent / upem,
+            use_autohint,
+            autohint_styles: RefCell::new(None),
+            hinters: RefCell::new(HashMap::new()),
         })
     }
 
@@ -116,17 +134,44 @@ impl FontFace {
             cmds: Vec::with_capacity(32),
         };
 
-        // FreeType/Android-style smooth vertical-only hinting (preserves linear horizontal metrics
-        // so 4x horizontal subpixel positioning stays completely jitter-free!).
+        // FreeType/Android-style light vertical-only hinting (preserves linear horizontal metrics
+        // so 4x horizontal subpixel positioning stays jitter-free while snapping horizontal bars,
+        // x-height, cap-height, and baselines to crisp pixel rows).
         let drawn = if px_size <= 96 {
-            let mode = HintingMode::Smooth {
-                lcd_subpixel: None,
-                preserve_linear_metrics: true,
-            };
-            if let Ok(hinter) =
-                HintingInstance::new(&outlines, size, LocationRef::default(), mode)
-            {
-                glyph.draw(DrawSettings::hinted(&hinter, false), &mut pen).is_ok()
+            let mut hinters = self.hinters.borrow_mut();
+            if !hinters.contains_key(&px_size) {
+                if hinters.len() >= 32 {
+                    hinters.clear();
+                }
+                let engine = if self.use_autohint {
+                    let mut styles = self.autohint_styles.borrow_mut();
+                    let styles = styles
+                        .get_or_insert_with(|| GlyphStyles::new(&outlines))
+                        .clone();
+                    Engine::Auto(Some(styles))
+                } else {
+                    Engine::AutoFallback
+                };
+                let target = if outlines.require_interpreter() {
+                    Target::Mono
+                } else {
+                    Target::Smooth {
+                        mode: SmoothMode::Light,
+                        symmetric_rendering: true,
+                        preserve_linear_metrics: true,
+                    }
+                };
+                let options = HintingOptions { engine, target };
+                if let Ok(hinter) =
+                    HintingInstance::new(&outlines, size, LocationRef::default(), options)
+                {
+                    hinters.insert(px_size, hinter);
+                }
+            }
+            if let Some(hinter) = hinters.get(&px_size) {
+                glyph
+                    .draw(DrawSettings::hinted(hinter, false), &mut pen)
+                    .is_ok()
             } else {
                 glyph
                     .draw(DrawSettings::unhinted(size, LocationRef::default()), &mut pen)
@@ -1018,5 +1063,30 @@ mod tests {
         assert_eq!(quantize_subpixel_x(-0.12, 16), (0.0, 0));
         assert_eq!(quantize_subpixel_x(10.3, 64), (10.0, 0));
         assert_eq!(quantize_subpixel_x(10.6, 64), (11.0, 0));
+    }
+
+    #[test]
+    fn truetype_face_uses_cached_light_autohinter() {
+        let Some(font_path) = find_default_primary_font() else {
+            return;
+        };
+        let fonts = FontSet::load(&font_path).expect("load system font");
+        let face = fonts.face(0);
+        let font_ref = FontRef::from_index(face.data.as_slice(), 0).expect("valid font");
+        let outlines = font_ref.outline_glyphs();
+        if outlines.format() == Some(OutlineGlyphFormat::Glyf) && !outlines.require_interpreter() {
+            assert!(face.use_autohint);
+        }
+        let mut buf = Buffer::new();
+        let shaped = fonts.shape_line("Hover", 0, 1, false, 16, &mut buf);
+        let mut scratch = Scratch::new();
+        for sg in &shaped.glyphs {
+            let r = fonts
+                .face(sg.font_id)
+                .rasterize_glyph(sg.glyph_id, 16, 0, false, &mut scratch)
+                .expect("rasterize");
+            assert!(r.width > 0 && r.height > 0);
+        }
+        assert!(face.hinters.borrow().contains_key(&16));
     }
 }

@@ -177,6 +177,7 @@ pub fn run_with_background(
 struct Graphics {
     renderer: Renderer,
     surface: Surface<WindowSurface>,
+    surface_size: [u32; 2],
     context: PossiblyCurrentContext,
     window: Window,
 }
@@ -245,6 +246,7 @@ impl Graphics {
         Ok(Self {
             renderer,
             surface,
+            surface_size: [size.width.max(1), size.height.max(1)],
             context,
             window,
         })
@@ -384,6 +386,14 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> App<F> {
         let size = graphics.window.inner_size();
         if size.width == 0 || size.height == 0 {
             return Ok(());
+        }
+        if graphics.surface_size != [size.width, size.height] {
+            graphics.surface.resize(
+                &graphics.context,
+                nonzero(size.width),
+                nonzero(size.height),
+            );
+            graphics.surface_size = [size.width, size.height];
         }
         let profiling = self.profiler.is_some();
         let draw_start_ns = if profiling {
@@ -742,12 +752,15 @@ impl<F: FnMut(&mut Frame<'_>) -> FrameAction> ApplicationHandler for App<F> {
                     if let Some(ns) = event_now_ns {
                         self.pending_resize_ns.get_or_insert(ns);
                     }
-                    graphics.surface.resize(
-                        &graphics.context,
-                        nonzero(size.width),
-                        nonzero(size.height),
-                    );
-                    graphics.window.request_redraw();
+                    if let Some(graphics) = self.graphics.as_mut() {
+                        graphics.surface.resize(
+                            &graphics.context,
+                            nonzero(size.width),
+                            nonzero(size.height),
+                        );
+                        graphics.surface_size = [size.width, size.height];
+                        graphics.window.request_redraw();
+                    }
                 }
             }
             WindowEvent::ScaleFactorChanged { .. } => {
