@@ -23,7 +23,7 @@ bench = ["bhoo/gles", "svg-icons", "dep:libc", "dep:wayland-client", "dep:waylan
 openh264 = { version = "0.9.8", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
-bhoo = { package = "libbhoo", version = "0.3.0", default-features = false }
+bhoo = { package = "libbhoo", version = "0.3.1", default-features = false }
 spectre-sdk = { path = "../../libs/spectre-sdk" }
 spectre-settings = { path = "../settings" }
 spectre-files = { path = "../files" }

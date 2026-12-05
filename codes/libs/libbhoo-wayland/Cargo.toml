@@ -18,7 +18,7 @@ default = ["layer-shell"]
 layer-shell = ["dep:wayland-protocols-wlr"]
 
 [dependencies]
-bhoo = { package = "libbhoo", version = "0.3.0", default-features = false, features = ["gles"] }
+bhoo = { package = "libbhoo", version = "0.3.1", default-features = false, features = ["gles"] }
 libc = "0.2"
 wayland-client = "0.31"
 wayland-egl = "0.32"

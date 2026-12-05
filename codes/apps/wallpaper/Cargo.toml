@@ -15,7 +15,7 @@ default = []
 wayland = ["dep:bhoo_wayland", "dep:spectre-sdk", "dep:image"]
 
 [dependencies]
-bhoo = { package = "libbhoo", version = "0.3.0", default-features = false }
+bhoo = { package = "libbhoo", version = "0.3.1", default-features = false }
 spectre-files = { path = "../files", default-features = false }
 bhoo_wayland = { package = "libbhoo-wayland", path = "../../libs/libbhoo-wayland", optional = true }
 spectre-sdk = { path = "../../libs/spectre-sdk", optional = true }
