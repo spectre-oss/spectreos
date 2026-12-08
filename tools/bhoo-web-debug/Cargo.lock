@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "libbhoo"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "fancy-regex",
  "regex",
@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "spectre-keyboard"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libbhoo",
  "serde",
@@ -642,7 +642,7 @@ version = "0.1.0"
 
 [[package]]
 name = "spectre-settings"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libbhoo",
 ]
