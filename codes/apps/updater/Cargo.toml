@@ -11,7 +11,7 @@ default = []
 wayland = ["bhoo/wayland"]
 
 [dependencies]
-bhoo = { package = "libbhoo", version = "0.3.1", default-features = false }
+bhoo = { package = "libbhoo", version = "0.4.0", default-features = false }
 
 [[bin]]
 name = "spectre-updater"

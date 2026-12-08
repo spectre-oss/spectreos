@@ -7,7 +7,7 @@ publish = false
 description = "SpectreOS calendar and event scheduler"
 
 [dependencies]
-bhoo = { package = "libbhoo", version = "0.3.1", default-features = false }
+bhoo = { package = "libbhoo", version = "0.4.0", default-features = false }
 spectre-files = { path = "../files" }
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std", "serde"] }
 chrono-tz = { version = "0.10", features = ["serde"] }

@@ -45,7 +45,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "bhoo-web-debug"
 version = "0.1.0"
 dependencies = [
- "libbhoo",
+ "libbhoo 0.4.0",
  "spectre-calendar",
  "spectre-files",
  "spectre-keyboard",
@@ -353,6 +353,19 @@ dependencies = [
 
 [[package]]
 name = "libbhoo"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "703aa3a72778841a3c10f3794a60338e5806fe07f6eb650fca290f2da5b665f9"
+dependencies = [
+ "fancy-regex",
+ "regex",
+ "unicode-linebreak",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
+name = "libbhoo"
 version = "0.4.0"
 dependencies = [
  "fancy-regex",
@@ -599,7 +612,7 @@ dependencies = [
  "chrono-tz",
  "iana-time-zone",
  "ical",
- "libbhoo",
+ "libbhoo 0.4.0",
  "libc",
  "rrule",
  "serde",
@@ -612,7 +625,7 @@ name = "spectre-files"
 version = "0.3.0"
 dependencies = [
  "image",
- "libbhoo",
+ "libbhoo 0.4.0",
  "libc",
  "zip",
 ]
@@ -621,7 +634,7 @@ dependencies = [
 name = "spectre-keyboard"
 version = "0.4.0"
 dependencies = [
- "libbhoo",
+ "libbhoo 0.4.0",
  "serde",
  "serde_json",
 ]
@@ -631,7 +644,7 @@ name = "spectre-polkit"
 version = "0.1.0"
 dependencies = [
  "cc",
- "libbhoo",
+ "libbhoo 0.3.1",
  "pkg-config",
  "zeroize",
 ]
@@ -644,21 +657,21 @@ version = "0.1.0"
 name = "spectre-settings"
 version = "0.4.0"
 dependencies = [
- "libbhoo",
+ "libbhoo 0.4.0",
 ]
 
 [[package]]
 name = "spectre-updater"
 version = "0.3.0"
 dependencies = [
- "libbhoo",
+ "libbhoo 0.4.0",
 ]
 
 [[package]]
 name = "spectre-wallpaper"
 version = "0.2.0"
 dependencies = [
- "libbhoo",
+ "libbhoo 0.4.0",
  "spectre-files",
 ]
 
@@ -875,7 +888,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "image",
- "libbhoo",
+ "libbhoo 0.4.0",
  "png",
  "spectre-calendar",
  "spectre-files",

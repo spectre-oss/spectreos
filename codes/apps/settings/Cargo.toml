@@ -12,7 +12,7 @@ wayland = ["bhoo/wayland", "dep:chrono"]
 
 [dependencies]
 chrono = { version = "0.4.42", optional = true }
-bhoo = { package = "libbhoo", version = "0.3.1", default-features = false }
+bhoo = { package = "libbhoo", version = "0.4.0", default-features = false }
 
 [[bin]]
 name = "spectre-settings"
