@@ -1,4 +1,27 @@
 use bhoo::*;
+
+#[test]
+fn password_visibility_toggle_switches_state() {
+    let mut ui = Ui::default();
+    let bounds = Rect { x: 0.0, y: 0.0, width: 48.0, height: 48.0 };
+    let mut visible = false;
+    for (pressed, released, time) in [(true, false, 0.1), (false, true, 0.2)] {
+        ui.frame(Input { pointer: Some([24.0, 24.0]), pressed, released, time, ..Input::default() }, bounds, 0.0, |f| {
+            f.password_visibility_toggle(81, bounds, &mut visible, true, Color(20, 20, 20, 255));
+        });
+    }
+    assert!(visible);
+    ui.frame(Input { time: 0.3, ..Input::default() }, bounds, 0.0, |f| {
+        f.password_visibility_toggle(81, bounds, &mut visible, true, Color(20, 20, 20, 255));
+    });
+    assert!(ui.semantics().iter().any(|node| node.label.as_ref() == "Hide password"));
+    for (pressed, released, time) in [(true, false, 0.4), (false, true, 0.5)] {
+        ui.frame(Input { pointer: Some([24.0, 24.0]), pressed, released, time, ..Input::default() }, bounds, 0.0, |f| {
+            f.password_visibility_toggle(81, bounds, &mut visible, true, Color(20, 20, 20, 255));
+        });
+    }
+    assert!(!visible);
+}
 const VIEW: Rect = Rect {
     x: 0.0,
     y: 0.0,

@@ -31,7 +31,7 @@ const PX_RANGE: f64 = 4.0;
 /// Corner angle threshold (~3 radians, standard Chlumsky msdfgen setting).
 const SIN_ALPHA: f64 = 0.03;
 
-/// Exact 68-icon order matching `SystemIcon::mask_index` in `material_system.rs`.
+/// Exact icon order matching `SystemIcon::mask_index` in `material_system.rs`.
 const ICONS: &[&str] = &[
     "wifi",
     "wifi_off",
@@ -101,6 +101,8 @@ const ICONS: &[&str] = &[
     "check_circle",
     "devices",
     "language",
+    "visibility",
+    "qr_code_2",
 ];
 
 fn extract_path_d(svg: &str) -> Result<String, String> {

@@ -246,6 +246,19 @@ impl Frame<'_> {
     pub fn reduced_motion(&self) -> bool {
         self.ui.motion_preference == MotionPreference::Reduced
     }
+    /// Paint a blinking insertion caret at the end of the displayed text.
+    /// `displayed_text` must not include placeholder text; pass masked text for passwords.
+    pub fn paint_text_caret(&mut self, bounds: Rect, displayed_text: &str, style: TextStyle, color: Color, focused: bool) {
+        if !focused || bounds.width <= 2.0 || bounds.height <= 0.0 { return; }
+        if self.reduced_motion() || ((self.time() * 2.0).floor() as u64).is_multiple_of(2) {
+            let x = bounds.x + self.text_width(displayed_text, style).clamp(0.0, bounds.width - 2.0);
+            let height = (style.size * 1.25).min(bounds.height);
+            self.paint_rect(Rect { x, y: bounds.y + (bounds.height - height) * 0.5, width: 2.0, height }, 1.0, color);
+        }
+        if !self.reduced_motion() {
+            self.wake_at((self.time() * 2.0).floor() * 0.5 + 0.5);
+        }
+    }
     pub fn wake_at(&mut self, deadline: f64) {
         if deadline.is_finite() && deadline > self.ui.time {
             self.ui.wakeup = Some(self.ui.wakeup.map_or(deadline, |old| old.min(deadline)));

@@ -227,6 +227,8 @@ impl Frame<'_> {
                     input_rect,
                     if show_query {
                         state.query.as_str()
+                    } else if field.focused {
+                        ""
                     } else {
                         placeholder
                     },
@@ -240,6 +242,7 @@ impl Frame<'_> {
                         ..TextStyle::default()
                     },
                 );
+                f.paint_text_caret(input_rect, &state.query, TextStyle { size: 16.0, ..TextStyle::default() }, t.primary, field.focused);
                 f.focus_ring(field);
                 f.semantic(field, Role::TextField, placeholder, false, None, None, None);
 
@@ -394,25 +397,12 @@ impl Frame<'_> {
         };
         let field_r = self.target(id, field_rect, placeholder, enabled, Role::TextField);
         let text_style = TextStyle { size: 15.0, ..TextStyle::default() };
-        if query.is_empty() {
+        if query.is_empty() && !field_r.focused {
             self.styled_text(field_rect, placeholder, t.on_surface_variant, text_style);
-        } else {
+        } else if !query.is_empty() {
             self.styled_text(field_rect, query, t.text, text_style);
         }
-        if field_r.focused && enabled {
-            let blink_on = ((self.time() * 2.0) as u64).is_multiple_of(2) || self.reduced_motion();
-            if blink_on {
-                let cx = field_rect.x + self.text_width(query, text_style).min(field_rect.width - 2.0);
-                self.paint_rect(
-                    Rect { x: cx, y: field_rect.y + (field_rect.height - 20.0) * 0.5, width: 2.0, height: 20.0 },
-                    1.0,
-                    t.primary,
-                );
-            }
-            if !self.reduced_motion() {
-                self.wake_at((self.time() * 2.0).floor() * 0.5 + 0.5);
-            }
-        }
+        self.paint_text_caret(field_rect, query, text_style, t.primary, field_r.focused && enabled);
         if has_clear {
             let cr = self.material_icon_button_at(
                 id.wrapping_add(2),

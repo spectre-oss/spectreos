@@ -9,6 +9,22 @@ pub enum FieldAffordance {
 }
 
 impl Frame<'_> {
+    /// Optional trailing control for password fields. The caller owns `visible`
+    /// and decides whether to render the value or its mask.
+    pub fn password_visibility_toggle(&mut self, id: u64, bounds: Rect, visible: &mut bool, enabled: bool, color: Color) -> Response {
+        let label = if *visible { "Hide password" } else { "Show password" };
+        let response = self.target(id, bounds, label, enabled, Role::Button);
+        if response.clicked { *visible = !*visible; }
+        self.state_layer(response, bounds.height * 0.5, color);
+        let size = bounds.width.min(bounds.height).min(24.0);
+        let x = bounds.x + (bounds.width - size) * 0.5;
+        let y = bounds.y + (bounds.height - size) * 0.5;
+        let ink = color.opacity(if enabled { 1.0 } else { 0.38 });
+        self.paint_system_icon(Rect { x, y, width: size, height: size },
+            if *visible { SystemIcon::VisibilityOff } else { SystemIcon::Visibility }, ink);
+        response
+    }
+
     pub fn select_field(&mut self, id: u64, label: &str, value: &str, filled: bool) -> Response {
         self.popup_field(id, label, value, filled, FieldAffordance::Arrow)
     }
@@ -480,21 +496,24 @@ impl Frame<'_> {
         let field_h = (bounds.height - 1.0).max(40.0);
         self.within(bounds, |f| {
             resp = f.text_field(id, label, field_h, !value.is_empty(), invalid, filled);
+            let text_top = if filled { bounds.y + 23.0 } else { bounds.y + 14.0 };
+            let text_bounds = Rect {
+                x: bounds.x + 16.0,
+                y: text_top,
+                width: (bounds.width - 32.0).max(0.0),
+                height: (bounds.y + bounds.height - text_top - 4.0).max(16.0),
+            };
             if !value.is_empty() {
-                let text_top = if filled { bounds.y + 23.0 } else { bounds.y + 14.0 };
                 f.paragraph(
-                    Rect {
-                        x: bounds.x + 16.0,
-                        y: text_top,
-                        width: (bounds.width - 32.0).max(0.0),
-                        height: (bounds.y + bounds.height - text_top - 4.0).max(16.0),
-                    },
+                    text_bounds,
                     value,
                     f.theme().text.opacity(if resp.enabled { 1.0 } else { 0.38 }),
                     TextStyle { size: 16.0, ..TextStyle::default() },
                     22.0,
                 );
             }
+            f.paint_text_caret(Rect { height: 22.0, ..text_bounds }, value,
+                TextStyle { size: 16.0, ..TextStyle::default() }, f.theme().primary, resp.focused && resp.enabled);
         });
         resp
     }

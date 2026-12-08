@@ -38,11 +38,11 @@ fn scroll_hands_remaining_drag_to_refresh_and_reverses() {
     };
     frame(&mut ui,&mut state,&mut offset,20.,1.,true,false,false);
     frame(&mut ui,&mut state,&mut offset,170.,1.1,false,false,false);
-    assert_eq!(offset,0.); assert!((state.offset()-25.).abs()<0.01);
+    assert_eq!(offset,0.); assert!((state.offset()-21.).abs()<0.01);
     frame(&mut ui,&mut state,&mut offset,130.,1.2,false,false,false);
-    assert_eq!(offset,0.); assert!((state.offset()-5.).abs()<0.01);
+    assert_eq!(offset,0.); assert!((state.offset()-1.).abs()<0.01);
     frame(&mut ui,&mut state,&mut offset,100.,1.3,false,false,false);
-    assert_eq!(offset,20.); assert!(!state.armed());
+    assert_eq!(offset,28.); assert!(!state.armed());
     frame(&mut ui,&mut state,&mut offset,300.,1.4,false,false,false);
     assert_eq!(offset,0.); assert!(state.armed());
     assert!(frame(&mut ui,&mut state,&mut offset,300.,1.5,false,true,false));

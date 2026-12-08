@@ -277,12 +277,12 @@ fn imported_nested_motionlayout_scroll_handoff() {
         (state.motion_progress("motion"), state.offsets.get("nested").copied().unwrap_or(0.0))
     };
     assert_eq!(render(1.0, 180.0, true, false), (0.0, 0.0));
-    assert_eq!(render(1.1, 155.0, false, false), (0.0, 25.0));
+    assert_eq!(render(1.1, 155.0, false, false), (0.0, 17.0));
     let (progress, offset) = render(1.3, 235.0, false, false);
-    assert!((progress - 0.25).abs() < 0.001 && offset == 0.0, "handoff {progress} {offset}");
+    assert!((progress - 63.0 / 220.0).abs() < 0.001 && offset == 0.0, "handoff {progress} {offset}");
     let (progress, offset) = render(1.5, 155.0, false, false);
     assert_eq!(progress, 0.0);
-    assert!((offset - 25.0).abs() < 0.001, "return {offset}");
+    assert!((offset - 17.0).abs() < 0.001, "return {offset}");
     render(1.7, 235.0, false, false);
     render(1.85, 235.0, false, true);
     assert_eq!(render(4.0, 235.0, false, false).0, 1.0);
@@ -6004,7 +6004,7 @@ fn expandable_list_changes_during_motion_gesture() {
     ui.frame(Input { pointer: Some([300.0,155.0]), pointer_kind: bhoo::PointerKind::Touch, time: 1.1, ..Input::default() }, bounds, 0.0,
         |frame| { root.render(frame, bounds, &mut state); });
     assert_eq!(state.motion_progress("motion"),0.0);
-    assert!((state.offsets["nested"]-25.0).abs() < 0.001, "expanded list scroll {}", state.offsets["nested"]);
+    assert!((state.offsets["nested"]-17.0).abs() < 0.001, "expanded list scroll {}", state.offsets["nested"]);
     assert!(state.expandable_lists.get_mut("nested").unwrap().collapse(0));
     ui.frame(Input { pointer: Some([300.0,235.0]), pointer_kind: bhoo::PointerKind::Touch, time: 1.3, ..Input::default() }, bounds, 0.0,
         |frame| { root.render(frame, bounds, &mut state); });
@@ -6047,7 +6047,7 @@ fn horizontal_recycler_scroll_drives_motion_swipe() {
         ui.frame(Input { pointer: Some([x,180.0]), pointer_kind: bhoo::PointerKind::Touch, pressed, time, ..Input::default() }, bounds, 0.0,
             |frame| { root.render(frame, bounds, &mut touch); });
     }
-    assert!((touch.motion_progress("motion")-0.25).abs() < 0.001, "horizontal recycler touch {}", touch.motion_progress("motion"));
+    assert!((touch.motion_progress("motion")-63.0/220.0).abs() < 0.001, "horizontal recycler touch {}", touch.motion_progress("motion"));
     assert_eq!(touch.offsets["nested"],0.0);
 }
 
@@ -6079,15 +6079,15 @@ fn nested_list_view_hands_touch_and_wheel_to_motion() {
             |frame| { root.render(frame, bounds, &mut state); });
     }
     assert_eq!(state.motion_progress("motion"), 0.0);
-    assert!((state.offsets["nested"]-25.0).abs() < 0.001);
+    assert!((state.offsets["nested"]-17.0).abs() < 0.001);
     ui.frame(Input { pointer: Some([300.0,235.0]), pointer_kind: bhoo::PointerKind::Touch, time: 1.3, ..Input::default() }, bounds, 0.0,
         |frame| { root.render(frame, bounds, &mut state); });
-    assert!((state.motion_progress("motion")-0.25).abs() < 0.001, "list handoff {}", state.motion_progress("motion"));
+    assert!((state.motion_progress("motion")-63.0/220.0).abs() < 0.001, "list handoff {}", state.motion_progress("motion"));
     assert_eq!(state.offsets["nested"],0.0);
     ui.frame(Input { pointer: Some([300.0,155.0]), pointer_kind: bhoo::PointerKind::Touch, time: 1.5, ..Input::default() }, bounds, 0.0,
         |frame| { root.render(frame, bounds, &mut state); });
     assert_eq!(state.motion_progress("motion"),0.0);
-    assert!((state.offsets["nested"]-25.0).abs() < 0.001, "return to list {}", state.offsets["nested"]);
+    assert!((state.offsets["nested"]-17.0).abs() < 0.001, "return to list {}", state.offsets["nested"]);
     state.list_items.get_mut("nested").unwrap().clear();
     ui.frame(Input { pointer: Some([300.0,235.0]), pointer_kind: bhoo::PointerKind::Touch, time: 1.7, ..Input::default() }, bounds, 0.0,
         |frame| { root.render(frame, bounds, &mut state); });
@@ -6143,7 +6143,7 @@ fn nested_scroll_swipe_uses_static_descendant_transform() {
         ui.frame(Input { pointer: Some([270.0,y]), pointer_kind: bhoo::PointerKind::Touch, pressed, time, ..Input::default() }, bounds, 0.0,
             |frame| { root.render(frame, bounds, &mut touch); });
     }
-    assert!((touch.motion_progress("motion")-0.25).abs() < 0.001, "static transformed touch: {}", touch.motion_progress("motion"));
+    assert!((touch.motion_progress("motion")-63.0/220.0).abs() < 0.001, "static transformed touch: {}", touch.motion_progress("motion"));
     let mut scaled_edge = fixture::transition("nested_scroll");
     let scaled_root = wrap(scaled_edge.start, "0,0,1,2,0,center,center");
     scaled_edge.start = scaled_root; scaled_edge.scene.end = wrap(scaled_edge.scene.end, "0,0,1,2,0,center,center");
@@ -6151,18 +6151,18 @@ fn nested_scroll_swipe_uses_static_descendant_transform() {
     scaled.install_motion_transitions("motion", Box::leak(Box::new([scaled_edge])));
     scaled.set_motion_auto_transition_enabled("motion", false);
     let mut ui = Ui::default();
-    for (time,y,pressed,expected_offset) in [(1.0,205.0,true,0.0),(1.1,155.0,false,25.0),(1.3,315.0,false,0.0)] {
+    for (time,y,pressed,expected_offset) in [(1.0,205.0,true,0.0),(1.1,155.0,false,17.0),(1.3,315.0,false,0.0)] {
         ui.frame(Input { pointer: Some([300.0,y]), pointer_kind: bhoo::PointerKind::Touch, pressed, time, ..Input::default() }, bounds, 0.0,
             |frame| { scaled_root.render(frame, bounds, &mut scaled); });
         let offset = scaled.offsets.get("nested").copied().unwrap_or(0.0);
         assert!((offset-expected_offset).abs() < 0.001, "scaled offset {offset}, expected {expected_offset}");
     }
-    assert!((scaled.motion_progress("motion")-0.5).abs() < 0.001, "scaled touch handoff: {}", scaled.motion_progress("motion"));
+    assert!((scaled.motion_progress("motion")-126.0/220.0).abs() < 0.001, "scaled touch handoff: {}", scaled.motion_progress("motion"));
     ui.frame(Input { pointer: Some([300.0,155.0]), pointer_kind: bhoo::PointerKind::Touch, time: 1.5, ..Input::default() }, bounds, 0.0,
         |frame| { scaled_root.render(frame, bounds, &mut scaled); });
     assert_eq!(scaled.motion_progress("motion"), 0.0);
     let offset = scaled.offsets.get("nested").copied().unwrap_or(0.0);
-    assert!((offset-25.0).abs() < 0.001, "scaled return to scroll: {offset}");
+    assert!((offset-17.0).abs() < 0.001, "scaled return to scroll: {offset}");
 }
 
 #[test]
@@ -6199,7 +6199,7 @@ fn nested_scroll_swipe_uses_motion_transformed_viewport() {
         ui.frame(Input { pointer: Some([200.0,y]), pointer_kind: bhoo::PointerKind::Touch, pressed, time, ..Input::default() }, bounds, 0.0,
             |frame| { root.render(frame, bounds, &mut touch); });
     }
-    assert!((touch.motion_progress("motion")-0.25).abs() < 0.001, "translated touch handoff: {}", touch.motion_progress("motion"));
+    assert!((touch.motion_progress("motion")-63.0/220.0).abs() < 0.001, "translated touch handoff: {}", touch.motion_progress("motion"));
     edge.scene.property_tracks = &[MotionPropertyTrack { target: "scroll_wrapper", property: MotionProperty::Rotation,
         linear: true, keys: &[(0.0,90.0),(1.0,90.0)] }];
     let mut rotated = LayoutState::default();
@@ -6264,12 +6264,12 @@ fn nested_scroll_grandchild_hands_touch_back_and_forth() {
         (state.motion_progress("motion"), state.offsets.get("nested").copied().unwrap_or(0.0))
     };
     assert_eq!(render(1.0, 180.0, true, false), (0.0,0.0));
-    assert_eq!(render(1.1, 155.0, false, false), (0.0,25.0));
+    assert_eq!(render(1.1, 155.0, false, false), (0.0,17.0));
     let (progress, offset) = render(1.3, 235.0, false, false);
-    assert!((progress-0.25).abs() < 0.001 && offset == 0.0, "handoff {progress} {offset}");
+    assert!((progress-63.0/220.0).abs() < 0.001 && offset == 0.0, "handoff {progress} {offset}");
     let (progress, offset) = render(1.5, 155.0, false, false);
     assert_eq!(progress, 0.0);
-    assert!((offset-25.0).abs() < 0.001, "return to scroll {offset}");
+    assert!((offset-17.0).abs() < 0.001, "return to scroll {offset}");
     render(1.7, 235.0, false, false);
     render(1.85, 235.0, false, true);
     assert_eq!(render(4.0, 235.0, false, false).0, 1.0);
@@ -6350,15 +6350,15 @@ fn nested_touch_hands_off_to_motion_after_child_returns_to_top() {
         (state.motion_progress("motion"), state.offsets["nested"])
     };
     assert_eq!(render(1.0, 180.0, true, false), (0.0, 0.0));
-    assert_eq!(render(1.1, 155.0, false, false), (0.0, 25.0));
+    assert_eq!(render(1.1, 155.0, false, false), (0.0, 17.0));
     let (progress, offset) = render(1.3, 235.0, false, false);
-    assert!((progress - 0.25).abs() < 0.001);
+    assert!((progress - 63.0 / 220.0).abs() < 0.001);
     assert_eq!(offset, 0.0);
     let (progress, offset) = render(1.5, 155.0, false, false);
     assert_eq!(progress, 0.0);
-    assert!((offset - 25.0).abs() < 0.001);
+    assert!((offset - 17.0).abs() < 0.001);
     let (progress, offset) = render(1.7, 235.0, false, false);
-    assert!((progress - 0.25).abs() < 0.001);
+    assert!((progress - 63.0 / 220.0).abs() < 0.001);
     assert_eq!(offset, 0.0);
     render(1.85, 235.0, false, true);
     assert_eq!(render(4.0, 235.0, false, false).0, 1.0);

@@ -25,6 +25,14 @@ The proposed public contract should expose the value/state and action results de
 
 Interpolate label position, outline and helper appearance; typed glyphs and the caret position update immediately.
 
+`Frame::paint_text_caret` paints a 2 dp insertion caret at the end of the displayed text when focused. It blinks on a 500 ms interval, schedules the next frame with `wake_at`, and stays visible under reduced motion. Password fields pass masked text, not the password. This helper currently supports an end-of-text caret only; cursor placement, selection, composition and horizontal scrolling remain separate work. The Settings Wi-Fi password field uses it.
+
+Password-mask bullet widths use a separate font-family and weight metric, calibrated from the rendering font by the browser and GLES adapters. This prevents a per-character offset from accumulating when the bullet is narrower than the generic Unicode fallback. Other non-ASCII characters still use approximate metrics unless shaped by the backend.
+
+Settings search, Wi-Fi password, device-name and private-DNS fields and Bhoo's inline search and positioned text field share the same caret helper. Empty focused Settings fields hide their placeholder so the caret does not overlap its first glyph. Search text uses measured advances instead of a fixed width per byte. Focused fields schedule blink frames; cursor movement within a string and complex-script shaping are not yet implemented.
+
+`Frame::password_visibility_toggle` is an optional trailing eye button with caller-owned visibility state, a show/hide label, and disabled support. The Settings Wi-Fi password field starts masked, reserves space for the button, and resets visibility when leaving the page. The button changes presentation only; it does not change the password. Both states use Google's Material Symbols Outlined `visibility` and `visibility_off` icons, from the pinned Apache-2.0 [material-design-icons source](https://github.com/google/material-design-icons/tree/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/symbols/web), with assets and attribution under `assets/material-system/`.
+
 Use the shared [feedback profile](../motion.md#motion-profiles). Motion here is a Bhoo proposal, not a claim to reproduce official Material timing or physics. Functional state changes must not wait for visual completion. Reversals start from the current presented state; remove animation state when its owner disappears.
 
 **Reduced motion:** Snap to the final color/visibility state; replace spatial press/ripple effects with a static state layer.

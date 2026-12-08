@@ -7,7 +7,7 @@ const imageCaches = new WeakMap();
 const imageCacheLimit = 16 * 1024 * 1024;
 const PERSIAN_RE=/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 function takeColor(view,at){return `rgba(${view.getUint8(at)},${view.getUint8(at+1)},${view.getUint8(at+2)},${view.getUint8(at+3)/255})`;}
-export function paintPacket(ctx, engine, packet, box, clip, sansFamily = "Arial"){
+export function paintPacket(ctx, engine, packet, box, clip, sansFamily = "Arial", skipClear = false){
   const [ox,oy,w,h]=box; const embedded=true;
   const rootCtx=ctx;
   const defaultFont=embedded?`18px ${sansFamily}, "Shabnam", sans-serif`:'18px -apple-system, BlinkMacSystemFont, "Segoe UI", "Shabnam", sans-serif';
@@ -21,7 +21,7 @@ export function paintPacket(ctx, engine, packet, box, clip, sansFamily = "Arial"
   ctx.font=defaultFont;ctx.textBaseline='alphabetic';
   for(let i=0;i<count;i++){
     const tag=v.getUint32(at,true);at+=4;
-    if(tag===0){ctx.fillStyle=takeColor(v,at);at+=4;ctx.fillRect(0,0,w,h);}
+    if(tag===0){ctx.fillStyle=takeColor(v,at);at+=4;if(!skipClear)ctx.fillRect(0,0,w,h);}
     else if(tag===1){const [x,y,bw,bh]=rect(),radius=v.getFloat32(at,true);at+=4;ctx.fillStyle=takeColor(v,at);at+=4;if(bw<=0||bh<=0)continue;ctx.beginPath();ctx.roundRect(x,y,bw,bh,Math.max(0,Math.min(radius,bw/2,bh/2)));ctx.fill();}
     else if(tag===2){const [x,y,bw,bh]=rect();ctx.fillStyle=takeColor(v,at);at+=4;const label=text();renderedText.push(label);if(bw<=0||bh<=0)continue;ctx.save();ctx.beginPath();ctx.rect(x,y,bw,bh);ctx.clip();ctx.fillText(label,x+12,y+(bh-18)*.5+17);ctx.restore();}
     else if(tag===9){

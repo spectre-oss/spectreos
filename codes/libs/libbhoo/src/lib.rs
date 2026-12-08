@@ -506,6 +506,8 @@ pub struct TextMetrics {
     pub medium: [f32; 95],
     pub serif: [[f32; 95]; 2],
     pub monospace: [[f32; 95]; 2],
+    /// Normalized password-mask bullet advance, by font family and weight.
+    pub bullet: [[f32; 2]; 3],
     pub system_font: SystemFont,
     /// Baseline displacement from the center of a text line, in em units.
     pub normal_baseline_offset: f32,
@@ -518,6 +520,7 @@ impl Default for TextMetrics {
             medium: [0.55; 95],
             serif: [[0.55; 95]; 2],
             monospace: [[0.60; 95]; 2],
+            bullet: [[0.35; 2], [0.35; 2], [0.60; 2]],
             system_font: SystemFont::Default,
             normal_baseline_offset: 0.3,
             medium_baseline_offset: 0.3,
@@ -527,6 +530,10 @@ impl Default for TextMetrics {
 impl TextMetrics {
     /// Set browser-calibrated ASCII advances for a family and two weight groups.
     pub fn set_family_advance(&mut self, family: u32, code: u32, normal: f32, medium: f32) {
+        if code == '•' as u32 && family < 3 && (0.0..=2.0).contains(&normal) && (0.0..=2.0).contains(&medium) {
+            self.bullet[family as usize] = [normal, medium];
+            return;
+        }
         if !(32..127).contains(&code)
             || !(0.0..=2.0).contains(&normal)
             || !(0.0..=2.0).contains(&medium)
@@ -636,6 +643,9 @@ impl TextMetrics {
             let code = ch as usize;
             width += if wide {
                 style.size
+            } else if ch == '•' {
+                let family = match style.family { FontFamily::Serif => 1, FontFamily::Monospace => 2, _ => 0 };
+                self.bullet[family][usize::from(medium)] * style.size
             } else if (32..127).contains(&code) {
                 advances[code - 32] * style.size
             } else {

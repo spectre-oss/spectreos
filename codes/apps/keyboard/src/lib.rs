@@ -158,6 +158,8 @@ pub struct KeyboardEngine {
     pub popover: Option<AlternatePopover>,
     pub purpose: InputPurpose,
     pub adaptive_enabled: bool,
+    /// The host can render popups outside the keyboard surface above its top edge.
+    pub popup_above_surface: bool,
     pub typing_prefix: String,
     active_press: Option<ActivePress>,
     last_shift_tap: Option<f64>,
@@ -179,6 +181,7 @@ impl KeyboardEngine {
             ctrl_latched: false,
             alt_latched: false,
             emoji_open: false,
+            popup_above_surface: false,
             emoji_page: 0,
             pressed_emoji: None,
             pressed_footer: None,
@@ -376,7 +379,8 @@ impl KeyboardEngine {
                 let pop_h = (122.0 * scale).max(40.0);
                 let pop_x = (pk.face_rect.x + (pk.face_rect.width - pop_w) * 0.5)
                     .clamp(8.0 * scale, (width - pop_w - 8.0 * scale).max(8.0 * scale));
-                let pop_y = (pk.face_rect.y - pop_h - 10.0 * scale).max(4.0 * scale);
+                let desired_y = pk.face_rect.y - pop_h - 10.0 * scale;
+                let pop_y = if self.popup_above_surface { desired_y } else { desired_y.max(4.0 * scale) };
                 self.popover = Some(AlternatePopover {
                     bounds: Rect {
                         x: pop_x,
@@ -954,6 +958,25 @@ mod tests {
                 modifiers: Modifiers::default()
             }]
         );
+    }
+
+    #[test]
+    fn overlay_top_row_popup_appears_above_key() {
+        let mut eng = KeyboardEngine::new(LayoutId::Us);
+        eng.popup_above_surface = true;
+        let w = 400.0;
+        let h = eng.desired_height(w);
+        let placed = eng.placed_keys(w, h);
+        let q = ui::placed_key_for(&placed, 0, 0).unwrap().face_rect;
+        let x = q.x + q.width * 0.5;
+        let y = q.y + q.height * 0.5;
+        eng.pointer_down(x, y, w, h, 1.0);
+        eng.tick(1.4, w, h);
+        let popup = eng.popover.as_ref().unwrap().bounds;
+        assert!(popup.y + popup.height <= q.y);
+        assert!(popup.y < 0.0, "top-row popup must extend above the keyboard surface");
+        let out = eng.pointer_up(x, y, w, h, 1.45);
+        assert!(matches!(&out[..], [KeyboardOutput::CommitText { text, .. }] if text == "1"));
     }
 
     #[test]

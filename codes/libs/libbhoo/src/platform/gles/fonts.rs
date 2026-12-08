@@ -991,6 +991,7 @@ impl Renderer {
             metrics.normal[code as usize - 32] = measure(reg, ch);
             metrics.medium[code as usize - 32] = measure(med, ch);
         }
+        metrics.set_family_advance(0, '•' as u32, measure(reg, '•'), measure(med, '•'));
         for (family, advances) in [(1, &mut metrics.serif), (2, &mut metrics.monospace)] {
             for (bucket, widths) in advances.iter_mut().enumerate() {
                 let (id, _, _) =
@@ -1001,6 +1002,12 @@ impl Renderer {
                     *width = measure(face, (32 + index as u8) as char);
                 }
             }
+        }
+        for family in 1..=2 {
+            let (regular, _, _) = self.fonts.select(family, weight_bucket(400), false);
+            let (medium, _, _) = self.fonts.select(family, weight_bucket(500), false);
+            metrics.set_family_advance(family as u32, '•' as u32,
+                measure(self.fonts.face(regular), '•'), measure(self.fonts.face(medium), '•'));
         }
         metrics.normal_baseline_offset = (reg.ascent_norm + reg.descent_norm) * 0.5;
         metrics.medium_baseline_offset = (med.ascent_norm + med.descent_norm) * 0.5;

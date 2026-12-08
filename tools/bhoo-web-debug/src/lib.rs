@@ -143,6 +143,8 @@ struct DebugHost {
     keyboard_text: String,
     #[cfg(feature = "keyboard")]
     keyboard_pressed: bool,
+    #[cfg(feature = "keyboard")]
+    keyboard_overlay: bool,
 
     #[cfg(feature = "notifications")]
     notif_shell: Box<wisp::WispShell<DebugEmbeddedApps>>,
@@ -167,6 +169,23 @@ struct DebugHost {
 }
 
 impl DebugHost {
+    #[cfg(feature = "settings")]
+    fn settings_system() -> spectre_settings::SystemState {
+        #[allow(unused_mut)]
+        let mut state = spectre_settings::SystemState::default();
+        #[cfg(target_arch = "wasm32")]
+        {
+            state.wifi_available = true;
+            state.wifi_enabled = true;
+            state.wifi_simulated = true;
+            state.wifi_networks = [("Spectre Home", 92, true), ("Coffee House", 73, false), ("Guest Wi-Fi", 58, true)]
+                .into_iter().map(|(ssid, signal, secured)| spectre_settings::state::WifiNetwork {
+                    ssid: ssid.into(), signal, secured, connected: false, profile: None,
+                }).collect();
+        }
+        state
+    }
+
     fn new() -> Self {
         let apps = AppKind::all();
         let apps_json = format!(
@@ -236,7 +255,7 @@ impl DebugHost {
             #[cfg(feature = "settings")]
             settings_app: spectre_settings::SettingsApp::default(),
             #[cfg(feature = "settings")]
-            settings_sys: spectre_settings::SystemState::default(),
+            settings_sys: Self::settings_system(),
             #[cfg(feature = "settings")]
             settings_device: spectre_settings::DeviceRuntimeInfo::probe(),
             #[cfg(feature = "settings")]
@@ -250,9 +269,11 @@ impl DebugHost {
             #[cfg(feature = "keyboard")]
             keyboard: spectre_keyboard::KeyboardEngine::new(spectre_keyboard::layout::LayoutId::Us),
             #[cfg(feature = "keyboard")]
-            keyboard_text: String::from("Salam / سلام "),
+            keyboard_text: String::new(),
             #[cfg(feature = "keyboard")]
             keyboard_pressed: false,
+            #[cfg(feature = "keyboard")]
+            keyboard_overlay: false,
 
             #[cfg(feature = "notifications")]
             notif_shell: Box::default(),
@@ -348,7 +369,7 @@ impl DebugHost {
             #[cfg(feature = "settings")]
             Some(AppKind::Settings) => {
                 self.settings_app = spectre_settings::SettingsApp::default();
-                self.settings_sys = spectre_settings::SystemState::default();
+                self.settings_sys = Self::settings_system();
             }
             #[cfg(feature = "calendar")]
             Some(AppKind::Calendar) => {
@@ -600,6 +621,36 @@ pub extern "C" fn debug_adapter_focus(id: u64, focused: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_edit_buffer() -> u32 {
     HOST.with_borrow_mut(|h| h.edit_buf.as_mut_ptr() as usize as u32)
+}
+
+/// Configure the embedded keyboard's text and purpose without opening a native input.
+#[cfg(feature = "keyboard")]
+#[unsafe(no_mangle)]
+pub extern "C" fn debug_keyboard_set_text(length: u32, password: u32) {
+    HOST.with_borrow_mut(|h| {
+        let len = (length as usize).min(h.edit_buf.len());
+        if let Ok(value) = std::str::from_utf8(&h.edit_buf[..len]) {
+            h.keyboard_text = value.to_owned();
+            let purpose = if password != 0 { spectre_keyboard::InputPurpose::Password } else { spectre_keyboard::InputPurpose::Normal };
+            h.keyboard.set_input_context(Some(&h.keyboard_text), purpose);
+        }
+        h.edit_buf[..len].fill(0);
+    });
+}
+
+#[cfg(feature = "keyboard")]
+#[unsafe(no_mangle)]
+pub extern "C" fn debug_keyboard_height(width: f32, height: f32) -> f32 {
+    HOST.with_borrow(|h| h.keyboard.desired_height_for_viewport(width, height))
+}
+
+#[cfg(feature = "keyboard")]
+#[unsafe(no_mangle)]
+pub extern "C" fn debug_keyboard_overlay(enabled: u32) {
+    HOST.with_borrow_mut(|h| {
+        h.keyboard_overlay = enabled != 0;
+        h.keyboard.popup_above_surface = enabled != 0;
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -1408,10 +1459,11 @@ pub extern "C" fn debug_frame(
             #[cfg(feature = "calendar")]
             let calendar = &mut h.calendar;
             #[cfg(feature = "keyboard")]
-            let (keyboard, keyboard_text, keyboard_pressed) = (
+            let (keyboard, keyboard_text, keyboard_pressed, keyboard_overlay) = (
                 &mut h.keyboard,
                 &mut h.keyboard_text,
                 &mut h.keyboard_pressed,
+                h.keyboard_overlay,
             );
             #[cfg(feature = "notifications")]
             let (notif_shell, notif_mode, notif_next_id, notif_push_queue, notif_gmail_buf, mock_wifi) = (
@@ -1569,6 +1621,9 @@ pub extern "C" fn debug_frame(
                     };
                     match &act {
                         spectre_settings::SettingsAction::None => {}
+                        spectre_settings::SettingsAction::FocusSearch => {
+                            focus_req = spectre_settings::ID_SETTINGS_SEARCH;
+                        }
                         spectre_settings::SettingsAction::PostTestNotification { app, title, body } => {
                             let nid = alloc_notif_id();
                             settings_history.insert(
@@ -1616,6 +1671,17 @@ pub extern "C" fn debug_frame(
                             ));
                         }
                         spectre_settings::SettingsAction::JoinWifi(net, _) => {
+                            #[cfg(target_arch = "wasm32")]
+                            {
+                                for network in &mut settings_sys.wifi_networks {
+                                    network.connected = network.ssid == net.ssid;
+                                    if network.connected { network.profile = Some("simulated".into()); }
+                                }
+                                settings_sys.wifi_connected = true;
+                                settings_sys.wifi_name = net.ssid.clone();
+                                settings_sys.wifi_signal = net.signal;
+                                settings_sys.wifi_error = None;
+                            }
                             frame_bus.push(bus_event_json(
                                 "out",
                                 "dbus-call",
@@ -1851,7 +1917,6 @@ pub extern "C" fn debug_frame(
                     }
 
                     for ev in outs {
-                        frame_logs.push(format!("Keyboard::{ev:?}"));
                         match ev {
                             spectre_keyboard::KeyboardOutput::CommitText { text, .. } => {
                                 keyboard_text.push_str(&text);
@@ -1902,6 +1967,7 @@ pub extern "C" fn debug_frame(
                         }
                     }
 
+                    if !keyboard_overlay {
                     f.clear(Color(22, 23, 28, 255));
                     f.paint_rect(
                         Rect {
@@ -1929,6 +1995,7 @@ pub extern "C" fn debug_frame(
                             ..TextStyle::default()
                         },
                     );
+                    }
                     keyboard.render(kb_bounds, &mut extra_kb_cmds);
                     if let Some(deadline) = keyboard.next_timer_deadline() {
                         f.wake_at(deadline);

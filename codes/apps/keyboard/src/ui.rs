@@ -136,7 +136,7 @@ pub fn render_keyboard(
         if let Some(ref popover) = engine.popover {
             render_alternates_popover(bounds, popover, sc.glyph, commands);
         } else if let Some(pressed) = engine.pressed_key_preview(bounds.width, bounds.height) {
-            render_key_preview_bubble(bounds, &pressed.face_rect, &pressed.label, sc.glyph, commands);
+            render_key_preview_bubble(bounds, &pressed.face_rect, &pressed.label, sc.glyph, engine.popup_above_surface, commands);
         }
     }
 }
@@ -654,13 +654,15 @@ fn render_key_preview_bubble(
     key_face: &Rect,
     label: &str,
     scale: f32,
+    popup_above_surface: bool,
     commands: &mut Vec<DrawCommand>,
 ) {
     let bubble_w = (key_face.width * 1.28).max(96.0 * scale);
     let bubble_h = (key_face.height * 1.12).max(118.0 * scale);
     let bx = (bounds.x + key_face.x + (key_face.width - bubble_w) * 0.5)
         .clamp(bounds.x + 8.0 * scale, bounds.x + bounds.width - bubble_w - 8.0 * scale);
-    let by = (bounds.y + key_face.y - bubble_h - 10.0 * scale).max(bounds.y + 4.0 * scale);
+    let desired_y = bounds.y + key_face.y - bubble_h - 10.0 * scale;
+    let by = if popup_above_surface { desired_y } else { desired_y.max(bounds.y + 4.0 * scale) };
     let rect = Rect {
         x: bx,
         y: by,

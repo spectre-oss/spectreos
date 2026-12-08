@@ -184,6 +184,11 @@ pub struct ScrollPhysics {
     last_viewport: f32,
 }
 impl ScrollPhysics {
+    // ViewConfiguration's default touch slop, expressed in logical dp.
+    const TOUCH_SLOP: f32 = 8.0;
+    // User-tunable gain applied to the measured release velocity.
+    const FLING_VELOCITY_MULTIPLIER: f32 = 1.5;
+
     pub fn begin(&mut self, y: f32, time: f64) {
         self.cancel();
         self.touch = Some((y, y));
@@ -194,8 +199,16 @@ impl ScrollPhysics {
     pub fn drag(&mut self, y: f32, time: f64, max: f32, viewport: f32) {
         self.last_viewport = viewport.max(120.0);
         if let Some((origin, last)) = self.touch {
-            self.dragging |= (y - origin).abs() > 6.;
-            let delta = last - y;
+            let delta = if self.dragging {
+                last - y
+            } else {
+                let movement = origin - y;
+                if movement.abs() <= Self::TOUCH_SLOP {
+                    return;
+                }
+                self.dragging = true;
+                movement - movement.signum() * Self::TOUCH_SLOP
+            };
             if self.dragging && delta.abs() > 0.01 {
                 let dt = (time - self.sample_time).clamp(0.001, 0.15) as f32;
                 self.velocity +=
@@ -218,8 +231,16 @@ impl ScrollPhysics {
     /// the refresh parent. On reversal, consume the pull before scrolling.
     pub(crate) fn drag_with_refresh(&mut self, y: f32, time: f64, max: f32, pull: &mut f32) {
         if let Some((origin, last)) = self.touch {
-            self.dragging |= (y-origin).abs() > 6.0;
-            let mut delta = last-y;
+            let mut delta = if self.dragging {
+                last - y
+            } else {
+                let movement = origin - y;
+                if movement.abs() <= Self::TOUCH_SLOP {
+                    return;
+                }
+                self.dragging = true;
+                movement - movement.signum() * Self::TOUCH_SLOP
+            };
             if self.dragging && delta.abs() > 0.01 {
                 if delta > 0.0 && *pull > 0.0 {
                     let consumed=delta.min(*pull);
@@ -248,13 +269,14 @@ impl ScrollPhysics {
             self.velocity = 0.;
         }
         if self.velocity.abs() >= 50. {
+            let velocity = (self.velocity * Self::FLING_VELOCITY_MULTIPLIER).clamp(-8000.0, 8000.0);
             // AOSP physical coefficient at density=1: CSS/Bhoo coordinates are dp.
             let physical = 9.80665_f32 * 39.37 * 160. * 0.84;
             let friction = 0.015 * physical;
             let rate = 0.78_f32.ln() / 0.9_f32.ln();
-            let l = (0.35 * self.velocity.abs() / friction).ln();
+            let l = (0.35 * velocity.abs() / friction).ln();
             let duration = (l / (rate - 1.)).exp();
-            let distance = friction * (rate / (rate - 1.) * l).exp() * self.velocity.signum();
+            let distance = friction * (rate / (rate - 1.) * l).exp() * velocity.signum();
             self.flight = Some((time, self.offset, distance, duration));
         }
         self.last = time;
@@ -405,6 +427,56 @@ fn spline(t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_boosts_fling_without_changing_threshold_or_direction() {
+        let mut s = ScrollPhysics::default();
+        s.begin(0.0, 0.0);
+        s.velocity = 1000.0;
+        s.release(0.0, false);
+        let (_, _, distance, duration) = s.flight.unwrap();
+        let mut reference = SplineFling::default();
+        reference.start(1500.0, 0.0);
+        assert!((distance - reference.distance).abs() < 0.01);
+        assert!((duration - reference.duration).abs() < 0.001);
+        s.begin(0.0, 1.0);
+        s.velocity = 49.0;
+        s.release(1.0, false);
+        assert!(s.flight.is_none());
+    }
+    #[test]
+    fn drag_consumes_touch_slop_once_across_small_samples() {
+        let mut s = ScrollPhysics::default();
+        s.offset = 100.0;
+        s.begin(100.0, 0.0);
+        s.drag(96.0, 0.01, 1000.0, 800.0);
+        s.drag(92.0, 0.02, 1000.0, 800.0);
+        assert_eq!(s.offset, 100.0);
+        s.drag(90.0, 0.03, 1000.0, 800.0);
+        assert!((s.offset - 102.0).abs() < 0.001);
+        s.drag(85.0, 0.04, 1000.0, 800.0);
+        assert!((s.offset - 107.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn reverse_drag_and_refresh_use_same_slop() {
+        let mut s = ScrollPhysics::default();
+        s.offset = 100.0;
+        let mut pull = 0.0;
+        s.begin(100.0, 0.0);
+        s.drag_with_refresh(104.0, 0.01, 1000.0, &mut pull);
+        s.drag_with_refresh(110.0, 0.02, 1000.0, &mut pull);
+        assert!((s.offset - 98.0).abs() < 0.001);
+        assert_eq!(pull, 0.0);
+    }
+
+    #[test]
+    fn android_fling_reference_distance_and_duration() {
+        let mut f = SplineFling::default();
+        f.start(1000.0, 0.0);
+        // Android 13 OverScroller's density-independent results at 1000 dp/s.
+        assert!((f.duration - 0.555).abs() < 0.002);
+        assert!((f.distance - 194.3).abs() < 1.0);
+    }
     fn fling() -> ScrollPhysics {
         let mut s = ScrollPhysics::default();
         s.begin(500., 0.);

@@ -72,6 +72,8 @@
     "gesture",
     "check_circle",
     "devices",
-    "language"
+    "language",
+    "visibility",
+    "qr_code_2"
   ]
 }

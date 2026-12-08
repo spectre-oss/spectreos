@@ -289,7 +289,7 @@ fn touch_drag_scrolls_without_activating_an_action() {
             ..Input::default()
         },
     );
-    assert_eq!(state.scroll_offset(), 54.0);
+    assert_eq!(state.scroll_offset(), 62.0); // First 8 dp is touch slop.
     assert_eq!(
         draw(
             &mut ui,

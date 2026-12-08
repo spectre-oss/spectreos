@@ -585,7 +585,7 @@ function calibrateFonts() {
   ctx.save();
   const families = ['Arial, sans-serif', 'Georgia, serif', 'monospace'];
   for (const [family, css] of families.entries()) {
-    for (let code = 32; code < 127; code++) {
+    for (const code of [...Array.from({length: 95}, (_, i) => i + 32), 0x2022]) {
       const ch = String.fromCharCode(code);
       const weights = [400, 500, 700].map(weight => {
         ctx.font = `${weight} 100px ${css}`;
