@@ -256,3 +256,20 @@ MotionLayout spring completion follows AndroidX ConstraintLayout core `SpringSto
 ## Waft list virtualization reference
 
 The [Android XML ListView](components/android-listview.md) virtualization study consulted [Waft](https://github.com/waos-dev/waft) (Copyright 2026 The Waft Authors, MIT License) at pinned commit `326fa841190faf3fa39c0d00c323611d12593e7f` (`crates/waft-rendering/src/sliver_list.rs`, `crates/waft-rendering/src/sliver_multi_box_adaptor.rs`, and `crates/waft-widgets/src/widgets/automatic_keep_alive.rs`, local snapshot `context/waft/` with `LICENSE`). `libbhoo` implements its scratch-state reuse, Fenwick-tree lazy measurement, scroll anchoring, and selective non-default control/focus keep-alive independently without copying Waft code.
+
+## Liquid Glass UI
+
+The Liquid Glass component system in `codes/libs/libbhoo/src/systems/liquid_glass/` and supporting unclamped spring physics in `codes/libs/libbhoo/src/motion.rs` port the component behaviors, spring constants, tempo profiles, and visual tokens of [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass) by Bilal Abdullah Gürşen under the MIT License:
+
+| Field | Record |
+| --- | --- |
+| Origin | [`bilalgursen/liquid-glass`](https://github.com/bilalgursen/liquid-glass/tree/bd3f6213581817b8f376e4183882c1b5e5683b1c) at commit `bd3f6213581817b8f376e4183882c1b5e5683b1c`, `src/components/liquid-glass/` (local checkout `context/liquid-glass/`) |
+| Author | Bilal Abdullah Gürşen ([`@bilalgursen`](https://github.com/bilalgursen)) |
+| License evidence | MIT License, Copyright (c) 2026 Bilal Abdullah Gürşen; original license text preserved at [docs/liquid-glass/LICENSE](liquid-glass/LICENSE) and [docs/reference-licenses/liquid-glass/LICENSE](reference-licenses/liquid-glass/LICENSE) |
+| Destination | `codes/libs/libbhoo/src/systems/liquid_glass/` and `codes/libs/libbhoo/src/motion.rs` |
+| Changes | Independently ported to Rust for `libbhoo`'s immediate-mode `Frame` and `DrawCommand` architecture with no React, DOM, or WebGL2 dependency; all 21 components and shared primitives documented in [docs/liquid-glass/README.md](liquid-glass/README.md) |
+| Distribution | MIT copyright and permission notice preserved in [docs/liquid-glass/LICENSE](liquid-glass/LICENSE), [docs/reference-licenses/liquid-glass/LICENSE](reference-licenses/liquid-glass/LICENSE), and this record |
+
+## Metro design research (2026-12-15)
+
+The [Metro guide](metro-design-system/README.md) synthesizes Microsoft Windows Phone and Windows guidance and community references. See [source credits](metro-design-system/SOURCES.md) and [reuse boundaries](metro-design-system/LICENSES.md). No upstream assets or code are bundled in that directory.

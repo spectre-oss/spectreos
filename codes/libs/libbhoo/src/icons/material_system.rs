@@ -266,6 +266,17 @@ fn decode_msdf_entry(idx: usize) -> (u32, f32, Vec<u8>) {
         rgba[o + 1] = g_plane[i];
         rgba[o + 2] = b_plane[i];
     }
+    // The airplane SVG is symmetric. The generated left wing has stray
+    // distance values that become visible after bilinear filtering. Mirror
+    // the clean half once, before both GPU upload and CPU rasterization.
+    if idx == SystemIcon::Airplane.mask_index() {
+        for row in rgba.chunks_exact_mut(size as usize * 4) {
+            let (left, right) = row.split_at_mut(size as usize / 2 * 4);
+            for (dst, src) in left.chunks_exact_mut(4).zip(right.rchunks_exact(4)) {
+                dst.copy_from_slice(src);
+            }
+        }
+    }
     (size, px_range, rgba)
 }
 

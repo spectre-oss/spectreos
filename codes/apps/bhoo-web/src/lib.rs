@@ -7,6 +7,7 @@ mod android_material_divider;
 mod contacts_demo;
 mod gallery;
 mod gmail_demo;
+mod liquid_glass_demo;
 mod onepage;
 mod showcase;
 use bhoo::*;
@@ -57,6 +58,7 @@ struct Demo {
     gmail_demo: gmail_demo::GmailDemo,
     contacts_demo: contacts_demo::ContactsDemo,
     launcher_demo: wisp::WispShell<DemoEmbeddedApps>,
+    liquid_glass_demo: liquid_glass_demo::LiquidGlassDemo,
     android_apps: android_apps::AndroidApps,
     app_snapshot: Vec<u8>,
     app_restore: Vec<u8>,
@@ -456,7 +458,7 @@ pub extern "C" fn bhoo_frame(
             time,
             ..Input::default()
         };
-        let bounds = if matches!(scene, 10006 | 10007 | 10008 | 10009) || (10010..=10013).contains(&scene) {
+        let bounds = if matches!(scene, 10006 | 10007 | 10008 | 10009 | 10014) || (10010..=10013).contains(&scene) {
             Rect {
                 x: 0.,
                 y: 0.,
@@ -486,6 +488,13 @@ pub extern "C" fn bhoo_frame(
             5 => ButtonVariant::Elevated,
             _ => ButtonVariant::Neutral,
         };
+        if scene == 10014 {
+            demo.ui.theme = if demo.liquid_glass_demo.dark {
+                Theme::default()
+            } else {
+                Theme::light()
+            };
+        }
         let Demo {
             ui,
             gallery,
@@ -507,6 +516,7 @@ pub extern "C" fn bhoo_frame(
             gmail_demo,
             contacts_demo,
             launcher_demo,
+            liquid_glass_demo,
             android_apps,
             ..
         } = demo;
@@ -897,6 +907,7 @@ pub extern "C" fn bhoo_frame(
                 10007 => gmail_demo.show(f, width, height, &mut gallery.text),
                 10008 => contacts_demo.show(f, width, height),
                 10009 => launcher_demo.show(f, width, height, input, &mut gallery.text),
+                10014 => liquid_glass_demo.show(f, width, height, input),
                 10010..=10013 => {
                     android_apps.show(f, width, height, (scene - 10010) as usize);
                     gallery

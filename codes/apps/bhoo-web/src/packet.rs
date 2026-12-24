@@ -266,6 +266,121 @@ pub(super) fn encode(ui: &Ui, commands: &[DrawCommand], packet: &mut Vec<u8>, sc
                 f32v(packet, *radius);
             }
             DrawCommand::PopLayer => u32v(packet, 23),
+            DrawCommand::GlassLens(lens) => {
+                u32v(packet, 26);
+                rect(packet, lens.bounds);
+                for v in lens.corners { f32v(packet, v); }
+                let has_blob_mat = lens.blob_material.is_some();
+                let has_extras = (lens.frost_edge - 1.0).abs() > 1e-4
+                    || lens.glow_halo[0] > 0.5
+                    || (lens.glow_blob - 1.0).abs() > 1e-4;
+                u32v(
+                    packet,
+                    u32::from(lens.textured)
+                        | (u32::from(lens.shadow_flush) << 1)
+                        | (u32::from(lens.droplet_count.min(4)) << 2)
+                        | (u32::from(has_blob_mat) << 5)
+                        | (u32::from(lens.radial_bend) << 6)
+                        | (u32::from(has_extras) << 7),
+                );
+                color(packet, lens.color);
+                color(packet, lens.surface);
+                color(packet, lens.border);
+                for v in [
+                    lens.border_width,
+                    lens.border_alpha,
+                    lens.edge_clear,
+                    lens.strength,
+                    lens.refract,
+                    lens.magnify,
+                    lens.dispersion,
+                    lens.blur_center,
+                    lens.blur_edge,
+                    lens.frost,
+                    lens.frost_blur,
+                    lens.frost_mix,
+                    lens.bevel,
+                    lens.band,
+                    lens.shadow,
+                    lens.shadow_softness,
+                    lens.shadow_offset,
+                    lens.rim,
+                    lens.caustic,
+                    lens.inner,
+                    lens.reflection,
+                    lens.fresnel,
+                    lens.saturation,
+                    lens.bend_curve,
+                    lens.bend_depth,
+                    lens.body_x,
+                    lens.droplet[0],
+                    lens.droplet[1],
+                    lens.droplet[2],
+                    lens.blob[0],
+                    lens.blob[1],
+                    lens.blob[2],
+                    lens.blob[3],
+                    lens.blob[4],
+                    lens.blob[5],
+                    lens.blob_neck[0],
+                    lens.blob_neck[1],
+                    lens.light_dir[0],
+                    lens.light_dir[1],
+                    lens.light_mix,
+                    lens.glow[0],
+                    lens.glow[1],
+                    lens.glow[2],
+                    lens.glow[3],
+                    lens.pointer_light[0],
+                    lens.pointer_light[1],
+                    lens.pointer_light[2],
+                    lens.pointer_light[3],
+                ] {
+                    f32v(packet, v);
+                }
+                for d in &lens.droplets[..usize::from(lens.droplet_count.min(4))] {
+                    for v in *d {
+                        f32v(packet, v);
+                    }
+                }
+                if let Some(bm) = lens.blob_material {
+                    color(packet, bm.color);
+                    for v in [
+                        bm.frost,
+                        bm.blur,
+                        bm.bend_curve,
+                        bm.bend_depth,
+                        bm.border_width,
+                        bm.border_alpha,
+                        bm.border_shade,
+                        bm.saturation,
+                        bm.fade_amount,
+                        bm.fade_reach,
+                    ] {
+                        f32v(packet, v);
+                    }
+                }
+                if has_extras {
+                    for v in [
+                        lens.frost_edge,
+                        lens.glow_halo[0],
+                        lens.glow_halo[1],
+                        lens.glow_blob,
+                    ] {
+                        f32v(packet, v);
+                    }
+                }
+            }
+            DrawCommand::WaveSweep(wave) => {
+                u32v(packet, 27);
+                rect(packet, wave.bounds);
+                rect(packet, wave.source);
+                u32v(packet, u32::from(wave.from));
+                f32v(packet, wave.progress);
+                for c in wave.palette {
+                    color(packet, c);
+                }
+            }
             _ => panic!("Bhoo web packet does not support this native drawing command"),
         }
     }

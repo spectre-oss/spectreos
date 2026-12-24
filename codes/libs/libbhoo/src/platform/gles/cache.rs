@@ -1,10 +1,7 @@
 use super::{BatchKind, Renderer, Result, commands::split_rounded_regions, geometry::PlanarTransform};
-use crate::{Color, DrawCommand, Rect};
+use crate::{Color, DrawCommand, Rect, fast_hash::FastHasher};
 use glow::HasContext;
-use std::{
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
-};
+use std::hash::{Hash, Hasher};
 
 pub(super) const MAX_CACHED_LAYERS: usize = 12;
 
@@ -27,19 +24,19 @@ pub(super) struct CachedLayer {
 }
 
 #[inline]
-fn hash_f32(h: &mut DefaultHasher, v: f32) {
+fn hash_f32(h: &mut FastHasher, v: f32) {
     let bits = if v == 0.0 { 0u32 } else { v.to_bits() };
-    bits.hash(h);
+    h.write_u32(bits);
 }
 
 #[inline]
-fn hash_rel_f32(h: &mut DefaultHasher, v: f32, base: f32) {
+fn hash_rel_f32(h: &mut FastHasher, v: f32, base: f32) {
     let q = ((v - base) * 64.0).round() as i32;
-    q.hash(h);
+    h.write_i32(q);
 }
 
 #[inline]
-fn hash_rect(h: &mut DefaultHasher, r: Rect, rel_origin: Option<[f32; 2]>) {
+fn hash_rect(h: &mut FastHasher, r: Rect, rel_origin: Option<[f32; 2]>) {
     if let Some([ox, oy]) = rel_origin {
         hash_rel_f32(h, r.x, ox);
         hash_rel_f32(h, r.y, oy);
@@ -52,8 +49,8 @@ fn hash_rect(h: &mut DefaultHasher, r: Rect, rel_origin: Option<[f32; 2]>) {
 }
 
 #[inline]
-fn hash_color(h: &mut DefaultHasher, c: Color) {
-    [c.0, c.1, c.2, c.3].hash(h);
+fn hash_color(h: &mut FastHasher, c: Color) {
+    h.write_u32(u32::from_ne_bytes([c.0, c.1, c.2, c.3]));
 }
 
 /// Find the index of the matching `PopLayer` for a `PushLayer` / `PushRoundedLayer` at `start`.
@@ -135,7 +132,7 @@ pub(super) fn hash_layer_commands(
     bounds: Rect,
     scale: f32,
 ) -> Option<u64> {
-    let mut h = DefaultHasher::new();
+    let mut h = FastHasher::new();
     inner.len().hash(&mut h);
     hash_f32(&mut h, scale);
     hash_f32(&mut h, bounds.width);
@@ -152,7 +149,9 @@ pub(super) fn hash_layer_commands(
             }
             DrawCommand::PushLayer { .. }
             | DrawCommand::PushRoundedLayer { .. }
-            | DrawCommand::PopLayer => return None,
+            | DrawCommand::PopLayer
+            | DrawCommand::GlassLens(_)
+            | DrawCommand::WaveSweep(_) => return None,
             DrawCommand::PushScaleY { origin: o, scale: s } => {
                 if transform_depth == 0 {
                     return None;
@@ -410,7 +409,7 @@ impl Renderer {
         height: u32,
         opaque: bool,
     ) -> Result<usize> {
-        // Evict LRU entry if pool is full.
+        // Evict LRU entry if pool is full; reuse its FBO & texture when dimensions match.
         if self.cached_layers.len() >= MAX_CACHED_LAYERS
             && let Some((evict_idx, _)) = self
                 .cached_layers
@@ -418,6 +417,15 @@ impl Renderer {
                 .enumerate()
                 .min_by_key(|(_, e)| e.last_frame)
         {
+            if self.cached_layers[evict_idx].width == width
+                && self.cached_layers[evict_idx].height == height
+            {
+                let slot = &mut self.cached_layers[evict_idx];
+                slot.key = key;
+                slot.opaque = opaque;
+                slot.last_frame = self.frame_counter;
+                return Ok(evict_idx);
+            }
             let old = self.cached_layers.swap_remove(evict_idx);
             // SAFETY: GLES context is current.
             unsafe {
@@ -629,6 +637,8 @@ impl Renderer {
             self.flush_vertices(final_scissor, [pw, ph], scale)
         } else {
             self.vertices.clear();
+            self.instances.clear();
+            self.mesh_verts.clear();
             Ok(())
         };
 
@@ -719,6 +729,7 @@ impl Renderer {
         };
 
         // SAFETY: GLES context is current; bind cached layer texture on TEXTURE1.
+        self.tex1_external = true;
         unsafe {
             self.gl.active_texture(glow::TEXTURE1);
             self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
@@ -752,12 +763,14 @@ impl Renderer {
         self.transform = PlanarTransform::IDENTITY;
         self.local_clip = None;
 
+        let min_split = self.split_rounded_min_area(opaque);
         let flush_result = if r_screen > 0.0
-            && let Some((flats, corners)) = split_rounded_regions(screen_bounds, r_screen, scale)
+            && let Some((flats, corners)) =
+                split_rounded_regions(screen_bounds, r_screen, scale, min_split)
         {
             let mut res = Ok(());
             if flats.iter().any(|&f_rect| self.is_rect_visible(f_rect)) {
-                self.batch_kind = flat_kind;
+                self.set_direct_batch(flat_kind);
                 for f_rect in flats {
                     if self.is_rect_visible(f_rect) {
                         self.quad_sub(screen_bounds, f_rect, uv, white, 0.0, -0.25);
@@ -766,7 +779,7 @@ impl Renderer {
                 res = self.flush_vertices(None, size, scale);
             }
             if res.is_ok() && corners.iter().any(|&c_rect| self.is_rect_visible(c_rect)) {
-                self.batch_kind = BatchKind::RoundedImage;
+                self.set_direct_batch(BatchKind::RoundedImage);
                 for c_rect in corners {
                     if self.is_rect_visible(c_rect) {
                         self.quad_sub(screen_bounds, c_rect, uv, white, r_screen, -0.25);
@@ -776,11 +789,11 @@ impl Renderer {
             }
             res
         } else {
-            self.batch_kind = if r_screen > 0.0 {
+            self.set_direct_batch(if r_screen > 0.0 {
                 BatchKind::RoundedImage
             } else {
                 flat_kind
-            };
+            });
             self.quad(screen_bounds, uv, white, r_screen, -0.25);
             self.flush_vertices(None, size, scale)
         };
@@ -789,6 +802,7 @@ impl Renderer {
         self.local_clip = saved_local_clip;
 
         // SAFETY: restore shared image atlas on TEXTURE1.
+        self.tex1_external = false;
         unsafe {
             self.gl.active_texture(glow::TEXTURE1);
             self.gl

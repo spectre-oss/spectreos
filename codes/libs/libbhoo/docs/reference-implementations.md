@@ -26,6 +26,10 @@ Waft is available in the ignored [local context checkout](../../../../context/wa
 - [Tweens](https://github.com/waos-dev/waft/blob/326fa841190faf3fa39c0d00c323611d12593e7f/crates/waft-animation/src/tween.rs) and [curves](https://github.com/waos-dev/waft/blob/326fa841190faf3fa39c0d00c323611d12593e7f/crates/waft-animation/src/curves.rs) for separating the clock, easing, and property sampling.
 - [Android MotionLayout](https://developer.android.com/develop/ui/views/animations/motionlayout) and [MotionScene](https://developer.android.com/training/constraint-layout/motionlayout/ref/motionscene) define the XML and Android interaction behavior.
 
+## Liquid Glass UI reference
+
+[Liquid Glass UI](https://github.com/bilalgursen/liquid-glass) by Bilal Abdullah Gürşen is available in the ignored [local context checkout](../../../../context/liquid-glass) at [revision `bd3f6213581817b8f376e4183882c1b5e5683b1c`](https://github.com/bilalgursen/liquid-glass/tree/bd3f6213581817b8f376e4183882c1b5e5683b1c). The upstream project declares [MIT](reference-licenses/liquid-glass/LICENSE). See [docs/liquid-glass/README.md](liquid-glass/README.md) for the full 21-component catalog and `systems::liquid_glass` mapping.
+
 ## Per-component source index
 
 Each component's own document includes pinned source and local download links. Desktop entries link related building blocks where available; they do not claim an equivalent complete Material implementation. An unmatched entry remains explicitly unverified.

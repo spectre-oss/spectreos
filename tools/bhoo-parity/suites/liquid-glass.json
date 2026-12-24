@@ -1,0 +1,261 @@
+{
+  "name": "Liquid Glass — Full 21-Component Parity Suite (libbhoo vs context/liquid-glass)",
+  "outDir": "dist/bhoo/parity/liquid-glass-all21",
+  "defaults": {
+    "width": 520,
+    "height": 420,
+    "dpr": 1,
+    "deterministicFps": 15,
+    "maxFrames": 24,
+    "cols": 6,
+    "preActionWaitMs": 66,
+    "postActionWaitMs": 500,
+    "pixelThreshold": 6,
+    "maxRoiChangedPct": 8.0,
+    "maxRoiWorstPct": 18.0,
+    "maxRoiMae": 4.5,
+    "minRoiSsim": 0.90,
+    "maxLumaBias": 5.0,
+    "minMotionCorrelation": 0.75,
+    "minShapeCorrelation": 0.80,
+    "maxMotionLagFrames": 2
+  },
+  "scenarios": [
+    {
+      "id": "00-button",
+      "name": "GlassButton — Play Press & Release",
+      "ref": "http://127.0.0.1:8787/?theirs=0",
+      "ours": "http://127.0.0.1:8787/?ours=0",
+      "actions": [
+        { "type": "press", "cx": 0, "cy": 0, "holdMs": 200 }
+      ]
+    },
+    {
+      "id": "01-action-button",
+      "name": "GlassActionButton — Deploy Merge & Blue Wave",
+      "ref": "http://127.0.0.1:8787/?theirs=1",
+      "ours": "http://127.0.0.1:8787/?ours=1",
+      "postActionWaitMs": 1800,
+      "maxFrames": 30,
+      "actions": [
+        { "type": "click", "cx": -12, "cy": -22, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "02-tabs",
+      "name": "GlassTabs — Travelling Lens & Number Roll",
+      "ref": "http://127.0.0.1:8787/?theirs=2",
+      "ours": "http://127.0.0.1:8787/?ours=2",
+      "postActionWaitMs": 650,
+      "actions": [
+        { "type": "click", "label": "Month", "cx": 42, "cy": 76, "holdMs": 60 }
+      ]
+    },
+    {
+      "id": "03-badge",
+      "name": "GlassBadge — Corner Marquee Flow",
+      "ref": "http://127.0.0.1:8787/?theirs=3",
+      "ours": "http://127.0.0.1:8787/?ours=3",
+      "postActionWaitMs": 600,
+      "actions": [
+        { "type": "move", "cx": 0, "cy": 0, "steps": 4 }
+      ]
+    },
+    {
+      "id": "04-slide",
+      "name": "GlassSlideToConfirm — Drag, Collapse & Spinner",
+      "ref": "http://127.0.0.1:8787/?theirs=4",
+      "ours": "http://127.0.0.1:8787/?ours=4",
+      "postActionWaitMs": 1100,
+      "maxFrames": 27,
+      "actions": [
+        { "type": "drag", "from": { "cx": -80, "cy": 0 }, "to": { "cx": 115, "cy": 0 }, "durationMs": 450, "steps": 14 }
+      ]
+    },
+    {
+      "id": "05-card",
+      "name": "GlassCard — Live Refracting Marquee Cards",
+      "ref": "http://127.0.0.1:8787/?theirs=5",
+      "ours": "http://127.0.0.1:8787/?ours=5",
+      "postActionWaitMs": 600,
+      "maxFrames": 12,
+      "actions": []
+    },
+    {
+      "id": "06-button-group",
+      "name": "GlassButtonGroup — Wide Bar & Growing More Menu",
+      "ref": "http://127.0.0.1:8787/?theirs=6",
+      "ours": "http://127.0.0.1:8787/?ours=6",
+      "width": 520,
+      "height": 480,
+      "postActionWaitMs": 700,
+      "actions": [
+        { "type": "click", "label": "More", "cx": 154, "cy": 0, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "07-dropdown",
+      "name": "GlassDropdownMenu — Centered Morph Unfold",
+      "ref": "http://127.0.0.1:8787/?theirs=7",
+      "ours": "http://127.0.0.1:8787/?ours=7",
+      "width": 480,
+      "height": 560,
+      "postActionWaitMs": 650,
+      "actions": [
+        { "type": "click", "label": "Options", "cx": 0, "cy": 0, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "08-popover",
+      "name": "GlassPopover — Centered Morph & Pills",
+      "ref": "http://127.0.0.1:8787/?theirs=8",
+      "ours": "http://127.0.0.1:8787/?ours=8",
+      "width": 480,
+      "height": 560,
+      "postActionWaitMs": 650,
+      "actions": [
+        { "type": "click", "label": "Remind me", "cx": 0, "cy": 0, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "09-menu",
+      "name": "GlassMenu — Directional Growing Menu",
+      "ref": "http://127.0.0.1:8787/?theirs=9",
+      "ours": "http://127.0.0.1:8787/?ours=9",
+      "width": 480,
+      "height": 560,
+      "postActionWaitMs": 650,
+      "actions": [
+        { "type": "click", "label": "More", "cx": 0, "cy": 0, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "10-dialog",
+      "name": "GlassDialog — Frosted Modal Rise & Cancel Close",
+      "ref": "http://127.0.0.1:8787/?theirs=10",
+      "ours": "http://127.0.0.1:8787/?ours=10",
+      "width": 520,
+      "height": 520,
+      "postActionWaitMs": 320,
+      "actions": [
+        { "type": "click", "label": "Spring launch", "cx": 0, "cy": 0, "holdMs": 70 },
+        { "type": "wait", "ms": 480 },
+        { "type": "click", "x": 150, "y": 334, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "11-accordion",
+      "name": "GlassAccordion — Pill Expand & Nav Controls",
+      "ref": "http://127.0.0.1:8787/?theirs=11",
+      "ours": "http://127.0.0.1:8787/?ours=11",
+      "width": 520,
+      "height": 560,
+      "postActionWaitMs": 650,
+      "actions": [
+        { "type": "click", "label": "Shahada", "cx": -120, "cy": -135, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "12-toast",
+      "name": "GlassToast — Notify & Toast Arrive",
+      "ref": "http://127.0.0.1:8787/?theirs=12",
+      "ours": "http://127.0.0.1:8787/?ours=12",
+      "width": 520,
+      "height": 480,
+      "postActionWaitMs": 650,
+      "actions": [
+        { "type": "click", "label": "Notify", "cx": 0, "cy": 0, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "13-date-reel",
+      "name": "GlassDateReel — Overdrag & Spring Return",
+      "ref": "http://127.0.0.1:8787/?theirs=13",
+      "ours": "http://127.0.0.1:8787/?ours=13",
+      "width": 520,
+      "height": 480,
+      "postActionWaitMs": 650,
+      "actions": [
+        { "type": "drag", "from": { "cx": 115, "cy": -20 }, "to": { "cx": 115, "cy": 75 }, "durationMs": 320, "steps": 12 }
+      ]
+    },
+    {
+      "id": "14-sweep",
+      "name": "GlassSweep — Pay Now & Green Ring Wave",
+      "ref": "http://127.0.0.1:8787/?theirs=14",
+      "ours": "http://127.0.0.1:8787/?ours=14",
+      "width": 520,
+      "height": 480,
+      "postActionWaitMs": 1400,
+      "actions": [
+        { "type": "click", "label": "Pay now", "cx": 0, "cy": 0, "holdMs": 80 }
+      ]
+    },
+    {
+      "id": "15-slider",
+      "name": "GlassRangeSlider — Thumb Drag & Magnifier",
+      "ref": "http://127.0.0.1:8787/?theirs=15",
+      "ours": "http://127.0.0.1:8787/?ours=15",
+      "postActionWaitMs": 550,
+      "actions": [
+        { "type": "drag", "from": { "cx": -32, "cy": 14 }, "to": { "cx": 75, "cy": 14 }, "durationMs": 320, "steps": 12 }
+      ]
+    },
+    {
+      "id": "16-switch",
+      "name": "GlassSwitch — Knob Travel & Lens Press",
+      "ref": "http://127.0.0.1:8787/?theirs=16",
+      "ours": "http://127.0.0.1:8787/?ours=16",
+      "postActionWaitMs": 550,
+      "actions": [
+        { "type": "click", "cx": -60, "cy": 0, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "17-checkbox",
+      "name": "GlassCheckbox — Square & Circle Toggle",
+      "ref": "http://127.0.0.1:8787/?theirs=17",
+      "ours": "http://127.0.0.1:8787/?ours=17",
+      "postActionWaitMs": 550,
+      "actions": [
+        { "type": "click", "cx": -69, "cy": -19, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "18-search",
+      "name": "GlassSearch — Dark Clear Field Focus",
+      "ref": "http://127.0.0.1:8787/?theirs=18",
+      "ours": "http://127.0.0.1:8787/?ours=18",
+      "width": 520,
+      "height": 480,
+      "postActionWaitMs": 650,
+      "actions": [
+        { "type": "click", "cx": 0, "cy": 0, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "19-input",
+      "name": "GlassInput — Validation Shake & Error Pill",
+      "ref": "http://127.0.0.1:8787/?theirs=19",
+      "ours": "http://127.0.0.1:8787/?ours=19",
+      "width": 520,
+      "height": 480,
+      "postActionWaitMs": 650,
+      "actions": [
+        { "type": "click", "label": "Subscribe", "cx": 0, "cy": 32, "holdMs": 70 }
+      ]
+    },
+    {
+      "id": "20-select",
+      "name": "GlassSelect — Gooey Stretch & Staggered List",
+      "ref": "http://127.0.0.1:8787/?theirs=20",
+      "ours": "http://127.0.0.1:8787/?ours=20",
+      "width": 520,
+      "height": 480,
+      "postActionWaitMs": 750,
+      "actions": [
+        { "type": "click", "label": "Choose a speed", "cx": 0, "cy": 0, "holdMs": 70 }
+      ]
+    }
+  ]
+}

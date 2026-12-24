@@ -1,0 +1,12 @@
+{
+  "title": "Slide to Confirm motion",
+  "component": "liquid-glass-slide-to-confirm",
+  "purpose": "Review the Sending, Sent and reset animations for the XL Send control.",
+  "changes": "The track retracts around the end thumb, which shows a spinner and then a check. On reset the track opens before the thumb returns.",
+  "steps": ["Drag the white thumb to the right and release.", "Watch Sending and Sent, then wait for the control to reset.", "Choose OK or Reject and describe any mismatch."],
+  "expected": "The thumb stays visible at the right while the track contracts. A check replaces the spinner. The track reopens before the thumb returns.",
+  "limits": "Reviews completion and reset. Exact optics, drag membrane and shimmer are outside this review.",
+  "documentation": "codes/libs/libbhoo/docs/components/liquid-glass-slide-to-confirm.md",
+  "references": [{"url":"https://github.com/bilalgursen/liquid-glass/blob/bd3f6213581817b8f376e4183882c1b5e5683b1c/src/components/liquid-glass/glass-slide-to-confirm.tsx","local":"context/liquid-glass/src/components/liquid-glass/glass-slide-to-confirm.tsx","license":"MIT","scope":"Track collapse, spinner, check morph and reset sequencing."}],
+  "validation": ["The Rust interaction regression passed for early release and confirmation."]
+}

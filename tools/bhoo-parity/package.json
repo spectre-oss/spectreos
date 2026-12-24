@@ -1,0 +1,13 @@
+{
+  "name": "bhoo-parity",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Frame-by-frame video & website sprite extractor, headless background renderer, pixel/motion comparator, and interaction parity verifier for libbhoo.",
+  "bin": {
+    "bhoo-parity": "./cli.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.52.0"
+  }
+}

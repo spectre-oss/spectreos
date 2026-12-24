@@ -1,8 +1,7 @@
 //! Independently implemented bounded ink feedback, based on Material Web's pinned
 //! ripple timing/geometry constants (Copyright 2022 Google LLC, Apache-2.0).
 //! See THIRD_PARTY_NOTICES.md. No JavaScript, tasks, textures or per-ripple timers.
-use crate::RippleStyle;
-use std::collections::HashMap;
+use crate::{RippleStyle, fast_hash::FastHashMap};
 
 pub(crate) const GROW: f64 = 0.450;
 pub(crate) const MIN_PRESS: f64 = 0.225;
@@ -27,7 +26,7 @@ pub(crate) struct Sample {
 }
 #[derive(Default)]
 pub(crate) struct Ripples {
-    inks: HashMap<(u64, u32), Ink>,
+    inks: FastHashMap<(u64, u32), Ink>,
     epoch: u64,
 }
 impl Ripples {
@@ -38,14 +37,20 @@ impl Ripples {
         self.epoch = self.epoch.wrapping_add(1);
     }
     pub fn finish(&mut self) {
-        let epoch = self.epoch;
-        self.inks.retain(|_, ink| ink.seen == epoch);
+        if !self.inks.is_empty() {
+            let epoch = self.epoch;
+            self.inks.retain(|_, ink| ink.seen == epoch);
+        }
     }
     pub fn clear(&mut self, id: (u64, u32)) {
-        self.inks.remove(&id);
+        if !self.inks.is_empty() {
+            self.inks.remove(&id);
+        }
     }
     pub fn cancel_pending(&mut self, id: (u64, u32), time: f64) {
-        if self.inks.get(&id).is_some_and(|ink| time < ink.start) {
+        if !self.inks.is_empty()
+            && self.inks.get(&id).is_some_and(|ink| time < ink.start)
+        {
             self.inks.remove(&id);
         }
     }
@@ -79,24 +84,26 @@ impl Ripples {
         touch: bool,
         style: RippleStyle,
     ) -> Option<Sample> {
-        if let Some(origin) = start
-            && (self.inks.len() < 1024 || self.inks.contains_key(&id))
-        {
-            self.inks.insert(
-                id,
-                Ink {
-                    start: time
-                        + if touch && style == RippleStyle::MaterialWeb {
-                            0.150
-                        } else {
-                            0.0
-                        },
-                    release: None,
-                    origin,
-                    seen: self.epoch,
-                    style,
-                },
-            );
+        if let Some(origin) = start {
+            if self.inks.len() < 1024 || self.inks.contains_key(&id) {
+                self.inks.insert(
+                    id,
+                    Ink {
+                        start: time
+                            + if touch && style == RippleStyle::MaterialWeb {
+                                0.150
+                            } else {
+                                0.0
+                            },
+                        release: None,
+                        origin,
+                        seen: self.epoch,
+                        style,
+                    },
+                );
+            }
+        } else if self.inks.is_empty() {
+            return None;
         }
         let ink = self.inks.get_mut(&id)?;
         ink.seen = self.epoch;

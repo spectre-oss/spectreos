@@ -8,8 +8,7 @@
 //!   `HctSolver.java`, `CorePalette.java`, `Scheme.java`, `MaterialDynamicColors.java`
 //!   (Copyright 2021–2022 The Android Open Source Project, Apache-2.0)
 //! See `docs/licenses-and-attribution.md`.
-use crate::{Color, Theme};
-use std::collections::HashMap;
+use crate::{Color, Theme, fast_hash::FastHashMap};
 use std::f64::consts::PI;
 use std::sync::OnceLock;
 
@@ -70,13 +69,13 @@ const Y_FROM_LINRGB: [f64; 3] = [0.2126, 0.7152, 0.0722];
 struct ViewingConditions {
     aw: f64,
     nbb: f64,
-    ncb: f64,
-    c: f64,
-    nc: f64,
-    n: f64,
     rgb_d: [f64; 3],
-    fl: f64,
-    z: f64,
+    fl_div_100: f64,
+    c_z: f64,
+    inv_c_z: f64,
+    alpha_coeff: f64,
+    inv_alpha_coeff: f64,
+    p1_coeff: f64,
 }
 
 fn default_viewing_conditions() -> &'static ViewingConditions {
@@ -119,16 +118,18 @@ fn default_viewing_conditions() -> &'static ViewingConditions {
             400.0 * raf[2] / (raf[2] + 27.13),
         ];
         let aw = (2.0 * ra[0] + ra[1] + 0.05 * ra[2]) * nbb;
+        let c_z = c * z;
+        let alpha_coeff = (1.64 - 0.29_f64.powf(n)).powf(0.73);
         ViewingConditions {
             aw,
             nbb,
-            ncb,
-            c,
-            nc,
-            n,
             rgb_d,
-            fl,
-            z,
+            fl_div_100: fl / 100.0,
+            c_z,
+            inv_c_z: 1.0 / c_z,
+            alpha_coeff,
+            inv_alpha_coeff: 1.0 / alpha_coeff,
+            p1_coeff: (50000.0 / 13.0) * nc * ncb,
         }
     })
 }
@@ -143,9 +144,28 @@ fn linearized_f64(channel: f64) -> f64 {
     }
 }
 
+fn linearized_lut() -> &'static [f64; 256] {
+    static LUT: OnceLock<[f64; 256]> = OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| linearized_f64(i as f64)))
+}
+
+fn mid_linearized_lut() -> &'static [f64; 256] {
+    static LUT: OnceLock<[f64; 256]> = OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| linearized_f64(i as f64 + 0.5)))
+}
+
 #[inline]
 fn linearized(channel: u8) -> f64 {
-    linearized_f64(channel as f64)
+    linearized_lut()[channel as usize]
+}
+
+#[inline]
+fn linearized_mid(plane: i32) -> f64 {
+    if (0..256).contains(&plane) {
+        mid_linearized_lut()[plane as usize]
+    } else {
+        linearized_f64(plane as f64 + 0.5)
+    }
 }
 
 #[inline]
@@ -237,9 +257,9 @@ pub fn hct_from_rgb(color: Color) -> (f64, f64, f64) {
     let gd = vc.rgb_d[1] * gt;
     let bd = vc.rgb_d[2] * bt;
 
-    let raf = (vc.fl * rd.abs() / 100.0).powf(0.42);
-    let gaf = (vc.fl * gd.abs() / 100.0).powf(0.42);
-    let baf = (vc.fl * bd.abs() / 100.0).powf(0.42);
+    let raf = (vc.fl_div_100 * rd.abs()).powf(0.42);
+    let gaf = (vc.fl_div_100 * gd.abs()).powf(0.42);
+    let baf = (vc.fl_div_100 * bd.abs()).powf(0.42);
     let ra = signum_zero(rd) * 400.0 * raf / (raf + 27.13);
     let ga = signum_zero(gd) * 400.0 * gaf / (gaf + 27.13);
     let ba = signum_zero(bd) * 400.0 * baf / (baf + 27.13);
@@ -256,13 +276,13 @@ pub fn hct_from_rgb(color: Color) -> (f64, f64, f64) {
     let j = if ac <= 0.0 {
         0.0
     } else {
-        100.0 * (ac / vc.aw).powf(vc.c * vc.z)
+        100.0 * (ac / vc.aw).powf(vc.c_z)
     };
     let hue_prime = if hue < 20.14 { hue + 360.0 } else { hue };
     let e_hue = 0.25 * ((hue_prime.to_radians() + 2.0).cos() + 3.8);
-    let p1 = (50000.0 / 13.0) * e_hue * vc.nc * vc.ncb;
+    let p1 = e_hue * vc.p1_coeff;
     let t = p1 * a.hypot(b) / (u + 0.305);
-    let alpha = (1.64 - 0.29_f64.powf(vc.n)).powf(0.73) * t.powf(0.9);
+    let alpha = vc.alpha_coeff * t.powf(0.9);
     let chroma = alpha * (j / 100.0).sqrt();
     let tone = 116.0 * lab_f(y / 100.0) - 16.0;
     (hue, chroma, tone)
@@ -406,7 +426,7 @@ fn bisect_to_limit(y: f64, target_hue: f64) -> [f64; 3] {
                     break;
                 }
                 let m_plane = ((l_plane + r_plane) as f64 / 2.0).floor() as i32;
-                let mid_coord = linearized_f64(m_plane as f64 + 0.5);
+                let mid_coord = linearized_mid(m_plane);
                 let mid = set_coordinate(left, mid_coord, right, axis);
                 let mid_hue = hue_of_linrgb(mid);
                 if are_in_cyclic_order(left_hue, target_hue, mid_hue) {
@@ -427,14 +447,38 @@ fn bisect_to_limit(y: f64, target_hue: f64) -> [f64; 3] {
     ]
 }
 
-fn find_result_by_j(hue_rad: f64, chroma: f64, y: f64) -> Option<Color> {
+#[derive(Clone, Copy)]
+struct HueParams {
+    hue_rad: f64,
+    h_sin: f64,
+    h_cos: f64,
+    p1: f64,
+}
+
+impl HueParams {
+    #[inline]
+    fn new(hue_deg: f64) -> Self {
+        let vc = default_viewing_conditions();
+        let hue_rad = hue_deg.to_radians();
+        let (h_sin, h_cos) = hue_rad.sin_cos();
+        let e_hue = 0.25 * ((hue_rad + 2.0).cos() + 3.8);
+        let p1 = e_hue * vc.p1_coeff;
+        Self {
+            hue_rad,
+            h_sin,
+            h_cos,
+            p1,
+        }
+    }
+}
+
+fn find_result_by_j(hp: HueParams, chroma: f64, y: f64) -> Option<Color> {
     let vc = default_viewing_conditions();
     let mut j = y.sqrt() * 11.0;
-    let t_inner_coeff = 1.0 / (1.64 - 0.29_f64.powf(vc.n)).powf(0.73);
-    let e_hue = 0.25 * ((hue_rad + 2.0).cos() + 3.8);
-    let p1 = e_hue * (50000.0 / 13.0) * vc.nc * vc.ncb;
-    let h_sin = hue_rad.sin();
-    let h_cos = hue_rad.cos();
+    let t_inner_coeff = vc.inv_alpha_coeff;
+    let p1 = hp.p1;
+    let h_sin = hp.h_sin;
+    let h_cos = hp.h_cos;
 
     for round in 0..5 {
         let j_norm = j / 100.0;
@@ -444,7 +488,7 @@ fn find_result_by_j(hue_rad: f64, chroma: f64, y: f64) -> Option<Color> {
             chroma / j_norm.sqrt()
         };
         let t = (alpha * t_inner_coeff).powf(1.0 / 0.9);
-        let ac = vc.aw * j_norm.powf(1.0 / vc.c / vc.z);
+        let ac = vc.aw * j_norm.powf(vc.inv_c_z);
         let p2 = ac / vc.nbb;
         let gamma = 23.0 * (p2 + 0.305) * t / (23.0 * p1 + 11.0 * t * h_cos + 108.0 * t * h_sin);
         let a = gamma * h_cos;
@@ -480,6 +524,23 @@ fn find_result_by_j(hue_rad: f64, chroma: f64, y: f64) -> Option<Color> {
     None
 }
 
+#[inline]
+fn rgb_from_hct_with_hue(hp: HueParams, chroma: f64, tone: f64) -> Color {
+    if chroma < 0.0001 || tone < 0.0001 || tone > 99.9999 {
+        return color_from_lstar(tone);
+    }
+    let y = y_from_lstar(tone);
+    if let Some(exact) = find_result_by_j(hp, chroma, y) {
+        return exact;
+    }
+    let linrgb = bisect_to_limit(y, hp.hue_rad);
+    if linrgb[0] < 0.0 {
+        color_from_lstar(tone)
+    } else {
+        color_from_linrgb(linrgb)
+    }
+}
+
 /// Convert HCT `(hue_degrees, chroma, tone_lstar)` into the closest in-gamut sRGB `Color`,
 /// matching Material Color Utilities `HctSolver::solveToInt`.
 pub fn rgb_from_hct(hue: f64, chroma: f64, tone: f64) -> Color {
@@ -497,17 +558,7 @@ pub fn rgb_from_hct(hue: f64, chroma: f64, tone: f64) -> Color {
         return color_from_lstar(tone);
     }
     let hue_deg = wrap_degrees(if hue.is_finite() { hue } else { 0.0 });
-    let hue_rad = hue_deg.to_radians();
-    let y = y_from_lstar(tone);
-    if let Some(exact) = find_result_by_j(hue_rad, chroma, y) {
-        return exact;
-    }
-    let linrgb = bisect_to_limit(y, hue_rad);
-    if linrgb[0] < 0.0 {
-        color_from_lstar(tone)
-    } else {
-        color_from_linrgb(linrgb)
-    }
+    rgb_from_hct_with_hue(HueParams::new(hue_deg), chroma, tone)
 }
 
 #[inline]
@@ -680,16 +731,34 @@ impl TonalPalette {
     pub const TONES: [u8; 13] = [100, 99, 95, 90, 80, 70, 60, 50, 40, 30, 20, 10, 0];
 
     pub fn new(hue: f64, chroma: f64) -> Self {
-        let hue = wrap_degrees(hue);
-        let chroma = chroma.max(0.0);
+        let hue = wrap_degrees(if hue.is_finite() { hue } else { 0.0 });
+        let chroma = if chroma.is_finite() {
+            chroma.max(0.0)
+        } else {
+            0.0
+        };
+        let hp = HueParams::new(hue);
         let shades = std::array::from_fn(|idx| {
             let t = Self::TONES[idx];
-            Self::compute_tone(hue, chroma, t)
+            Self::compute_tone_with_hue(hp, chroma, t)
         });
         Self {
             hue,
             chroma,
             shades,
+        }
+    }
+
+    fn compute_tone_with_hue(hp: HueParams, chroma: f64, t: u8) -> Color {
+        match t {
+            100 => Color(255, 255, 255, 255),
+            0 => Color(0, 0, 0, 255),
+            99 | 95 => rgb_from_hct_with_hue(hp, chroma.min(40.0), t as f64),
+            50 => rgb_from_hct_with_hue(hp, chroma, MIDDLE_LSTAR),
+            other => {
+                let capped = if other >= 95 { chroma.min(40.0) } else { chroma };
+                rgb_from_hct_with_hue(hp, capped, other.min(100) as f64)
+            }
         }
     }
 
@@ -779,7 +848,10 @@ impl WallpaperColors {
         let sh = ((h as f64 * scale).round() as usize).clamp(1, h);
 
         // 15-bit RGB555 histogram buckets: key -> (count, sum_r, sum_g, sum_b).
-        let mut buckets: HashMap<u16, (u32, u64, u64, u64)> = HashMap::with_capacity(256);
+        let mut buckets: FastHashMap<u16, (u32, u64, u64, u64)> =
+            FastHashMap::with_capacity_and_hasher(256, Default::default());
+        let lin_lut = linearized_lut();
+        let x_offsets: Vec<usize> = (0..sw).map(|sx| ((sx * w) / sw) * 4).collect();
         let mut total_luminance = 0.0_f64;
         let mut dark_pixels = 0usize;
         let total_samples = sw * sh;
@@ -787,20 +859,20 @@ impl WallpaperColors {
 
         for sy in 0..sh {
             let y = (sy * h) / sh;
-            let row_base = y * w;
-            for sx in 0..sw {
-                let x = (sx * w) / sw;
-                let idx = (row_base + x) * 4;
+            let row_byte = y * w * 4;
+            for &x_off in &x_offsets {
+                let idx = row_byte + x_off;
                 let r = rgba[idx];
                 let g = rgba[idx + 1];
                 let b = rgba[idx + 2];
                 let a = rgba[idx + 3];
 
-                let lum = (0.2126 * linearized(r) + 0.7152 * linearized(g) + 0.0722 * linearized(b))
-                    / 100.0;
+                let lum = (0.2126 * lin_lut[r as usize]
+                    + 0.7152 * lin_lut[g as usize]
+                    + 0.0722 * lin_lut[b as usize])
+                    * 0.01;
                 total_luminance += lum;
-                let contrast_black = (lum + 0.05) / 0.05;
-                if contrast_black <= 5.5 && a != 0 {
+                if lum <= 0.225 && a != 0 {
                     dark_pixels += 1;
                 }
 
@@ -1007,13 +1079,14 @@ pub struct MonetScheme {
 impl MonetScheme {
     /// Generate a Monet color scheme matching AOSP 13 `ColorScheme`.
     pub fn new(seed: Color, dark: bool, style: MonetStyle) -> Self {
-        let (_, proposed_chroma, _) = hct_from_rgb(seed);
-        let effective_seed = if seed.3 == 0 || (style != MonetStyle::Content && proposed_chroma < MIN_CHROMA) {
-            GOOGLE_BLUE
-        } else {
-            seed
-        };
-        let (src_hue, src_chroma, _) = hct_from_rgb(effective_seed);
+        let (proposed_hue, proposed_chroma, _) = hct_from_rgb(seed);
+        let (effective_seed, src_hue, src_chroma) =
+            if seed.3 == 0 || (style != MonetStyle::Content && proposed_chroma < MIN_CHROMA) {
+                let (h, c, _) = hct_from_rgb(GOOGLE_BLUE);
+                (GOOGLE_BLUE, h, c)
+            } else {
+                (seed, proposed_hue, proposed_chroma)
+            };
         let specs = style.core_specs();
         let make = |(h, c): (HueSpec, ChromaSpec)| {
             TonalPalette::new(h.resolve(src_hue), c.resolve(src_chroma))
@@ -1038,13 +1111,15 @@ impl MonetScheme {
 
     /// Convert this Monet scheme into a complete 28-token Material Design 3 `bhoo::Theme`.
     pub fn to_theme(&self) -> Theme {
-        let error = TonalPalette::new(25.0, 84.0);
+        static ERROR_PALETTE: OnceLock<TonalPalette> = OnceLock::new();
+        let error = ERROR_PALETTE.get_or_init(|| TonalPalette::new(25.0, 84.0));
         if self.dark {
+            let n1_22 = self.neutral1.tone(22);
             Theme {
                 background: self.neutral1.tone(6),
                 text: self.neutral1.tone(90),
                 control: self.neutral1.tone(12),
-                hovered: self.neutral1.tone(22),
+                hovered: n1_22,
                 pressed: self.accent1.tone(30),
                 radius: 8.0,
                 primary: self.accent1.tone(80),
@@ -1058,7 +1133,7 @@ impl MonetScheme {
                 on_secondary_container: self.accent2.tone(90),
                 surface_low: self.neutral1.tone(10),
                 surface_high: self.neutral1.tone(17),
-                surface_highest: self.neutral1.tone(22),
+                surface_highest: n1_22,
                 outline_variant: self.neutral2.tone(30),
                 primary_container: self.accent1.tone(30),
                 on_primary_container: self.accent1.tone(90),

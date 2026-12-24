@@ -262,6 +262,78 @@
       "sha256": "f5eb7c4198cf0a68fa7b7ff4c23525d108e202f271818d4267cfb70aa8484986",
       "repairs": [],
       "source_spec": "codes/libs/libbhoo/docs/reviews/text-field-keyboard-r2.json"
+    },
+    "liquid-glass-slide-motion-r1": {
+      "title": "Slide to Confirm motion",
+      "component": "liquid-glass-slide-to-confirm",
+      "purpose": "Review the Sending, Sent and reset animations for the XL Send control.",
+      "changes": "The track retracts around the end thumb, which shows a spinner and then a check. On reset the track opens before the thumb returns.",
+      "steps": [
+        "Drag the white thumb to the right and release.",
+        "Watch Sending and Sent, then wait for the control to reset.",
+        "Choose OK or Reject and describe any mismatch."
+      ],
+      "expected": "The thumb stays visible at the right while the track contracts. A check replaces the spinner. The track reopens before the thumb returns.",
+      "limits": "Reviews completion and reset. Exact optics, drag membrane and shimmer are outside this review.",
+      "documentation": "codes/libs/libbhoo/docs/components/liquid-glass-slide-to-confirm.md",
+      "references": [
+        {
+          "url": "https://github.com/bilalgursen/liquid-glass/blob/bd3f6213581817b8f376e4183882c1b5e5683b1c/src/components/liquid-glass/glass-slide-to-confirm.tsx",
+          "local": "context/liquid-glass/src/components/liquid-glass/glass-slide-to-confirm.tsx",
+          "license": "MIT",
+          "scope": "Track collapse, spinner, check morph and reset sequencing."
+        }
+      ],
+      "validation": [
+        "The Rust interaction regression passed for early release and confirmation."
+      ],
+      "test_id": "liquid-glass-slide-motion-r1",
+      "token": "0755d4b4b388cd128d10c4dd6a8d24f754173ed75ac4ae53",
+      "app": "bhoo-review-liquid-glass-slide-motion-r1",
+      "state": "awaiting_review",
+      "created_at": "2026-12-10T16:19:08.619949+00:00",
+      "file": "dist/bhoo/webxdc/liquid-glass-slide-motion-r1.xdc",
+      "sha256": "98585a61f1f2952a35f2f1f7218687ec4231f4666a7b5b52e1e7d423dcbdba26",
+      "repairs": [],
+      "source_spec": "codes/libs/libbhoo/docs/reviews/liquid-glass-slide-motion-r1.json",
+      "message_id": 1179,
+      "sent_at": "2026-12-10T16:19:10.250491+00:00"
+    },
+    "liquid-glass-sent-shadow-r1": {
+      "title": "Sent thumb glass shading",
+      "component": "liquid-glass-slide-to-confirm",
+      "purpose": "Inspect the blue glass disc after confirming.",
+      "changes": "The lens takes the success tint and retains its bevel and shadow. The check uses the XL reference geometry.",
+      "steps": [
+        "Drag Send to the end and release.",
+        "Inspect the blue disc when Sent appears.",
+        "Choose OK or Reject and describe any mismatch."
+      ],
+      "expected": "The check is centered in blue glass with a visible rim and soft offset shadow.",
+      "limits": "Reviews the Sent thumb only.",
+      "documentation": "codes/libs/libbhoo/docs/components/liquid-glass-slide-to-confirm.md",
+      "references": [
+        {
+          "url": "https://github.com/bilalgursen/liquid-glass/blob/bd3f6213581817b8f376e4183882c1b5e5683b1c/src/components/liquid-glass/glass-slide-to-confirm.tsx",
+          "local": "context/liquid-glass/src/components/liquid-glass/glass-slide-to-confirm.tsx",
+          "license": "MIT",
+          "scope": "Track collapse, spinner, check morph and reset sequencing."
+        }
+      ],
+      "validation": [
+        "Release WASM build and slide interaction regression passed."
+      ],
+      "test_id": "liquid-glass-sent-shadow-r1",
+      "token": "a6819a661d521a08c47c5e99adb5b5ad8ae59d66652ad1dc",
+      "app": "bhoo-review-liquid-glass-sent-shadow-r1",
+      "state": "awaiting_review",
+      "created_at": "2026-12-10T16:58:38.074118+00:00",
+      "file": "dist/bhoo/webxdc/liquid-glass-sent-shadow-r1.xdc",
+      "sha256": "7931458f2f7625f0cceec2005f231463c7dc539b99fe6d62221457ac54e1f200",
+      "repairs": [],
+      "source_spec": "codes/libs/libbhoo/docs/reviews/liquid-glass-sent-shadow-r1.json",
+      "message_id": 1181,
+      "sent_at": "2026-12-10T16:58:40.335793+00:00"
     }
   },
   "feedback": [],

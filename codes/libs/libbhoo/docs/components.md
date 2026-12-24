@@ -15,6 +15,11 @@ The [implementation record](implementation-progress.md) lists the initial statef
 | Compose | [Material components in Compose](https://developer.android.com/develop/ui/compose/components) | Behavior, state models, adaptive UI, and declarative API examples |
 | Angular | [Angular Material source](https://github.com/angular/components/tree/249b3ee5c8b334dcb6b8d9e035380318e4438c2c/src/material) | Application controls, tables, trees, form fields, and interaction patterns |
 | Flutter | [Material widget catalog](https://docs.flutter.dev/ui/widgets/material) and [API reference](https://api.flutter.dev/flutter/material/) | Composable variants and application-level patterns |
+| Liquid Glass | [Liquid Glass UI](liquid-glass/README.md) ([`bilalgursen/liquid-glass`](https://github.com/bilalgursen/liquid-glass)) | 21 liquid-glass components, spring wobble/lens physics, gooey droplet cohesion, and page sweep transitions (MIT) |
+
+Native GLES supports the [lens and wave fallback](liquid-glass/README.md#native-gles-fallback).
+Host pixel checks cover clipping and wave completion. Full optical effects
+remain specific to the web renderer.
 
 The pinned Android and Angular directory inventories are recorded in [research-sources.json](material-design/research-sources.json). Online framework docs are live references. The local Web snapshot retains its previously recorded commit. Platform-specific APIs and experimental components require individual review before adoption; presence in a source tree is not a stability guarantee.
 

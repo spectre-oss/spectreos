@@ -1,5 +1,5 @@
 use super::{Renderer, Result};
-use crate::{FontFamily, TextStyle};
+use crate::{FontFamily, TextStyle, fast_hash::FastHashMap};
 use harfrust::{Buffer, Direction, Font as HbFont, ShapeOptions, ShaperFont, shape};
 use skrifa::{
     FontRef, MetadataProvider,
@@ -10,8 +10,7 @@ use skrifa::{
     },
 };
 use std::{
-    cell::RefCell,
-    collections::HashMap,
+    cell::{OnceCell, RefCell},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -44,11 +43,11 @@ pub(super) struct RasterizedGlyph {
     pub(super) bitmap: Vec<u8>,
 }
 
-struct ZenoPen {
-    cmds: Vec<ZenoCmd>,
+struct ZenoPen<'a> {
+    cmds: &'a mut Vec<ZenoCmd>,
 }
 
-impl OutlinePen for ZenoPen {
+impl OutlinePen for ZenoPen<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
         self.cmds.push(ZenoCmd::MoveTo(Point::new(x, -y)));
     }
@@ -71,21 +70,108 @@ impl OutlinePen for ZenoPen {
     }
 }
 
+/// Read-only font backing using shared OS page-cache `mmap` on Unix (0 private dirty RAM)
+/// with an owned `Vec<u8>` fallback.
+pub(super) enum FontBytes {
+    #[cfg(unix)]
+    Mmap { ptr: *const u8, len: usize },
+    Owned(Vec<u8>),
+}
+
+// SAFETY: `Mmap` points to an immutable `PROT_READ` mapping valid until `Drop`.
+unsafe impl Send for FontBytes {}
+unsafe impl Sync for FontBytes {}
+
+impl AsRef<[u8]> for FontBytes {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            #[cfg(unix)]
+            Self::Mmap { ptr, len } => unsafe { std::slice::from_raw_parts(*ptr, *len) },
+            Self::Owned(v) => v.as_slice(),
+        }
+    }
+}
+
+impl Drop for FontBytes {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Self::Mmap { ptr, len } = *self
+            && len > 0
+            && !ptr.is_null()
+        {
+            unsafe extern "C" {
+                fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
+            }
+            unsafe {
+                let _ = munmap(ptr as *mut std::ffi::c_void, len);
+            }
+        }
+    }
+}
+
+impl FontBytes {
+    fn load(path: &Path) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            const PROT_READ: i32 = 1;
+            const MAP_SHARED: i32 = 1;
+            unsafe extern "C" {
+                fn mmap(
+                    addr: *mut std::ffi::c_void,
+                    len: usize,
+                    prot: i32,
+                    flags: i32,
+                    fd: i32,
+                    offset: i64,
+                ) -> *mut std::ffi::c_void;
+            }
+            let file = std::fs::File::open(path)?;
+            let len = file.metadata()?.len() as usize;
+            if len == 0 {
+                return Ok(Self::Owned(Vec::new()));
+            }
+            let ptr = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    PROT_READ,
+                    MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if ptr != usize::MAX as *mut std::ffi::c_void && !ptr.is_null() {
+                return Ok(Self::Mmap {
+                    ptr: ptr.cast::<u8>(),
+                    len,
+                });
+            }
+        }
+        Ok(Self::Owned(std::fs::read(path)?))
+    }
+}
+
 pub(super) struct FontFace {
-    data: Arc<Vec<u8>>,
+    data: Arc<FontBytes>,
     hb_font: HbFont,
     upem: f32,
     ascent_norm: f32,
     descent_norm: f32,
     use_autohint: bool,
     autohint_styles: RefCell<Option<GlyphStyles>>,
-    hinters: RefCell<HashMap<u16, HintingInstance>>,
+    hinters: RefCell<FastHashMap<u16, HintingInstance>>,
 }
 
 impl FontFace {
-    fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
+    fn from_path(path: &Path) -> Option<Self> {
+        let bytes = FontBytes::load(path).ok()?;
+        Self::from_font_bytes(bytes)
+    }
+
+    fn from_font_bytes(bytes: FontBytes) -> Option<Self> {
         let data = Arc::new(bytes);
-        let font_ref = FontRef::from_index(data.as_slice(), 0).ok()?;
+        let font_ref = FontRef::from_index(data.as_ref().as_ref(), 0).ok()?;
         let shared_blob: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
         let hb_font = HbFont::new(shared_blob, 0)?;
         let upem = (hb_font.units_per_em() as f32).max(1.0);
@@ -105,7 +191,7 @@ impl FontFace {
             descent_norm: m.descent / upem,
             use_autohint,
             autohint_styles: RefCell::new(None),
-            hinters: RefCell::new(HashMap::new()),
+            hinters: RefCell::new(FastHashMap::default()),
         })
     }
 
@@ -124,15 +210,15 @@ impl FontFace {
         sub_bin: u8,
         synthetic_bold: bool,
         scratch: &mut Scratch,
+        pen_cmds: &mut Vec<ZenoCmd>,
     ) -> Option<RasterizedGlyph> {
-        let font_ref = FontRef::from_index(self.data.as_slice(), 0).ok()?;
+        let font_ref = FontRef::from_index(self.data.as_ref().as_ref(), 0).ok()?;
         let outlines = font_ref.outline_glyphs();
         let glyph = outlines.get(skrifa::GlyphId::new(glyph_id))?;
         let size = Size::new(px_size as f32);
 
-        let mut pen = ZenoPen {
-            cmds: Vec::with_capacity(32),
-        };
+        pen_cmds.clear();
+        let mut pen = ZenoPen { cmds: pen_cmds };
 
         // FreeType/Android-style light vertical-only hinting (preserves linear horizontal metrics
         // so 4x horizontal subpixel positioning stays jitter-free while snapping horizontal bars,
@@ -201,7 +287,7 @@ impl FontFace {
 
         let sub_x = (sub_bin & 3) as f32 * 0.25;
         let sub_offset = Vector::new(sub_x, 0.0);
-        let (bitmap, placement) = Mask::with_scratch(&pen.cmds, scratch)
+        let (bitmap, placement) = Mask::with_scratch(pen.cmds.as_slice(), scratch)
             .origin(Origin::TopLeft)
             .offset(sub_offset)
             .render_offset(sub_offset)
@@ -292,8 +378,34 @@ impl FamilyFaces {
     }
 }
 
+struct FontSlot {
+    path: Option<PathBuf>,
+    loaded: OnceCell<Option<FontFace>>,
+}
+
+impl FontSlot {
+    fn eager(face: FontFace) -> Self {
+        let loaded = OnceCell::new();
+        let _ = loaded.set(Some(face));
+        Self { path: None, loaded }
+    }
+
+    fn lazy(path: PathBuf) -> Self {
+        Self {
+            path: Some(path),
+            loaded: OnceCell::new(),
+        }
+    }
+
+    fn get(&self) -> Option<&FontFace> {
+        self.loaded
+            .get_or_init(|| self.path.as_deref().and_then(FontFace::from_path))
+            .as_ref()
+    }
+}
+
 pub(super) struct FontSet {
-    faces: Vec<FontFace>,
+    faces: Vec<FontSlot>,
     sans: FamilyFaces,
     serif: FamilyFaces,
     mono: FamilyFaces,
@@ -399,11 +511,11 @@ pub(crate) fn find_default_primary_font() -> Option<PathBuf> {
 
 impl FontSet {
     pub(super) fn load(primary_path: &Path) -> Result<Self> {
-        let bytes = std::fs::read(primary_path)
+        let bytes = FontBytes::load(primary_path)
             .map_err(|e| format!("Font {}: {e}", primary_path.display()))?;
-        let primary = FontFace::from_bytes(bytes).ok_or("Invalid primary font")?;
+        let primary = FontFace::from_font_bytes(bytes).ok_or("Invalid primary font")?;
 
-        let mut faces: Vec<FontFace> = vec![primary];
+        let mut faces: Vec<FontSlot> = vec![FontSlot::eager(primary)];
         let mut dirs: Vec<PathBuf> = Vec::new();
         if let Some(parent) = primary_path.parent()
             && !parent.as_os_str().is_empty()
@@ -426,18 +538,16 @@ impl FontSet {
             .or_else(|| stem.strip_suffix("Regular"))
             .unwrap_or(stem);
 
-        let try_add = |faces: &mut Vec<FontFace>, path: &Path| -> Option<u16> {
+        let try_add = |faces: &mut Vec<FontSlot>, path: &Path| -> Option<u16> {
             if !path.is_file() {
                 return None;
             }
-            let bytes = std::fs::read(path).ok()?;
             let id = faces.len() as u16;
-            let face = FontFace::from_bytes(bytes)?;
-            faces.push(face);
+            faces.push(FontSlot::lazy(path.to_path_buf()));
             Some(id)
         };
 
-        let load_sibling = |faces: &mut Vec<FontFace>, suffixes: &[&str]| -> Option<u16> {
+        let load_sibling = |faces: &mut Vec<FontSlot>, suffixes: &[&str]| -> Option<u16> {
             let dir = sibling_dir?;
             if base_stem.is_empty() {
                 return None;
@@ -455,7 +565,7 @@ impl FontSet {
             None
         };
 
-        let load_from_dirs = |faces: &mut Vec<FontFace>, names: &[&str]| -> Option<u16> {
+        let load_from_dirs = |faces: &mut Vec<FontSlot>, names: &[&str]| -> Option<u16> {
             for dir in &dirs {
                 for name in names {
                     let candidate = dir.join(name);
@@ -644,11 +754,9 @@ impl FontSet {
                 "Vazirmatn-Regular.ttf",
                 "NotoSansArabic-Regular.ttf",
             ][..],
-            &[
-                "DejaVuSans.ttf",
-                "NotoSansSymbols2-Regular.ttf",
-                "AdwaitaSans-Regular.ttf",
-            ][..],
+            &["NotoSansHebrew-Regular.ttf"][..],
+            &["DejaVuSans.ttf"][..],
+            &["NotoSansSymbols2-Regular.ttf", "AdwaitaSans-Regular.ttf"][..],
         ] {
             if let Some(id) = load_from_dirs(&mut faces, candidates) {
                 fallbacks.push(id);
@@ -665,7 +773,10 @@ impl FontSet {
     }
 
     pub(super) fn face(&self, id: u16) -> &FontFace {
-        &self.faces[id as usize]
+        self.faces
+            .get(id as usize)
+            .and_then(FontSlot::get)
+            .unwrap_or_else(|| self.faces[0].get().expect("primary font loaded"))
     }
 
     pub(super) fn select(&self, family: u8, weight_bucket: u8, italic: bool) -> (u16, bool, bool) {
@@ -689,11 +800,14 @@ impl FontSet {
         italic: bool,
         weight_bucket: u8,
     ) -> (u16, bool, bool) {
-        if self.faces[primary_id as usize].has_char(ch) {
+        if self.face(primary_id).has_char(ch) {
             return (primary_id, syn_i, syn_b);
         }
         for &fb_id in &self.fallbacks {
-            if self.faces[fb_id as usize].has_char(ch) {
+            if self.faces[fb_id as usize]
+                .get()
+                .is_some_and(|f| f.has_char(ch))
+            {
                 return (fb_id, italic, weight_bucket >= 3);
             }
         }
@@ -712,7 +826,7 @@ impl FontSet {
         shaper_buf: &mut Buffer,
     ) -> ShapedLine {
         let (primary_id, syn_i, syn_b) = self.select(family, weight_bucket, italic);
-        let baseline_offset_px = self.faces[primary_id as usize].baseline_offset_px(px_size);
+        let baseline_offset_px = self.face(primary_id).baseline_offset_px(px_size);
         let mut glyphs = Vec::with_capacity(text.len());
         let mut total_advance_px = 0.0f32;
 
@@ -765,9 +879,13 @@ impl FontSet {
                         continue;
                     }
                     let end = byte_idx + ch.len_utf8();
-                    let (fid, si, sb) = if ch.is_whitespace() && !subruns.is_empty() {
+                    let (fid, si, sb) = if matches!(ch, '\u{200c}' | '\u{200d}' | '\u{fe0f}')
+                        && let Some(last) = subruns.last()
+                    {
+                        (last.0, last.1, last.2)
+                    } else if ch.is_whitespace() && !subruns.is_empty() {
                         let last = subruns.last().unwrap();
-                        if self.faces[last.0 as usize].has_char(ch) {
+                        if self.face(last.0).has_char(ch) {
                             (last.0, last.1, last.2)
                         } else {
                             self.resolve_face_for_char(
@@ -855,7 +973,7 @@ impl FontSet {
         if slice.is_empty() {
             return;
         }
-        let face = &self.faces[font_id as usize];
+        let face = self.face(font_id);
         shaper_buf.clear();
         shaper_buf.push_str(slice);
         shaper_buf.set_direction(if is_rtl {
@@ -924,10 +1042,18 @@ pub(super) fn text_glyph_params(style: TextStyle, scale: f32) -> (u8, u8, bool, 
     )
 }
 
+#[inline]
 pub(super) fn quantize_subpixel_x(px_x: f32, px_size: u16) -> (f32, u8) {
     if px_size <= 48 {
-        let q = (px_x * 4.0).round() as i32;
-        (q.div_euclid(4) as f32, q.rem_euclid(4) as u8)
+        if px_x >= 0.0 && px_x < 16_777_216.0 {
+            let q = (px_x * 4.0 + 0.5) as i32;
+            ((q >> 2) as f32, (q & 3) as u8)
+        } else {
+            let q = (px_x * 4.0).round() as i32;
+            (q.div_euclid(4) as f32, q.rem_euclid(4) as u8)
+        }
+    } else if px_x >= 0.0 && px_x < 16_777_216.0 {
+        (((px_x + 0.5) as i32) as f32, 0)
     } else {
         (px_x.round(), 0)
     }
@@ -973,8 +1099,25 @@ impl Renderer {
         let reg = self.fonts.face(reg_id);
         let med = self.fonts.face(med_id);
 
-        let measure = |face: &FontFace, ch: char| -> f32 {
-            let Ok(font_ref) = FontRef::from_index(face.data.as_slice(), 0) else {
+        let fill_ascii = |face: &FontFace, dst: &mut [f32; 95]| {
+            let Ok(font_ref) = FontRef::from_index(face.data.as_ref().as_ref(), 0) else {
+                dst.fill(0.5);
+                return;
+            };
+            let gm = font_ref.glyph_metrics(Size::unscaled(), LocationRef::default());
+            let cmap = face.hb_font.charmap();
+            let inv_upem = 1.0 / face.upem;
+            for (idx, slot) in dst.iter_mut().enumerate() {
+                let ch = (32 + idx as u8) as char;
+                *slot = cmap
+                    .map_unicode(ch)
+                    .and_then(|gid| gm.advance_width(skrifa::GlyphId::new(gid.to_u32())))
+                    .map_or(0.5, |adv| adv * inv_upem);
+            }
+        };
+
+        let measure_one = |face: &FontFace, ch: char| -> f32 {
+            let Ok(font_ref) = FontRef::from_index(face.data.as_ref().as_ref(), 0) else {
                 return 0.5;
             };
             let Some(gid) = face.hb_font.charmap().map_unicode(ch) else {
@@ -986,28 +1129,38 @@ impl Renderer {
                 / face.upem
         };
 
-        for code in 32..127 {
-            let ch = char::from_u32(code).unwrap();
-            metrics.normal[code as usize - 32] = measure(reg, ch);
-            metrics.medium[code as usize - 32] = measure(med, ch);
+        fill_ascii(reg, &mut metrics.normal);
+        if med_id == reg_id {
+            metrics.medium = metrics.normal;
+        } else {
+            fill_ascii(med, &mut metrics.medium);
         }
-        metrics.set_family_advance(0, '•' as u32, measure(reg, '•'), measure(med, '•'));
+        metrics.set_family_advance(0, '•' as u32, measure_one(reg, '•'), measure_one(med, '•'));
         for (family, advances) in [(1, &mut metrics.serif), (2, &mut metrics.monospace)] {
-            for (bucket, widths) in advances.iter_mut().enumerate() {
-                let (id, _, _) =
-                    self.fonts
-                        .select(family, weight_bucket([400, 500][bucket]), false);
-                let face = self.fonts.face(id);
-                for (index, width) in widths.iter_mut().enumerate() {
-                    *width = measure(face, (32 + index as u8) as char);
-                }
+            let (id_reg, _, _) = self.fonts.select(family, weight_bucket(400), false);
+            let (id_med, _, _) = self.fonts.select(family, weight_bucket(500), false);
+            if id_reg == reg_id {
+                advances[0] = metrics.normal;
+            } else {
+                fill_ascii(self.fonts.face(id_reg), &mut advances[0]);
+            }
+            if id_med == id_reg {
+                advances[1] = advances[0];
+            } else if id_med == med_id {
+                advances[1] = metrics.medium;
+            } else {
+                fill_ascii(self.fonts.face(id_med), &mut advances[1]);
             }
         }
         for family in 1..=2 {
             let (regular, _, _) = self.fonts.select(family, weight_bucket(400), false);
             let (medium, _, _) = self.fonts.select(family, weight_bucket(500), false);
-            metrics.set_family_advance(family as u32, '•' as u32,
-                measure(self.fonts.face(regular), '•'), measure(self.fonts.face(medium), '•'));
+            metrics.set_family_advance(
+                family as u32,
+                '•' as u32,
+                measure_one(self.fonts.face(regular), '•'),
+                measure_one(self.fonts.face(medium), '•'),
+            );
         }
         metrics.normal_baseline_offset = (reg.ascent_norm + reg.descent_norm) * 0.5;
         metrics.medium_baseline_offset = (med.ascent_norm + med.descent_norm) * 0.5;
@@ -1031,11 +1184,12 @@ mod tests {
         assert!(shaped.total_advance_px > 40.0);
 
         let mut scratch = Scratch::new();
+        let mut pen_cmds = Vec::new();
         let first = &shaped.glyphs[0];
         for bin in 0..4u8 {
             let r = fonts
                 .face(first.font_id)
-                .rasterize_glyph(first.glyph_id, 36, bin, false, &mut scratch)
+                .rasterize_glyph(first.glyph_id, 36, bin, false, &mut scratch, &mut pen_cmds)
                 .expect("rasterize hinted glyph");
             assert!(r.width > 0 && r.height > 0);
             assert!(r.bitmap.iter().any(|&a| a > 200));
@@ -1057,12 +1211,13 @@ mod tests {
         let shaped = fonts.shape_line("l", 0, 1, false, 16, &mut buf);
         let sg = &shaped.glyphs[0];
         let mut scratch = Scratch::new();
+        let mut pen_cmds = Vec::new();
         let mut masses = Vec::new();
         let mut centroids = Vec::new();
         for bin in 0..4u8 {
             let r = fonts
                 .face(sg.font_id)
-                .rasterize_glyph(sg.glyph_id, 16, bin, false, &mut scratch)
+                .rasterize_glyph(sg.glyph_id, 16, bin, false, &mut scratch, &mut pen_cmds)
                 .expect("rasterize 'l'");
             let mut mass = 0.0f64;
             let mut weighted_x = 0.0f64;
@@ -1130,10 +1285,11 @@ mod tests {
         let mut buf = Buffer::new();
         let shaped = fonts.shape_line("Hover", 0, 1, false, 16, &mut buf);
         let mut scratch = Scratch::new();
+        let mut pen_cmds = Vec::new();
         for sg in &shaped.glyphs {
             let r = fonts
                 .face(sg.font_id)
-                .rasterize_glyph(sg.glyph_id, 16, 0, false, &mut scratch)
+                .rasterize_glyph(sg.glyph_id, 16, 0, false, &mut scratch, &mut pen_cmds)
                 .expect("rasterize");
             assert!(r.width > 0 && r.height > 0);
         }

@@ -1,0 +1,25 @@
+{
+  "title": "Sent thumb glass shading",
+  "component": "liquid-glass-slide-to-confirm",
+  "purpose": "Inspect the blue glass disc after confirming.",
+  "changes": "The lens takes the success tint and retains its bevel and shadow. The check uses the XL reference geometry.",
+  "steps": [
+    "Drag Send to the end and release.",
+    "Inspect the blue disc when Sent appears.",
+    "Choose OK or Reject and describe any mismatch."
+  ],
+  "expected": "The check is centered in blue glass with a visible rim and soft offset shadow.",
+  "limits": "Reviews the Sent thumb only.",
+  "documentation": "codes/libs/libbhoo/docs/components/liquid-glass-slide-to-confirm.md",
+  "references": [
+    {
+      "url": "https://github.com/bilalgursen/liquid-glass/blob/bd3f6213581817b8f376e4183882c1b5e5683b1c/src/components/liquid-glass/glass-slide-to-confirm.tsx",
+      "local": "context/liquid-glass/src/components/liquid-glass/glass-slide-to-confirm.tsx",
+      "license": "MIT",
+      "scope": "Track collapse, spinner, check morph and reset sequencing."
+    }
+  ],
+  "validation": [
+    "Release WASM build and slide interaction regression passed."
+  ]
+}

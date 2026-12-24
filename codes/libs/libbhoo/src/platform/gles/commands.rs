@@ -1,6 +1,7 @@
 use super::{
-    ActiveLayer, BatchKind, ITALIC_SHEAR, MAX_LAYER_DEPTH, Renderer, Result,
-    atlas::{GlyphKey, clip_glyph},
+    ActiveBuffer, ActiveLayer, BatchKind, ITALIC_SHEAR, MAX_LAYER_DEPTH, QuadInstance, Renderer,
+    Result, Vertex,
+    atlas::{clip_glyph, pack_glyph_key},
     cache::{find_matching_pop_clip, find_matching_pop_layer},
     fonts::{quantize_subpixel_x, text_glyph_params},
     geometry::PlanarTransform,
@@ -8,10 +9,12 @@ use super::{
 use crate::{Color, DrawCommand, Rect};
 use glow::HasContext;
 
-/// Emit vertices for a screen-space layer composite sub-quad (`r_sub` clipped against `shape`).
+/// Emit a screen-space layer composite sub-quad (`r_sub` clipped against `shape`).
 #[allow(clippy::too_many_arguments)]
 fn push_layer_sub_quad(
-    vertices: &mut Vec<f32>,
+    active_buffer: ActiveBuffer,
+    instances: &mut Vec<QuadInstance>,
+    vertices: &mut Vec<Vertex>,
     r_sub: Rect,
     shape: Rect,
     radius: f32,
@@ -22,42 +25,141 @@ fn push_layer_sub_quad(
     if r_sub.width <= 0.0 || r_sub.height <= 0.0 {
         return;
     }
-    let u0 = r_sub.x / logical_w;
-    let u1 = (r_sub.x + r_sub.width) / logical_w;
-    let v0 = 1.0 - r_sub.y / logical_h;
-    let v1 = 1.0 - (r_sub.y + r_sub.height) / logical_h;
-    let half = [shape.width * 0.5, shape.height * 0.5];
-    let center = [shape.x + half[0], shape.y + half[1]];
-    for ([cx, cy], [u, v]) in [
-        ([r_sub.x, r_sub.y], [u0, v0]),
-        ([r_sub.x + r_sub.width, r_sub.y], [u1, v0]),
-        ([r_sub.x + r_sub.width, r_sub.y + r_sub.height], [u1, v1]),
-        ([r_sub.x, r_sub.y + r_sub.height], [u0, v1]),
-    ] {
-        vertices.extend_from_slice(&[
-            cx,
-            cy,
-            cx - center[0],
-            cy - center[1],
-            u,
-            v,
-            1.0,
-            1.0,
-            1.0,
-            alpha,
-            half[0],
-            half[1],
+    let inv_w = 1.0 / logical_w;
+    let inv_h = 1.0 / logical_h;
+    let u0 = r_sub.x * inv_w;
+    let u1 = (r_sub.x + r_sub.width) * inv_w;
+    let v0 = 1.0 - r_sub.y * inv_h;
+    let v1 = 1.0 - (r_sub.y + r_sub.height) * inv_h;
+    let x0 = r_sub.x;
+    let y0 = r_sub.y;
+    let x1 = x0 + r_sub.width;
+    let y1 = y0 + r_sub.height;
+    let color = [255, 255, 255, (alpha.clamp(0.0, 1.0) * 255.0 + 0.5) as u8];
+    if active_buffer == ActiveBuffer::Instanced {
+        instances.push(QuadInstance {
+            pos_rect: [x0, y0, x1, y1],
+            shape_rect: [shape.x, shape.y, shape.x + shape.width, shape.y + shape.height],
+            uv: [u0, v0, u1, v1],
+            color,
             radius,
-            0.1,
-            1.0,
-        ]);
+            mode: 0.1,
+            _pad: 0.0,
+        });
+        return;
     }
+    let hx = shape.width * 0.5;
+    let hy = shape.height * 0.5;
+    let cx = shape.x + hx;
+    let cy = shape.y + hy;
+    vertices.extend_from_slice(&[
+        Vertex {
+            position: [x0, y0],
+            local: [x0 - cx, y0 - cy],
+            uv: [u0, v0],
+            color,
+            half_size: [hx, hy],
+            radius,
+            mode: 0.1,
+            homogeneous_w: 1.0,
+        },
+        Vertex {
+            position: [x1, y0],
+            local: [x1 - cx, y0 - cy],
+            uv: [u1, v0],
+            color,
+            half_size: [hx, hy],
+            radius,
+            mode: 0.1,
+            homogeneous_w: 1.0,
+        },
+        Vertex {
+            position: [x1, y1],
+            local: [x1 - cx, y1 - cy],
+            uv: [u1, v1],
+            color,
+            half_size: [hx, hy],
+            radius,
+            mode: 0.1,
+            homogeneous_w: 1.0,
+        },
+        Vertex {
+            position: [x0, y1],
+            local: [x0 - cx, y1 - cy],
+            uv: [u0, v1],
+            color,
+            half_size: [hx, hy],
+            radius,
+            mode: 0.1,
+            homogeneous_w: 1.0,
+        },
+    ]);
+}
+
+/// Partition an axis-aligned rounded-box `Outline` into 8 pairwise-disjoint outer border strips
+/// (4 corners + 4 thin edges) whenever skipping the transparent interior saves significant fillrate.
+fn split_hollow_outline(bounds: Rect, radius: f32, width: f32, scale: f32) -> Option<[Rect; 8]> {
+    let r = radius.min(bounds.width * 0.5).min(bounds.height * 0.5).max(0.0);
+    let aa = (2.0 / scale.max(0.5)).max(1.0);
+    let w_cut = (width + aa).min(bounds.width * 0.5).min(bounds.height * 0.5);
+    let r_cut = (r + aa).max(w_cut).min(bounds.width * 0.5).min(bounds.height * 0.5);
+    let inner_w = (bounds.width - 2.0 * w_cut).max(0.0);
+    let inner_h = (bounds.height - 2.0 * w_cut).max(0.0);
+    if inner_w * inner_h < 2_048.0 {
+        return None;
+    }
+    let x0 = bounds.x;
+    let x1 = bounds.x + bounds.width;
+    let y0 = bounds.y;
+    let y1 = bounds.y + bounds.height;
+    let mid_x = x0 + bounds.width * 0.5;
+    let mid_y = y0 + bounds.height * 0.5;
+    let snap_up = |v: f32| if scale > 0.0 { (v * scale).ceil() / scale } else { v };
+    let snap_dn = |v: f32| if scale > 0.0 { (v * scale).floor() / scale } else { v };
+    let mut xl = snap_up(x0 + r_cut).min(mid_x);
+    let mut xr = snap_dn(x1 - r_cut).max(xl);
+    let mut yt = snap_up(y0 + r_cut).min(mid_y);
+    let mut yb = snap_dn(y1 - r_cut).max(yt);
+    if xr < xl {
+        let m = snap_up(mid_x).clamp(x0, x1);
+        xl = m;
+        xr = m;
+    }
+    if yb < yt {
+        let m = snap_up(mid_y).clamp(y0, y1);
+        yt = m;
+        yb = m;
+    }
+    let wl = snap_up(x0 + w_cut).clamp(x0, xl);
+    let wr = snap_dn(x1 - w_cut).clamp(xr, x1);
+    let wt = snap_up(y0 + w_cut).clamp(y0, yt);
+    let wb = snap_dn(y1 - w_cut).clamp(yb, y1);
+    Some([
+        // 4 corner boxes
+        Rect { x: x0, y: y0, width: (xl - x0).max(0.0), height: (yt - y0).max(0.0) },
+        Rect { x: xr, y: y0, width: (x1 - xr).max(0.0), height: (yt - y0).max(0.0) },
+        Rect { x: x0, y: yb, width: (xl - x0).max(0.0), height: (y1 - yb).max(0.0) },
+        Rect { x: xr, y: yb, width: (x1 - xr).max(0.0), height: (y1 - yb).max(0.0) },
+        // 4 thin edge strips strictly between corners
+        Rect { x: xl, y: y0, width: (xr - xl).max(0.0), height: (wt - y0).max(0.0) },
+        Rect { x: xl, y: wb, width: (xr - xl).max(0.0), height: (y1 - wb).max(0.0) },
+        Rect { x: x0, y: yt, width: (wl - x0).max(0.0), height: (yb - yt).max(0.0) },
+        Rect { x: wr, y: yt, width: (x1 - wr).max(0.0), height: (yb - yt).max(0.0) },
+    ])
 }
 
 /// Partition `shape` into disjoint flat interior regions (up to 3) and rounded corner regions
-/// (up to 4) when `radius > 0` leaves a meaningful flat interior. Returns `None` if splitting
-/// would not save area (e.g. circles or small pills).
-pub(super) fn split_rounded_regions(shape: Rect, radius: f32, scale: f32) -> Option<([Rect; 3], [Rect; 4])> {
+/// (up to 4) when `radius > 0` leaves a meaningful flat interior (`>= min_flat_area`). Returns
+/// `None` if splitting would not save enough fillrate to justify extra quads/draw calls.
+pub(super) fn split_rounded_regions(
+    shape: Rect,
+    radius: f32,
+    scale: f32,
+    min_flat_area: f32,
+) -> Option<([Rect; 3], [Rect; 4])> {
+    if !min_flat_area.is_finite() {
+        return None;
+    }
     let r = radius.min(shape.width * 0.5).min(shape.height * 0.5);
     if r <= 0.0 {
         return None;
@@ -88,7 +190,7 @@ pub(super) fn split_rounded_regions(shape: Rect, radius: f32, scale: f32) -> Opt
     let mid_h = (y_bot - y_top).max(0.0);
     // Require a meaningful interior area to justify emitting extra quads.
     let flat_area = mid_h * shape.width + mid_w * (shape.height - mid_h);
-    if flat_area < 256.0 {
+    if flat_area < min_flat_area {
         return None;
     }
     let x0 = shape.x;
@@ -529,6 +631,56 @@ impl Renderer {
                     });
                     self.sync_viewport(logical_w, logical_h);
                 }
+                DrawCommand::GlassLens(lens) => {
+                    let r = lens.corners[0]
+                        .min(lens.bounds.width * 0.5)
+                        .min(lens.bounds.height * 0.5)
+                        .max(0.0);
+                    let fill = if lens.textured {
+                        lens.color.opacity((0.20 + 0.52 * lens.frost).clamp(0.15, 0.90))
+                    } else {
+                        lens.color.opacity(0.84)
+                    };
+                    // Expand into primitives so the active GLES clip and transform apply.
+                    self.execute_commands_inner(
+                        &[
+                            DrawCommand::RoundedRect {
+                                bounds: lens.bounds,
+                                radius: r,
+                                color: fill,
+                            },
+                            DrawCommand::Outline {
+                                bounds: lens.bounds,
+                                radius: r,
+                                width: lens.border_width.max(1.0),
+                                color: lens.border.opacity(0.45 * lens.strength.clamp(0.0, 1.0)),
+                            },
+                        ],
+                        size,
+                        scale,
+                        logical_w,
+                        logical_h,
+                    )?;
+                }
+                DrawCommand::WaveSweep(wave) => {
+                    if wave.from != 5 && wave.progress >= 0.0 {
+                        let fade = (1.0 - wave.progress.clamp(0.0, 1.0)).powf(1.2);
+                        if fade > 0.01 {
+                            self.execute_commands_inner(
+                                &[DrawCommand::Outline {
+                                    bounds: wave.bounds,
+                                    radius: 0.0,
+                                    width: 12.0,
+                                    color: wave.palette[1].opacity(0.45 * fade),
+                                }],
+                                size,
+                                scale,
+                                logical_w,
+                                logical_h,
+                            )?;
+                        }
+                    }
+                }
                 DrawCommand::PopLayer => {
                     let Some(layer) = self.active_layers.pop() else {
                         return Err("Unbalanced Bhoo layer stack".into());
@@ -584,6 +736,7 @@ impl Renderer {
                     }
                     let layer_texture = self.layer_pool[layer.pool_index].texture;
                     // SAFETY: bind parent FBO and composite layer texture with premultiplied alpha.
+                    self.tex1_external = true;
                     unsafe {
                         self.gl.bind_framebuffer(glow::FRAMEBUFFER, parent_fbo);
                         self.gl.active_texture(glow::TEXTURE1);
@@ -597,14 +750,18 @@ impl Renderer {
                     } else {
                         BatchKind::Image
                     };
+                    let min_split = self.split_rounded_min_area(false);
                     if radius > 0.0
                         && self.inherited_clip_planes.is_empty()
-                        && let Some((flats, corners)) = split_rounded_regions(shape, radius, scale)
+                        && let Some((flats, corners)) =
+                            split_rounded_regions(shape, radius, scale, min_split)
                     {
-                        self.batch_kind = layer_flat;
+                        self.set_direct_batch(layer_flat);
                         for f_rect in flats {
                             let sub = r.intersect(f_rect);
                             push_layer_sub_quad(
+                                self.active_buffer,
+                                &mut self.instances,
                                 &mut self.vertices,
                                 sub,
                                 shape,
@@ -615,10 +772,12 @@ impl Renderer {
                             );
                         }
                         self.flush_vertices(None, size, scale)?;
-                        self.batch_kind = BatchKind::RoundedImage;
+                        self.set_direct_batch(BatchKind::RoundedImage);
                         for c_rect in corners {
                             let sub = r.intersect(c_rect);
                             push_layer_sub_quad(
+                                self.active_buffer,
+                                &mut self.instances,
                                 &mut self.vertices,
                                 sub,
                                 shape,
@@ -630,12 +789,14 @@ impl Renderer {
                         }
                         self.flush_vertices(None, size, scale)?;
                     } else {
-                        self.batch_kind = if radius > 0.0 {
+                        self.set_direct_batch(if radius > 0.0 {
                             BatchKind::RoundedImage
                         } else {
                             layer_flat
-                        };
+                        });
                         push_layer_sub_quad(
+                            self.active_buffer,
+                            &mut self.instances,
                             &mut self.vertices,
                             r,
                             shape,
@@ -647,6 +808,7 @@ impl Renderer {
                         self.flush_vertices(None, size, scale)?;
                     }
                     // SAFETY: restore image atlas binding on TEXTURE1.
+                    self.tex1_external = false;
                     unsafe {
                         self.gl.active_texture(glow::TEXTURE1);
                         self.gl
@@ -671,13 +833,31 @@ impl Renderer {
                         continue;
                     }
                     self.select_batch(BatchKind::Uber, size, scale)?;
-                    self.quad(
-                        *bounds,
-                        [*width, 0.0, *width, 0.0],
-                        *color,
-                        radius.max(0.0),
-                        if *radius < 0.0 { 0.48 } else { 0.4 },
-                    );
+                    if *radius >= 0.0
+                        && self.transform.is_axis_aligned()
+                        && let Some(pieces) = split_hollow_outline(*bounds, *radius, *width, scale)
+                    {
+                        for piece in pieces {
+                            if self.is_rect_visible(piece) {
+                                self.quad_sub(
+                                    *bounds,
+                                    piece,
+                                    [*width, 0.0, *width, 0.0],
+                                    *color,
+                                    *radius,
+                                    0.4,
+                                );
+                            }
+                        }
+                    } else {
+                        self.quad(
+                            *bounds,
+                            [*width, 0.0, *width, 0.0],
+                            *color,
+                            radius.max(0.0),
+                            if *radius < 0.0 { 0.48 } else { 0.4 },
+                        );
+                    }
                 }
                 DrawCommand::RoundedRect {
                     bounds,
@@ -691,21 +871,24 @@ impl Renderer {
                         .min(bounds.width * 0.5)
                         .min(bounds.height * 0.5)
                         .max(0.0);
-                    let flat_kind = if color.3 == 255 && self.transform.is_axis_aligned() {
+                    let is_opaque = color.3 == 255 && self.transform.is_axis_aligned();
+                    let flat_kind = if is_opaque {
                         BatchKind::FlatOpaque
                     } else {
                         BatchKind::FlatBlended
                     };
+                    let min_split = self.split_rounded_min_area(is_opaque);
                     if eff_radius <= 0.0 {
-                        self.select_batch(flat_kind, size, scale)?;
+                        let large_opaque = is_opaque && bounds.width * bounds.height >= 120_000.0;
+                        self.select_batch_hint(flat_kind, large_opaque, size, scale)?;
                         self.quad(*bounds, [0.0; 4], *color, 0.0, 0.0);
                     } else if self.inherited_clip_planes.is_empty()
                         && self.transform.is_axis_aligned()
                         && let Some((flats, corners)) =
-                            split_rounded_regions(*bounds, eff_radius, scale)
+                            split_rounded_regions(*bounds, eff_radius, scale, min_split)
                     {
                         if flats.iter().any(|&f_rect| self.is_rect_visible(f_rect)) {
-                            self.select_batch(flat_kind, size, scale)?;
+                            self.select_batch_hint(flat_kind, is_opaque, size, scale)?;
                             for f_rect in flats {
                                 if self.is_rect_visible(f_rect) {
                                     self.quad(f_rect, [0.0; 4], *color, 0.0, 0.0);
@@ -812,7 +995,7 @@ impl Renderer {
                     if !self.is_rect_visible(aabb) {
                         continue;
                     }
-                    self.select_batch(BatchKind::Uber, size, scale)?;
+                    self.select_mesh_batch(size, scale)?;
                     self.polyline(*points, *count, *width, *color);
                 }
                 DrawCommand::Arc {
@@ -847,7 +1030,7 @@ impl Renderer {
                     if color.3 == 0 || !self.is_rect_visible(*bounds) {
                         continue;
                     }
-                    self.select_batch(BatchKind::Uber, size, scale)?;
+                    self.select_mesh_batch(size, scale)?;
                     self.loading(*bounds, *sample, *color);
                 }
                 DrawCommand::Shape {
@@ -863,7 +1046,7 @@ impl Renderer {
                     if !self.is_rect_visible(rotated_clip) {
                         continue;
                     }
-                    self.select_batch(BatchKind::Uber, size, scale)?;
+                    self.select_mesh_batch(size, scale)?;
                     self.static_shape(*bounds, *index as usize, *color, *rotation);
                 }
                 DrawCommand::Image {
@@ -880,7 +1063,8 @@ impl Renderer {
                         .min(bounds.width * 0.5)
                         .min(bounds.height * 0.5)
                         .max(0.0);
-                    if let Some(&(a, opaque)) = self.images.get(&image.id) {
+                    if image.is_atlas_eligible() {
+                        let (a, opaque) = self.ensure_atlas_image(image, size, scale)?;
                         let crop = [
                             a[0] + (a[2] - a[0]) * uv[0],
                             a[1] + (a[3] - a[1]) * uv[1],
@@ -888,31 +1072,42 @@ impl Renderer {
                             a[1] + (a[3] - a[1]) * uv[3],
                         ];
                         let untinted = *color == Color(255, 255, 255, 255);
-                        let flat_kind =
-                            if opaque && color.3 == 255 && self.transform.is_axis_aligned() {
-                                if untinted {
-                                    BatchKind::BlitOpaque
-                                } else {
-                                    BatchKind::ImageOpaque
-                                }
-                            } else if untinted {
-                                BatchKind::Blit
+                        let is_opaque = opaque && color.3 == 255 && self.transform.is_axis_aligned();
+                        let flat_kind = if is_opaque {
+                            if untinted {
+                                BatchKind::BlitOpaque
                             } else {
-                                BatchKind::Image
-                            };
+                                BatchKind::ImageOpaque
+                            }
+                        } else if untinted {
+                            BatchKind::Blit
+                        } else {
+                            BatchKind::Image
+                        };
+                        let min_split = self.split_rounded_min_area(is_opaque);
                         if image.msdf_px_range > 0.0 {
-                            self.select_batch(BatchKind::Uber, size, scale)?;
+                            self.select_batch(
+                                if self.is_software {
+                                    BatchKind::Uber
+                                } else {
+                                    BatchKind::Image
+                                },
+                                size,
+                                scale,
+                            )?;
                             self.quad(*bounds, crop, *color, image.msdf_px_range, -0.58);
                         } else if eff_radius <= 0.0 {
-                            self.select_batch(flat_kind, size, scale)?;
+                            let large_opaque =
+                                is_opaque && bounds.width * bounds.height >= 120_000.0;
+                            self.select_batch_hint(flat_kind, large_opaque, size, scale)?;
                             self.quad(*bounds, crop, *color, 0.0, -0.25);
                         } else if self.inherited_clip_planes.is_empty()
                             && self.transform.is_axis_aligned()
                             && let Some((flats, corners)) =
-                                split_rounded_regions(*bounds, eff_radius, scale)
+                                split_rounded_regions(*bounds, eff_radius, scale, min_split)
                         {
                             if flats.iter().any(|&f_rect| self.is_rect_visible(f_rect)) {
-                                self.select_batch(flat_kind, size, scale)?;
+                                self.select_batch_hint(flat_kind, is_opaque, size, scale)?;
                                 for f_rect in flats {
                                     if self.is_rect_visible(f_rect) {
                                         self.quad_sub(*bounds, f_rect, crop, *color, 0.0, -0.25);
@@ -941,7 +1136,8 @@ impl Renderer {
                     } else {
                         let scissor = self.current_gpu_scissor();
                         self.flush_vertices(scissor, size, scale)?;
-                        let (texture, opaque, filter_mode) = self.ensure_standalone_image(image)?;
+                        let (texture, opaque, filter_mode, has_mipmaps) =
+                            self.ensure_standalone_image(image)?;
                         let img_w = image.width as f32;
                         let img_h = image.height as f32;
                         let src_x0 = uv[0] * img_w;
@@ -970,29 +1166,37 @@ impl Renderer {
                         } else {
                             1 // LINEAR (no mipmap LOD overhead on magnification)
                         };
-                        if want_mode != filter_mode
+                        let need_mipmaps = want_mode == 2 && !has_mipmaps;
+                        if (want_mode != filter_mode || need_mipmaps)
                             && let Some(entry) = self.standalone_images.get_mut(&image.id)
                         {
                             entry.filter_mode = want_mode;
+                            if need_mipmaps {
+                                entry.has_mipmaps = true;
+                            }
                         }
                         let untinted = *color == Color(255, 255, 255, 255);
-                        let flat_kind =
-                            if opaque && color.3 == 255 && self.transform.is_axis_aligned() {
-                                if untinted {
-                                    BatchKind::BlitOpaque
-                                } else {
-                                    BatchKind::ImageOpaque
-                                }
-                            } else if untinted {
-                                BatchKind::Blit
+                        let is_opaque = opaque && color.3 == 255 && self.transform.is_axis_aligned();
+                        let flat_kind = if is_opaque {
+                            if untinted {
+                                BatchKind::BlitOpaque
                             } else {
-                                BatchKind::Image
-                            };
+                                BatchKind::ImageOpaque
+                            }
+                        } else if untinted {
+                            BatchKind::Blit
+                        } else {
+                            BatchKind::Image
+                        };
                         // SAFETY: GLES context is current; bind standalone texture on TEXTURE1,
                         // flush this quad, then restore the shared image atlas on TEXTURE1.
+                        self.tex1_external = true;
                         unsafe {
                             self.gl.active_texture(glow::TEXTURE1);
                             self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                            if need_mipmaps {
+                                self.gl.generate_mipmap(glow::TEXTURE_2D);
+                            }
                             if want_mode != filter_mode {
                                 let (min_f, mag_f) = match want_mode {
                                     0 => (glow::NEAREST as i32, glow::NEAREST as i32),
@@ -1006,15 +1210,16 @@ impl Renderer {
                             }
                             self.gl.active_texture(glow::TEXTURE0);
                         }
+                        let min_split = self.split_rounded_min_area(is_opaque);
                         let flush_result = if eff_radius > 0.0
                             && self.inherited_clip_planes.is_empty()
                             && self.transform.is_axis_aligned()
                             && let Some((flats, corners)) =
-                                split_rounded_regions(*bounds, eff_radius, scale)
+                                split_rounded_regions(*bounds, eff_radius, scale, min_split)
                         {
                             let mut res = Ok(());
                             if flats.iter().any(|&f_rect| self.is_rect_visible(f_rect)) {
-                                self.batch_kind = flat_kind;
+                                self.set_direct_batch(flat_kind);
                                 for f_rect in flats {
                                     if self.is_rect_visible(f_rect) {
                                         self.quad_sub(*bounds, f_rect, *uv, *color, 0.0, -0.25);
@@ -1025,7 +1230,7 @@ impl Renderer {
                             if res.is_ok()
                                 && corners.iter().any(|&c_rect| self.is_rect_visible(c_rect))
                             {
-                                self.batch_kind = BatchKind::RoundedImage;
+                                self.set_direct_batch(BatchKind::RoundedImage);
                                 for c_rect in corners {
                                     if self.is_rect_visible(c_rect) {
                                         self.quad_sub(
@@ -1042,14 +1247,15 @@ impl Renderer {
                             }
                             res
                         } else {
-                            self.batch_kind = if eff_radius > 0.0 {
+                            self.set_direct_batch(if eff_radius > 0.0 {
                                 BatchKind::RoundedImage
                             } else {
                                 flat_kind
-                            };
+                            });
                             self.quad(*bounds, *uv, *color, eff_radius, -0.25);
                             self.flush_vertices(scissor, size, scale)
                         };
+                        self.tex1_external = false;
                         unsafe {
                             self.gl.active_texture(glow::TEXTURE1);
                             self.gl
@@ -1092,79 +1298,182 @@ impl Renderer {
                     let (family, weight, italic, px_size, factor) =
                         text_glyph_params(*style, scale);
                     let shaped = self.get_or_shape_line(text, family, weight, italic, px_size);
+                    let inv_scale = 1.0 / scale;
                     let snap_1to1 = self.transform.is_identity() && (factor - 1.0).abs() < 0.04;
                     let draw_factor = if (factor - 1.0).abs() < 0.04 {
                         1.0
                     } else {
                         factor
                     };
+                    let step_scale = draw_factor * inv_scale;
                     let n = shaped.glyphs.len();
                     let extra_ls = if n > 1 {
                         style.letter_spacing * (n - 1) as f32
                     } else {
                         0.0
                     };
-                    let width = (shaped.total_advance_px / scale * draw_factor + extra_ls).max(0.0);
+                    let width = (shaped.total_advance_px * step_scale + extra_ls).max(0.0);
                     let mut x = match style.align {
                         1 => bounds.x + (bounds.width - width) * 0.5,
                         2 => bounds.x + bounds.width - style.padding - width,
                         _ => bounds.x + style.padding,
                     };
-                    let offset = shaped.baseline_offset_px / scale * draw_factor;
+                    let offset = shaped.baseline_offset_px * step_scale;
                     let mut baseline = bounds.y + bounds.height * 0.5 + offset;
-                    if snap_1to1 {
-                        baseline = (baseline * scale).round() / scale;
+                    let baseline_iy = if snap_1to1 {
+                        let iy = (baseline * scale).round();
+                        baseline = iy * inv_scale;
+                        iy
+                    } else {
+                        0.0
+                    };
+                    let vis_right = visible.x + visible.width;
+                    if snap_1to1
+                        && self.active_buffer == ActiveBuffer::Instanced
+                        && self.active_layers.is_empty()
+                    {
+                        let c_u8 = [color.0, color.1, color.2, color.3];
+                        let vx0 = visible.x;
+                        let vy0 = visible.y;
+                        let vx1 = vis_right;
+                        let vy1 = visible.y + visible.height;
+                        let ls = style.letter_spacing;
+                        self.instances.reserve(n);
+                        for sg in &shaped.glyphs {
+                            if x >= vx1 && sg.x_offset >= 0.0 {
+                                break;
+                            }
+                            let pen_x = x + sg.x_offset * inv_scale;
+                            let px_x = pen_x * scale;
+                            let (ix, sub_bin) = quantize_subpixel_x(px_x, px_size);
+                            let key = pack_glyph_key(
+                                sg.font_id,
+                                sg.glyph_id,
+                                px_size,
+                                sub_bin,
+                                sg.synthetic_bold,
+                            );
+                            let glyph = self.ensure_glyph(key, size, scale)?;
+                            if glyph.width > 0 && glyph.height > 0 {
+                                let (pen_y, iy) = if sg.y_offset == 0.0 {
+                                    (baseline, baseline_iy)
+                                } else {
+                                    let py = baseline - sg.y_offset * inv_scale;
+                                    (py, (py * scale).round())
+                                };
+                                let gx = (ix + glyph.left as f32) * inv_scale;
+                                let gy = (iy + glyph.top as f32) * inv_scale;
+                                let gw = glyph.width as f32 * inv_scale;
+                                let gh = glyph.height as f32 * inv_scale;
+                                let gx1 = gx + gw;
+                                let gy1 = gy + gh;
+                                let (rx0, ry0, rx1, ry1, uv) =
+                                    if gx >= vx0 && gy >= vy0 && gx1 <= vx1 && gy1 <= vy1 {
+                                        (gx, gy, gx1, gy1, glyph.uv)
+                                    } else {
+                                        let cx0 = gx.max(vx0);
+                                        let cy0 = gy.max(vy0);
+                                        let cx1 = gx1.min(vx1);
+                                        let cy1 = gy1.min(vy1);
+                                        if cx1 <= cx0 || cy1 <= cy0 {
+                                            x += sg.x_advance * inv_scale + ls;
+                                            continue;
+                                        }
+                                        let inv_w = 1.0 / gw;
+                                        let inv_h = 1.0 / gh;
+                                        let du = glyph.uv[2] - glyph.uv[0];
+                                        let dv = glyph.uv[3] - glyph.uv[1];
+                                        (
+                                            cx0,
+                                            cy0,
+                                            cx1,
+                                            cy1,
+                                            [
+                                                glyph.uv[0] + (cx0 - gx) * inv_w * du,
+                                                glyph.uv[1] + (cy0 - gy) * inv_h * dv,
+                                                glyph.uv[0] + (cx1 - gx) * inv_w * du,
+                                                glyph.uv[1] + (cy1 - gy) * inv_h * dv,
+                                            ],
+                                        )
+                                    };
+                                let (s_top, s_bot) = if sg.synthetic_italic {
+                                    ((pen_y - ry0) * ITALIC_SHEAR, (pen_y - ry1) * ITALIC_SHEAR)
+                                } else {
+                                    (0.0, 0.0)
+                                };
+                                self.instances.push(QuadInstance {
+                                    pos_rect: [rx0, ry0, rx1, ry1],
+                                    shape_rect: [s_top, s_bot, 0.0, 0.0],
+                                    uv,
+                                    color: c_u8,
+                                    radius: 0.0,
+                                    mode: 1.0,
+                                    _pad: 0.0,
+                                });
+                            }
+                            x += sg.x_advance * inv_scale + ls;
+                        }
+                        continue;
+                    }
+                    if self.active_buffer == ActiveBuffer::Instanced {
+                        self.instances.reserve(n);
+                    } else {
+                        self.vertices.reserve(n * 4);
                     }
                     for sg in &shaped.glyphs {
-                        if x >= visible.x + visible.width && sg.x_offset >= 0.0 {
+                        if x >= vis_right && sg.x_offset >= 0.0 {
                             break;
                         }
-                        let pen_x = x + sg.x_offset / scale * draw_factor;
-                        let pen_y = baseline - sg.y_offset / scale * draw_factor;
+                        let pen_x = x + sg.x_offset * step_scale;
+                        let pen_y = if sg.y_offset == 0.0 {
+                            baseline
+                        } else {
+                            baseline - sg.y_offset * step_scale
+                        };
                         let px_x = pen_x * scale;
                         let (ix, sub_bin) = quantize_subpixel_x(px_x, px_size);
-                        let key = GlyphKey {
-                            font_id: sg.font_id,
-                            glyph_id: sg.glyph_id,
+                        let key = pack_glyph_key(
+                            sg.font_id,
+                            sg.glyph_id,
                             px_size,
                             sub_bin,
-                            synthetic_bold: sg.synthetic_bold,
-                        };
-                        if let Some(glyph) = self.glyphs.get(&key).copied()
-                            && glyph.width > 0
-                            && glyph.height > 0
-                        {
+                            sg.synthetic_bold,
+                        );
+                        let glyph = self.ensure_glyph(key, size, scale)?;
+                        if glyph.width > 0 && glyph.height > 0 {
                             let shear = if sg.synthetic_italic {
                                 ITALIC_SHEAR
                             } else {
                                 0.0
                             };
-                            let sub_x = sub_bin as f32 * 0.25;
                             let (gx, gy) = if snap_1to1 {
-                                let iy = (pen_y * scale).round();
+                                let iy = if sg.y_offset == 0.0 {
+                                    baseline_iy
+                                } else {
+                                    (pen_y * scale).round()
+                                };
                                 (
-                                    (ix + glyph.left as f32) / scale,
-                                    (iy + glyph.top as f32) / scale,
+                                    (ix + glyph.left as f32) * inv_scale,
+                                    (iy + glyph.top as f32) * inv_scale,
                                 )
                             } else {
+                                let sub_x = sub_bin as f32 * 0.25;
                                 (
-                                    pen_x + (glyph.left as f32 - sub_x) / scale * draw_factor,
-                                    pen_y + glyph.top as f32 / scale * draw_factor,
+                                    pen_x + (glyph.left as f32 - sub_x) * step_scale,
+                                    pen_y + glyph.top as f32 * step_scale,
                                 )
                             };
-                            let gw = glyph.width as f32 / scale * draw_factor;
-                            let gh = glyph.height as f32 / scale * draw_factor;
                             let rect = Rect {
                                 x: gx,
                                 y: gy,
-                                width: gw,
-                                height: gh,
+                                width: glyph.width as f32 * step_scale,
+                                height: glyph.height as f32 * step_scale,
                             };
                             if let Some((rect, uv)) = clip_glyph(rect, glyph.uv, visible) {
                                 self.glyph_quad(rect, uv, *color, pen_y, shear);
                             }
                         }
-                        x += sg.x_advance / scale * draw_factor + style.letter_spacing;
+                        x += sg.x_advance * step_scale + style.letter_spacing;
                     }
                 }
                 DrawCommand::Shadow {

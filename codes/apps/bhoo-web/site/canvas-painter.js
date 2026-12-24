@@ -1,4 +1,6 @@
 import {drawProjectiveGL, drawProjectiveSoftware, drawProjectiveMesh, screenHomography, projectiveSourceBounds, shiftProjectiveSource} from './projective-mesh.mjs';
+import {drawGlassLensGL} from './liquid-glass-gl.mjs';
+import {drawWaveSweepGL} from './liquid-glass-wave-gl.mjs';
 // Shared Bhoo packet protocol, drawn into a caller-provided canvas region.
 const decoder=new TextDecoder();
 const roleNames=['button','checkbox','radio group','radio','switch','slider','tab list','tab','list','list item','progress','tooltip','group','text field','menu','menu item','link','toggle button','status','dialog','dialog description','carousel','carousel item'];
@@ -18,6 +20,83 @@ export function paintPacket(ctx, engine, packet, box, clip, sansFamily = "Arial"
   let at=32;const renderedText=[],ripples=[],paths=[],layers=[],transforms=[];
   const rect=()=>{const b=[0,4,8,12].map(offset=>v.getFloat32(at+offset,true));at+=16;return b;};
   const text=()=>{const n=v.getUint32(at,true);at+=4;const value=decoder.decode(packet.subarray(at,at+n));at=(at+n+3)&~3;return value;};
+  const readGlassLens=()=>{
+    const bounds=rect(),corners=[0,4,8,12].map(o=>v.getFloat32(at+o,true));at+=16;
+    const bits=v.getUint32(at,true);at+=4;
+    const rgb=()=>{const c=[v.getUint8(at)/255,v.getUint8(at+1)/255,v.getUint8(at+2)/255];at+=4;return c;};
+    const color=rgb(),surface=rgb(),border=rgb();
+    const f=()=>{const x=v.getFloat32(at,true);at+=4;return x;};
+    const lens={
+      bounds,corners,
+      textured:Boolean(bits&1),shadowFlush:Boolean(bits&2),
+      color,surface,border,
+      borderWidth:f(),borderAlpha:f(),edgeClear:f(),strength:f(),
+      refract:f(),magnify:f(),dispersion:f(),blurCenter:f(),blurEdge:f(),
+      frost:f(),frostBlur:f(),frostMix:f(),bevel:f(),band:f(),
+      shadow:f(),shadowSoftness:f(),shadowOffset:f(),
+      rim:f(),caustic:f(),inner:f(),reflection:f(),fresnel:f(),
+      saturation:f(),bendCurve:f(),bendDepth:f(),bodyX:f(),
+      droplet:[f(),f(),f()],
+      blob:[f(),f(),f(),f(),f(),f()],
+      blobNeck:[f(),f()],
+      lightDir:[f(),f()],lightMix:f(),
+      glow:[f(),f(),f(),f()],
+      pointerLight:[f(),f(),f(),f()],
+      droplets:[],
+      radialBend:Boolean(bits&64),
+      frostEdge:1.0,
+      blobMaterial:null,
+      glowHalo:[0,0],
+      glowBlob:1.0,
+    };
+    const dropCount=(bits>>>2)&7;
+    for(let d=0;d<dropCount;d++)lens.droplets.push([f(),f(),f(),f()]);
+    if(bits&32){
+      const bmColor=rgb();
+      lens.blobMaterial={
+        color:bmColor,
+        frost:f(),blur:f(),bendCurve:f(),bendDepth:f(),
+        borderWidth:f(),borderAlpha:f(),borderShade:f(),
+        saturation:f(),fadeAmount:f(),fadeReach:f(),
+      };
+    }
+    if(bits&128){
+      lens.frostEdge=f();
+      lens.glowHalo=[f(),f()];
+      lens.glowBlob=f();
+    }
+    return lens;
+  };
+  // Fast zero-lag same-frame pre-scan of all GlassLens commands so COHESION (uNear) & MIRROR (uAround)
+  // see every neighboring button's exact position, tint, press glow, and paint order on the same frame.
+  const frameLenses=[];
+  {
+    const savedAt=at;
+    const skipStr=()=>{const n=v.getUint32(at,true);at+=4+((n+3)&~3);};
+    for(let i=0;i<count;i++){
+      const t=v.getUint32(at,true);at+=4;
+      if(t===0)at+=4;
+      else if(t===1)at+=24;
+      else if(t===2){at+=20;skipStr();}
+      else if(t===3)at+=16;
+      else if(t===4||t===14||t===21||t===23){}
+      else if(t===5||t===11||t===17||t===25)at+=36;
+      else if(t===6){at+=4;const c=v.getUint32(at,true);at+=4+c*32;}
+      else if(t===7||t===12)at+=32;
+      else if(t===8)at+=24;
+      else if(t===9){at+=36;skipStr();}
+      else if(t===10)at+=40;
+      else if(t===13)at+=8;
+      else if(t===15){at+=20;const cs=v.getUint32(at,true);at+=4;for(let c=0;c<cs;c++){const n=v.getUint32(at,true);at+=4+n*8;}}
+      else if(t===16||t===27)at+=56;
+      else if(t===18||t===22||t===24)at+=20;
+      else if(t===19||t===20)at+=28;
+      else if(t===26)frameLenses.push(readGlassLens());
+      else break;
+    }
+    at=savedAt;
+  }
+  let lensCursor=0;
   ctx.font=defaultFont;ctx.textBaseline='alphabetic';
   for(let i=0;i<count;i++){
     const tag=v.getUint32(at,true);at+=4;
@@ -164,6 +243,26 @@ export function paintPacket(ctx, engine, packet, box, clip, sansFamily = "Arial"
       ctx.translate(x+(flipX?bw:0),y+(flipY?bh:0));ctx.scale(flipX?-1:1,flipY?-1:1);
       ctx.drawImage(entry.surface,Math.min(uv[0],uv[2])*iw,Math.min(uv[1],uv[3])*ih,Math.abs(uv[2]-uv[0])*iw,Math.abs(uv[3]-uv[1])*ih,0,0,bw,bh);
       ctx.restore();
+    }
+    else if(tag===26){
+      const lens=readGlassLens();
+      const lensIdx=lensCursor++;
+      if(!drawGlassLensGL(ctx,lens,frameLenses,lensIdx)){
+        const [x,y,bw,bh]=lens.bounds;
+        if(bw>0&&bh>0){
+          const r=Math.max(0,Math.min(lens.corners[0],bw/2,bh/2));
+          ctx.fillStyle=`rgba(${Math.round(lens.color[0]*255)},${Math.round(lens.color[1]*255)},${Math.round(lens.color[2]*255)},${lens.textured?(0.2+0.5*lens.frost):0.84})`;
+          ctx.beginPath();ctx.roundRect(x,y,bw,bh,r);ctx.fill();
+        }
+      }
+    }
+    else if(tag===27){
+      const bounds=rect(),source=rect();
+      const from=v.getUint32(at,true);at+=4;
+      const progress=v.getFloat32(at,true);at+=4;
+      const rgb=()=>{const c=[v.getUint8(at)/255,v.getUint8(at+1)/255,v.getUint8(at+2)/255];at+=4;return c;};
+      const palette=[rgb(),rgb(),rgb(),rgb()];
+      drawWaveSweepGL(ctx,{bounds,source,from,progress,palette});
     }
     else throw Error(`Unknown drawing command ${tag}`);
   }

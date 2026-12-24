@@ -3,9 +3,9 @@
 #[cfg(test)]
 extern crate self as bhoo;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 pub mod crop;
+pub(crate) mod fast_hash;
 pub mod icons;
 pub mod media;
 pub mod monet;
@@ -17,7 +17,10 @@ mod ripple;
 pub mod scroll;
 pub mod shapes;
 pub mod systems;
+mod text;
 pub mod timing;
+
+pub use text::{FontFamily, SystemFont, TextMetrics, TextStyle};
 
 pub use crop::{CropUpdate, CropViewportState};
 #[cfg(feature = "gles")]
@@ -102,8 +105,11 @@ impl Default for DividerOptions {
     }
 }
 
-use motion::{Motion, Spring};
-pub use motion::{MotionPreference, MotionScheme};
+use fast_hash::{FastHashMap, FastHashSet};
+use motion::Motion;
+pub use motion::{
+    MotionPreference, MotionScheme, Spring, SpringSample, cohesion_bridge, rubber_band, smooth_min,
+};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -202,30 +208,30 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            background: Color(18, 18, 22, 255),
-            text: Color(240, 240, 245, 255),
-            control: Color(42, 42, 50, 255),
-            hovered: Color(58, 58, 68, 255),
-            pressed: Color(76, 68, 100, 255),
-            radius: 8.0,
-            primary: Color(208, 188, 255, 255),
-            on_primary: Color(56, 30, 114, 255),
-            secondary: Color(74, 68, 88, 255),
-            outline: Color(147, 143, 153, 255),
-            error: Color(255, 180, 171, 255),
-            on_error: Color(105, 0, 5, 255),
-            on_secondary: Color(232, 222, 248, 255),
-            secondary_container: Color(74, 68, 88, 255),
-            on_secondary_container: Color(232, 222, 248, 255),
-            surface_low: Color(29, 27, 32, 255),
-            surface_high: Color(43, 41, 48, 255),
-            surface_highest: Color(54, 52, 59, 255),
-            outline_variant: Color(73, 69, 79, 255),
-            primary_container: Color(79, 55, 139, 255),
-            on_primary_container: Color(234, 221, 255, 255),
-            tertiary_container: Color(99, 59, 72, 255),
-            on_tertiary_container: Color(255, 216, 228, 255),
-            inverse_surface: Color(230, 225, 229, 255),
+            background: Color(22, 23, 29, 255),          // #16171d swame-obsidian surface
+            text: Color(242, 242, 247, 255),             // #f2f2f7
+            control: Color(34, 36, 43, 255),             // #22242b
+            hovered: Color(42, 45, 54, 255),             // #2a2d36
+            pressed: Color(58, 63, 75, 255),             // #3a3f4b
+            radius: 6.0,
+            primary: Color(196, 40, 71, 255),            // #c42847 subtle crimson accent
+            on_primary: Color(255, 255, 255, 255),
+            secondary: Color(42, 45, 54, 255),           // #2a2d36
+            outline: Color(76, 83, 98, 255),             // #4c5362
+            error: Color(224, 108, 117, 255),            // #e06c75
+            on_error: Color(22, 23, 29, 255),
+            on_secondary: Color(242, 242, 247, 255),
+            secondary_container: Color(42, 45, 54, 255),
+            on_secondary_container: Color(242, 242, 247, 255),
+            surface_low: Color(14, 14, 18, 255),         // #0e0e12
+            surface_high: Color(34, 36, 43, 255),        // #22242b
+            surface_highest: Color(42, 45, 54, 255),     // #2a2d36
+            outline_variant: Color(47, 51, 62, 255),     // #2f333e
+            primary_container: Color(143, 37, 30, 255),  // #8f251e
+            on_primary_container: Color(255, 232, 234, 255),
+            tertiary_container: Color(50, 54, 64, 255),
+            on_tertiary_container: Color(242, 242, 247, 255),
+            inverse_surface: Color(242, 242, 247, 255),
             inverse_on_surface: Color(49, 48, 51, 255),
             inverse_primary: Color(103, 80, 164, 255),
             on_surface_variant: Color(202, 196, 208, 255),
@@ -387,287 +393,190 @@ impl Default for Input {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum FontFamily {
-    #[default]
-    System,
-    Sans,
-    Serif,
-    Monospace,
-}
-
-/// User preference for text that uses the system font.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SystemFont {
-    #[default]
-    Default,
-    Serif,
-    Monospace,
-    CompactSans,
-}
-
-impl SystemFont {
-    pub const fn from_index(index: usize) -> Self {
-        match index {
-            1 => Self::Serif,
-            2 => Self::Monospace,
-            3 => Self::CompactSans,
-            _ => Self::Default,
-        }
-    }
-
-    /// Read the Spectre session preference used by native libbhoo hosts.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn load_session() -> Self {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
-            });
-        config
-            .and_then(|path| std::fs::read_to_string(path.join("wisp/settings.conf")).ok())
-            .and_then(|settings| {
-                settings.lines().rev().find_map(|line| {
-                    let (key, value) = line.split_once('=')?;
-                    if key.trim() != "font_style" {
-                        return None;
-                    }
-                    value.trim().parse::<usize>().ok()
-                })
-            })
-            .map_or(Self::Default, |index| Self::from_index(index.min(3)))
-    }
-
-    /// Apply the preference to text commands built outside a libbhoo frame.
-    pub fn resolve_commands(self, commands: &mut [DrawCommand]) {
-        for command in commands {
-            if let DrawCommand::Text { style, .. } = command
-                && style.family == FontFamily::System
-            {
-                *style = self.apply(*style);
-            }
-        }
-    }
-
-    /// Apply this choice explicitly, for example when painting a font sample.
-    pub fn apply(self, mut style: TextStyle) -> TextStyle {
-        style.family = match self {
-            Self::Default | Self::CompactSans => FontFamily::Sans,
-            Self::Serif => FontFamily::Serif,
-            Self::Monospace => FontFamily::Monospace,
-        };
-        if self == Self::CompactSans {
-            style.letter_spacing -= 0.38;
-        }
-        style
-    }
-}
-
+/// Parameters for a WebGL2/GLES Distortion Wave sweep (`DrawCommand::WaveSweep`),
+/// matching `glass-wave-model.ts` / `glass-wave-renderer.ts` (MIT, Jakub Antalik / Bilal Abdullah Gürşen).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TextStyle {
-    pub size: f32,
-    pub weight: u16,
-    /// 0 = start, 1 = center, 2 = end.
-    pub align: u8,
-    pub padding: f32,
-    pub letter_spacing: f32,
-    pub italic: bool,
-    pub family: FontFamily,
+pub struct WaveSweepCommand {
+    /// Viewport bounds where the wave renders.
+    pub bounds: Rect,
+    /// Source control rect from which the wave ring/front originates.
+    pub source: Rect,
+    /// `0` = top, `1` = bottom, `2` = left, `3` = right, `4` = center ring.
+    pub from: u8,
+    /// Normalized timeline progress `[0.0, 1.0]` over `duration(style)`.
+    pub progress: f32,
+    /// Four-color palette `[deep, vivid, light, pale]`.
+    pub palette: [Color; 4],
 }
-impl Default for TextStyle {
+
+/// Per-blob optical material when a second melted shape wears its own glass (`SURFACE_CARD`)
+/// while bridged into a clear control (`GlassSelect`, `GlassDropdownMenu`, `GlassPopover`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassBlobMaterial {
+    pub frost: f32,
+    pub blur: f32,
+    pub bend_curve: f32,
+    pub bend_depth: f32,
+    pub border_width: f32,
+    pub border_alpha: f32,
+    pub border_shade: f32,
+    pub color: Color,
+    pub saturation: f32,
+    pub fade_amount: f32,
+    pub fade_reach: f32,
+}
+
+impl Default for GlassBlobMaterial {
     fn default() -> Self {
         Self {
-            size: 16.0,
-            weight: 400,
-            align: 0,
-            padding: 0.0,
-            letter_spacing: 0.0,
-            italic: false,
-            family: FontFamily::System,
+            frost: 0.6,
+            blur: 10.25,
+            bend_curve: 12.0,
+            bend_depth: 0.7,
+            border_width: 0.3,
+            border_alpha: 0.79,
+            border_shade: 1.0,
+            color: Color(0, 0, 0, 255),
+            saturation: 1.5,
+            fade_amount: 0.0,
+            fade_reach: 0.5,
         }
     }
 }
-impl TextStyle {
-    pub const LABEL: Self = Self {
-        size: 14.0,
-        weight: 500,
-        align: 1,
-        padding: 16.0,
-        letter_spacing: 0.096,
-        italic: false,
-        family: FontFamily::System,
-    };
+
+/// Optical SDF Liquid Glass lens (backdrop refraction, dispersion, frost blur, gooey SDF).
+/// matching `bilalgursen/liquid-glass` `engine.ts` (MIT License).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlassLensCommand {
+    /// Body rectangle in logical pixels.
+    pub bounds: Rect,
+    /// Per-corner radii `[top_left, top_right, bottom_right, bottom_left]` in logical pixels.
+    pub corners: [f32; 4],
+    /// `true` = clear/frosted backdrop-refracting glass; `false` = solid tinted glass.
+    pub textured: bool,
+    /// Tint color (for clear/frosted) or body color (for tinted).
+    pub color: Color,
+    /// Page surface color used where backdrop is empty or rim thins.
+    pub surface: Color,
+    /// Inner rim border line color, width (logical px), and opacity (`0..=1`).
+    pub border: Color,
+    pub border_width: f32,
+    pub border_alpha: f32,
+    /// How much tinted glass thins toward `surface` at the rim.
+    pub edge_clear: f32,
+    /// Overall glass lighting strength (`0` = flat liquid, `1` = full glass lighting).
+    pub strength: f32,
+    /// Refraction & blur optics in design units (`120` design units = shorter side).
+    pub refract: f32,
+    pub magnify: f32,
+    pub dispersion: f32,
+    pub blur_center: f32,
+    pub blur_edge: f32,
+    /// Flat frost tint cover (`0` = crystal clear, `1` = fully frosted).
+    pub frost: f32,
+    /// Gaussian frost blur deviation in logical pixels (`0` = sharp).
+    pub frost_blur: f32,
+    /// Mix between sharp bend and frosted blur (`0..=1`, default `1`).
+    pub frost_mix: f32,
+    /// Bevel width in design units (default `62.0`).
+    pub bevel: f32,
+    /// Optional bend band override in design units (`0` = default `bevel * 0.35`).
+    pub band: f32,
+    /// Drop shadow opacity, softness (design units), vertical offset (design units), flush flag.
+    pub shadow: f32,
+    pub shadow_softness: f32,
+    pub shadow_offset: f32,
+    pub shadow_flush: bool,
+    /// Lighting multipliers (`1.0` = kit defaults).
+    pub rim: f32,
+    pub caustic: f32,
+    pub inner: f32,
+    pub reflection: f32,
+    pub fresnel: f32,
+    pub saturation: f32,
+    pub bend_curve: f32,
+    pub bend_depth: f32,
+    /// Horizontal body pull-back when a droplet separates (logical px).
+    pub body_x: f32,
+    /// Single gooey droplet `[x_rel_center, radius, softness_k]` in logical px (`radius == 0` disables).
+    pub droplet: [f32; 3],
+    /// Up to 4 chained budding droplets `[x_rel_center, y_rel_center, radius, softness_k]` in logical px.
+    pub droplets: [[f32; 4]; 4],
+    pub droplet_count: u8,
+    /// Optional melted second rounded box `[x_rel, y_rel, hx, hy, radius, softness_k]` in logical px.
+    pub blob: [f32; 6],
+    /// Optional neck gather `[x_rel, width]` in logical px (`width == 0` disables).
+    pub blob_neck: [f32; 2],
+    /// Cursor-reactive rim light direction (unit vector) and blend factor (`0..=1`).
+    pub light_dir: [f32; 2],
+    pub light_mix: f32,
+    /// Internal press glow `[x_rel, y_rel, radius, amount]` in logical px.
+    pub glow: [f32; 4],
+    /// Pointer highlight `[x_rel, y_rel, radius, amount]` in logical px.
+    pub pointer_light: [f32; 4],
+    /// Explicit radial SVG-style bend flag (used by `GlassCard`; `false` for `GlassPopup`).
+    pub radial_bend: bool,
+    /// Rim frost multiplier (`1.0` default, `1.15` on `GlassPopup` `SURFACE_CARD`).
+    pub frost_edge: f32,
+    /// Optional separate glass material for `blob` (`uBlobMat`, `uBlobLine`, `uBlobLook`, `uBlobFade`).
+    pub blob_material: Option<GlassBlobMaterial>,
+    /// Press glow spillover halo `[around_mode (0=none, 1=body, 2=blob), amount]`.
+    pub glow_halo: [f32; 2],
+    /// How much of `glow` the melted `blob` receives (`0..=1`, default `1.0`).
+    pub glow_blob: f32,
 }
-/// Backend-supplied normalized ASCII advances. Fixed storage; no per-frame font queries.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TextMetrics {
-    pub normal: [f32; 95],
-    pub medium: [f32; 95],
-    pub serif: [[f32; 95]; 2],
-    pub monospace: [[f32; 95]; 2],
-    /// Normalized password-mask bullet advance, by font family and weight.
-    pub bullet: [[f32; 2]; 3],
-    pub system_font: SystemFont,
-    /// Baseline displacement from the center of a text line, in em units.
-    pub normal_baseline_offset: f32,
-    pub medium_baseline_offset: f32,
-}
-impl Default for TextMetrics {
+
+impl Default for GlassLensCommand {
     fn default() -> Self {
         Self {
-            normal: [0.55; 95],
-            medium: [0.55; 95],
-            serif: [[0.55; 95]; 2],
-            monospace: [[0.60; 95]; 2],
-            bullet: [[0.35; 2], [0.35; 2], [0.60; 2]],
-            system_font: SystemFont::Default,
-            normal_baseline_offset: 0.3,
-            medium_baseline_offset: 0.3,
+            bounds: Rect::default(),
+            corners: [20.0; 4],
+            textured: true,
+            color: Color(255, 255, 255, 255),
+            surface: Color(23, 24, 28, 255),
+            border: Color(255, 255, 255, 255),
+            border_width: 1.0,
+            border_alpha: 0.0,
+            edge_clear: 0.25,
+            strength: 1.0,
+            refract: 37.0,
+            magnify: 0.0,
+            dispersion: 0.12,
+            blur_center: 0.35,
+            blur_edge: 2.2,
+            frost: 0.0,
+            frost_blur: 0.0,
+            frost_mix: 1.0,
+            bevel: 62.0,
+            band: 0.0,
+            shadow: 0.12,
+            shadow_softness: 34.0,
+            shadow_offset: 22.0,
+            shadow_flush: false,
+            rim: 1.0,
+            caustic: 1.0,
+            inner: 1.0,
+            reflection: 1.0,
+            fresnel: 1.0,
+            saturation: 1.0,
+            bend_curve: 1.6,
+            bend_depth: 1.0,
+            body_x: 0.0,
+            droplet: [0.0; 3],
+            droplets: [[0.0; 4]; 4],
+            droplet_count: 0,
+            blob: [0.0; 6],
+            blob_neck: [0.0; 2],
+            light_dir: [0.7071, -0.7071],
+            light_mix: 0.0,
+            glow: [0.0; 4],
+            pointer_light: [0.0; 4],
+            radial_bend: false,
+            frost_edge: 1.0,
+            blob_material: None,
+            glow_halo: [0.0; 2],
+            glow_blob: 1.0,
         }
-    }
-}
-impl TextMetrics {
-    /// Set browser-calibrated ASCII advances for a family and two weight groups.
-    pub fn set_family_advance(&mut self, family: u32, code: u32, normal: f32, medium: f32) {
-        if code == '•' as u32 && family < 3 && (0.0..=2.0).contains(&normal) && (0.0..=2.0).contains(&medium) {
-            self.bullet[family as usize] = [normal, medium];
-            return;
-        }
-        if !(32..127).contains(&code)
-            || !(0.0..=2.0).contains(&normal)
-            || !(0.0..=2.0).contains(&medium)
-        {
-            return;
-        }
-        let index = code as usize - 32;
-        match family {
-            0 => {
-                self.normal[index] = normal;
-                self.medium[index] = medium;
-            }
-            1 => {
-                self.serif[0][index] = normal;
-                self.serif[1][index] = medium;
-            }
-            2 => {
-                self.monospace[0][index] = normal;
-                self.monospace[1][index] = medium;
-            }
-            _ => {}
-        }
-    }
-
-    fn resolve(&self, style: TextStyle) -> TextStyle {
-        if style.family == FontFamily::System {
-            self.system_font.apply(style)
-        } else {
-            style
-        }
-    }
-
-    pub(crate) fn ascii_advances(&self, style: TextStyle) -> (&[f32; 95], f32) {
-        let style = self.resolve(style);
-        let medium = style.weight >= 500;
-        let advances = match style.family {
-            FontFamily::Serif => &self.serif[usize::from(medium)],
-            FontFamily::Monospace => &self.monospace[usize::from(medium)],
-            _ if medium => &self.medium,
-            _ => &self.normal,
-        };
-        (advances, style.size)
-    }
-
-    pub fn lines(
-        &self,
-        text: &str,
-        max_width: f32,
-        style: TextStyle,
-        mut line: impl FnMut(&str),
-    ) -> usize {
-        let mut start = 0;
-        let mut end = 0;
-        let mut width = 0.0;
-        let mut count = 0;
-        for word in text.split_whitespace() {
-            let offset = word.as_ptr() as usize - text.as_ptr() as usize;
-            let w = self.width(word, style);
-            let gap = if end > start {
-                self.width(&text[end..offset], style)
-            } else {
-                0.0
-            };
-            if end > start && (width + gap + w > max_width || text[end..offset].contains('\n')) {
-                line(&text[start..end]);
-                count += 1;
-                start = offset;
-                width = w;
-            } else {
-                if end == start {
-                    start = offset;
-                }
-                width += gap + w;
-            }
-            end = offset + word.len();
-        }
-        if end > start {
-            line(&text[start..end]);
-            count += 1;
-        } else if count == 0 {
-            line("");
-            count = 1;
-        }
-        count
-    }
-    pub fn width(&self, text: &str, style: TextStyle) -> f32 {
-        let style = self.resolve(style);
-        let medium = style.weight >= 500;
-        let advances = match style.family {
-            FontFamily::Serif => &self.serif[usize::from(medium)],
-            FontFamily::Monospace => &self.monospace[usize::from(medium)],
-            _ if medium => &self.medium,
-            _ => &self.normal,
-        };
-        let mut count = 0;
-        let mut width = 0.0;
-        // ASCII is the common path. For other text use one fallback advance per
-        // grapheme, so combining marks and joined emoji are not counted twice.
-        let visible = |c: char| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '\u{00ad}' | '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}'
-                )
-        };
-        let mut add = |ch: char, wide: bool| {
-            let code = ch as usize;
-            width += if wide {
-                style.size
-            } else if ch == '•' {
-                let family = match style.family { FontFamily::Serif => 1, FontFamily::Monospace => 2, _ => 0 };
-                self.bullet[family][usize::from(medium)] * style.size
-            } else if (32..127).contains(&code) {
-                advances[code - 32] * style.size
-            } else {
-                style.size * 0.6
-            };
-            count += 1;
-        };
-        if text.is_ascii() {
-            for ch in text.chars().filter(|c| visible(*c)) {
-                add(ch, false);
-            }
-        } else {
-            for grapheme in text.graphemes(true) {
-                let columns = UnicodeWidthStr::width(grapheme);
-                if columns > 0
-                    && let Some(ch) = grapheme.chars().find(|c| visible(*c))
-                {
-                    add(ch, columns >= 2);
-                }
-            }
-        }
-        width + (count - 1).max(0) as f32 * style.letter_spacing
     }
 }
 
@@ -778,6 +687,10 @@ pub enum DrawCommand {
         radius: f32,
     },
     PopLayer,
+    /// Optical SDF Liquid Glass lens (backdrop refraction, dispersion, frost blur, gooey SDF).
+    GlassLens(Box<GlassLensCommand>),
+    /// Full-viewport Distortion Wave sweep (lensing, progressive blur, rim glow, particles).
+    WaveSweep(Box<WaveSweepCommand>),
 }
 
 /// Axis-aligned clip of the shape's square viewport after rotation.
@@ -887,10 +800,10 @@ pub struct Ui {
     keyboard_focus: bool,
     focus_order: Vec<u64>,
     next_focus_order: Vec<u64>,
-    part_focus: HashMap<u64, usize>,
-    scrolls: HashMap<u64, scroll::ScrollPhysics>,
-    checkbox_transitions: HashMap<u64, (CheckState, CheckState)>,
-    seen: HashSet<u64>,
+    part_focus: FastHashMap<u64, usize>,
+    scrolls: FastHashMap<u64, scroll::ScrollPhysics>,
+    checkbox_transitions: FastHashMap<u64, (CheckState, CheckState)>,
+    seen: FastHashSet<u64>,
     motion: Motion,
     ripples: ripple::Ripples,
     pause_generation: u64,
@@ -900,8 +813,8 @@ pub struct Ui {
     tooltip_started: Option<(u64, f64)>,
     tooltip_showing: Option<u64>,
     semantics: Vec<SemanticNode>,
-    scroll_limits: HashMap<u64, f32>,
-    text_cache: HashMap<Arc<str>, CachedText>,
+    scroll_limits: FastHashMap<u64, f32>,
+    text_cache: FastHashMap<Arc<str>, CachedText>,
     text_bytes: usize,
     epoch: u64,
     time: f64,
@@ -929,10 +842,10 @@ impl Default for Ui {
             keyboard_focus: false,
             focus_order: Vec::new(),
             next_focus_order: Vec::new(),
-            part_focus: HashMap::new(),
-            scrolls: HashMap::new(),
-            checkbox_transitions: HashMap::new(),
-            seen: HashSet::new(),
+            part_focus: FastHashMap::default(),
+            scrolls: FastHashMap::default(),
+            checkbox_transitions: FastHashMap::default(),
+            seen: FastHashSet::default(),
             motion: Motion::default(),
             ripples: ripple::Ripples::default(),
             pause_generation: 0,
@@ -942,8 +855,8 @@ impl Default for Ui {
             tooltip_started: None,
             tooltip_showing: None,
             semantics: Vec::new(),
-            scroll_limits: HashMap::new(),
-            text_cache: HashMap::new(),
+            scroll_limits: FastHashMap::default(),
+            text_cache: FastHashMap::default(),
             text_bytes: 0,
             epoch: 0,
             time: 0.0,
@@ -1027,8 +940,12 @@ impl Ui {
         self.continuous = false;
         self.wakeup = None;
         self.semantics.clear();
-        self.scroll_limits.clear();
-        self.seen.clear();
+        if !self.scroll_limits.is_empty() {
+            self.scroll_limits.clear();
+        }
+        if !self.seen.is_empty() {
+            self.seen.clear();
+        }
         self.next_focus_order.clear();
         self.overlays.clear();
         self.overlay_active = false;
@@ -1138,15 +1055,21 @@ impl Ui {
         }
         frame.ui.motion.finish();
         frame.ui.ripples.finish();
-        frame
-            .ui
-            .part_focus
-            .retain(|id, _| frame.ui.seen.contains(id));
-        frame
-            .ui
-            .checkbox_transitions
-            .retain(|id, _| frame.ui.seen.contains(id));
-        frame.commands.append(&mut frame.ui.overlays);
+        if !frame.ui.part_focus.is_empty() {
+            frame
+                .ui
+                .part_focus
+                .retain(|id, _| frame.ui.seen.contains(id));
+        }
+        if !frame.ui.checkbox_transitions.is_empty() {
+            frame
+                .ui
+                .checkbox_transitions
+                .retain(|id, _| frame.ui.seen.contains(id));
+        }
+        if !frame.ui.overlays.is_empty() {
+            frame.commands.append(&mut frame.ui.overlays);
+        }
         frame
             .ui
             .text_metrics
@@ -1372,6 +1295,61 @@ impl Frame<'_> {
             initial,
             self.ui.motion_scheme.fast_spatial(),
         )
+    }
+    /// Sample an unclamped analytic spring (supports overshoot, arbitrary scalar ranges, and velocity).
+    pub fn animate_spring(
+        &mut self,
+        id: u64,
+        property: u8,
+        target: f32,
+        initial: f32,
+        spring: Spring,
+    ) -> SpringSample {
+        self.ui.motion.spring(id, property, target, initial, spring)
+    }
+    /// Inject instantaneous velocity into an active unclamped spring track.
+    pub fn spring_impulse(&mut self, id: u64, property: u8, impulse: f32) {
+        self.ui.motion.spring_impulse(id, property, impulse);
+    }
+    /// Sample a damped sinusoidal shake offset (settling cleanly to `0.0`).
+    pub fn animate_shake(
+        &mut self,
+        id: u64,
+        property: u8,
+        trigger: bool,
+        amplitude: f32,
+        frequency_hz: f32,
+        decay: f32,
+    ) -> f32 {
+        self.ui
+            .motion
+            .shake(id, property, trigger, amplitude, frequency_hz, decay)
+    }
+    /// Elapsed seconds since `(id, property)` first became active.
+    pub fn animate_elapsed(&mut self, id: u64, property: u8) -> f64 {
+        self.ui.motion.elapsed(id, property)
+    }
+    /// Request another animation frame from the host loop (sets `FrameOutcome::active = true`).
+    pub fn request_animation(&mut self) {
+        self.ui.motion.request_frame();
+    }
+    /// Sample an interruptible duration-based tween.
+    pub fn animate_tween(
+        &mut self,
+        id: u64,
+        property: u8,
+        target: f32,
+        initial: f32,
+        enter: timing::TweenSpec,
+        exit: timing::TweenSpec,
+    ) -> f32 {
+        self.ui
+            .motion
+            .tween(id, property, target, initial, enter, exit)
+    }
+    /// Current user motion preference (`Full` or `Reduced`).
+    pub fn motion_preference(&self) -> MotionPreference {
+        self.ui.motion_preference
     }
     fn interact(&mut self, id: u64, bounds: Rect, enabled: bool) -> Response {
         assert!(
@@ -1641,9 +1619,34 @@ impl Frame<'_> {
         let style = TextStyle::default();
         let metrics = self.ui.text_metrics;
         let width = self.bounds.width;
-        let count = metrics.lines(text, width, style, |_| {}).max(1);
+        let base = text.as_ptr() as usize;
+        let mut first_span = (0usize, 0usize);
+        let mut count = 0usize;
+        metrics.lines(text, width, style, |line| {
+            if count == 0 && !line.is_empty() {
+                first_span = (line.as_ptr() as usize - base, line.len());
+            }
+            count += 1;
+        });
+        let count = count.max(1);
         let height = (count as f32 * 24.0).max(28.0);
         let b = self.allocate(height);
+        let color = self.content_color.unwrap_or(self.ui.theme.text);
+        if count == 1 {
+            let y = b.y + (height - 24.0) * 0.5;
+            let first_line = &text[first_span.0..first_span.0 + first_span.1];
+            self.styled_text(
+                Rect {
+                    y,
+                    height: 24.0,
+                    ..b
+                },
+                first_line,
+                color,
+                style,
+            );
+            return;
+        }
         let mut index = 0;
         metrics.lines(text, width, style, |line| {
             let y = b.y + (height - count as f32 * 24.0) * 0.5 + index as f32 * 24.0;
@@ -1654,7 +1657,7 @@ impl Frame<'_> {
                     ..b
                 },
                 line,
-                self.content_color.unwrap_or(self.ui.theme.text),
+                color,
                 style,
             );
             index += 1;

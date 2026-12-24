@@ -1,48 +1,50 @@
 //! Private GLES 3 renderer. All GL calls stay on the thread with the current context.
 mod atlas;
+mod background;
 mod cache;
 mod commands;
 pub(crate) mod fonts;
 mod geometry;
+mod pipeline;
 mod shaders;
 mod timers;
 
+pub(crate) use background::BackgroundMode;
+pub use background::BackgroundOptions;
 pub use timers::GpuFrameTiming;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum BackgroundMode {
-    #[default]
-    Normal,
-    Bypass,
-    Frozen,
-}
-
-use crate::{Color, DrawCommand, Rect};
-use atlas::{Glyph, GlyphKey, ShapeKey};
+use crate::{
+    Color, DrawCommand, Rect,
+    fast_hash::{FastHashMap, FastHashSet},
+};
+use atlas::{GLYPH_L1_EMPTY, GLYPH_L1_SIZE, Glyph, ShapeCache, premultiply_rgba};
+use background::{Background, background_target_size, ensure_background_target};
 use cache::{CachedLayer, LayerCacheKey};
-use fonts::{FontSet, ShapedLine};
+use fonts::FontSet;
 use geometry::PlanarTransform;
 use glow::HasContext;
-use shaders::{
-    BLIT_FRAGMENT, BLIT_VERTEX, FLAT_FRAGMENT, FLAT_VERTEX, FRAGMENT, GLYPH_FRAGMENT, GLYPH_VERTEX,
-    IMAGE_FRAGMENT, IMAGE_VERTEX, ROUNDED_FRAGMENT, ROUNDED_IMAGE_FRAGMENT, ROUNDED_IMAGE_VERTEX,
-    ROUNDED_VERTEX, VERTEX,
+use pipeline::{
+    ActiveBuffer, BatchKind, MASK_UBER, MeshVertex, ProgramKind, QuadInstance, STRIDE,
+    ShaderProgram, StreamBuffer, UberProgram, Vertex, compile_initial_programs,
+    compile_mesh_program, compile_uber_program, configure_inst_attribs, configure_mesh_attribs,
+    resolve_inst_program, resolve_vertex_program,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    error::Error,
-    path::Path,
-    sync::Arc,
-};
+use std::{error::Error, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const GLYPH_ATLAS: usize = 2048;
 const IMAGE_ATLAS: usize = 2048;
-const VERTEX_FLOATS: usize = 15;
-const STRIDE: i32 = (VERTEX_FLOATS * 4) as i32;
 const ITALIC_SHEAR: f32 = 0.212_556_56; // tan(12 deg) oblique fallback
 const MAX_LAYER_DEPTH: usize = 16;
 const MAX_STANDALONE_IMAGES: usize = 8;
+
+pub(super) struct PendingAtlasRect {
+    pub(super) x: usize,
+    pub(super) y: usize,
+    pub(super) w: usize,
+    pub(super) h: usize,
+    pub(super) data: Vec<u8>,
+}
 
 pub(super) struct StandaloneImage {
     pub(super) texture: glow::Texture,
@@ -50,6 +52,7 @@ pub(super) struct StandaloneImage {
     pub(super) height: u32,
     pub(super) opaque: bool,
     pub(super) filter_mode: u8,
+    pub(super) has_mipmaps: bool,
     pub(super) last_frame: u64,
 }
 
@@ -81,253 +84,26 @@ struct ActiveLayer {
     passthrough: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BackgroundOptions {
-    /// Physical resolution scale for rendering the background shader (`0.1..=1.0`).
-    /// Values below `1.0` render into an aspect-preserving offscreen texture and upscale
-    /// with bilinear filtering before drawing the full-resolution UI.
-    pub scale: f32,
-    /// Minimum interval in seconds between animated background shader updates (`0.0` = every frame).
-    /// Between updates (and across all redraws in reduced motion), the cached texture is reused.
-    pub update_interval: f64,
-}
-
-impl Default for BackgroundOptions {
-    fn default() -> Self {
-        Self {
-            scale: 1.0,
-            update_interval: 0.0,
-        }
-    }
-}
-
-struct BackgroundTarget {
-    fbo: glow::Framebuffer,
-    texture: glow::Texture,
-    width: u32,
-    height: u32,
-    last_time: Option<f64>,
-    valid: bool,
-}
-
-struct Background {
-    program: glow::Program,
-    time: Option<glow::UniformLocation>,
-    resolution: Option<glow::UniformLocation>,
-    composite_program: glow::Program,
-    options: BackgroundOptions,
-    target: Option<BackgroundTarget>,
-}
-
-impl Background {
-    fn new(gl: &glow::Context, fragment: &str, options: BackgroundOptions) -> Result<Self> {
-        const VERTEX: &str = "#version 300 es\nvoid main() {
-            vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-            gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-        }";
-        const COMPOSITE_VERTEX: &str = "#version 300 es\nout vec2 v_uv;
-        void main() {
-            vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-            v_uv = p;
-            gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-        }";
-        const COMPOSITE_FRAGMENT: &str = "#version 300 es\nprecision highp float;
-        uniform sampler2D bg_tex;
-        in vec2 v_uv;
-        out vec4 fragment_color;
-        void main() {
-            fragment_color = texture(bg_tex, v_uv);
-        }";
-        // SAFETY: The caller holds the current GLES context.
-        unsafe {
-            let link = |vert: &str, frag: &str, label: &str| -> Result<glow::Program> {
-                let program = gl.create_program()?;
-                let linked = (|| -> Result<()> {
-                    for (kind, source) in [
-                        (glow::VERTEX_SHADER, vert),
-                        (glow::FRAGMENT_SHADER, frag),
-                    ] {
-                        let shader = gl.create_shader(kind)?;
-                        gl.shader_source(shader, source);
-                        gl.compile_shader(shader);
-                        if !gl.get_shader_compile_status(shader) {
-                            let log = gl.get_shader_info_log(shader);
-                            gl.delete_shader(shader);
-                            return Err(format!("{label}: {log}").into());
-                        }
-                        gl.attach_shader(program, shader);
-                        gl.delete_shader(shader);
-                    }
-                    gl.link_program(program);
-                    if !gl.get_program_link_status(program) {
-                        return Err(
-                            format!("{label}: {}", gl.get_program_info_log(program)).into()
-                        );
-                    }
-                    Ok(())
-                })();
-                if let Err(error) = linked {
-                    gl.delete_program(program);
-                    return Err(error);
-                }
-                Ok(program)
-            };
-            let program = link(VERTEX, fragment, "Background shader")?;
-            let composite_program =
-                match link(COMPOSITE_VERTEX, COMPOSITE_FRAGMENT, "Background composite") {
-                    Ok(p) => p,
-                    Err(err) => {
-                        gl.delete_program(program);
-                        return Err(err);
-                    }
-                };
-            gl.use_program(Some(composite_program));
-            gl.uniform_1_i32(gl.get_uniform_location(composite_program, "bg_tex").as_ref(), 0);
-            gl.use_program(None);
-            Ok(Self {
-                program,
-                time: gl.get_uniform_location(program, "u_time"),
-                resolution: gl.get_uniform_location(program, "u_res"),
-                composite_program,
-                options: BackgroundOptions {
-                    scale: if options.scale.is_finite() {
-                        options.scale.clamp(0.1, 1.0)
-                    } else {
-                        1.0
-                    },
-                    update_interval: if options.update_interval.is_finite() {
-                        options.update_interval.max(0.0)
-                    } else {
-                        0.0
-                    },
-                },
-                target: None,
-            })
-        }
-    }
-
-    unsafe fn destroy(&mut self, gl: &glow::Context) {
-        unsafe {
-            if let Some(target) = self.target.take() {
-                gl.delete_framebuffer(target.fbo);
-                gl.delete_texture(target.texture);
-            }
-            gl.delete_program(self.composite_program);
-            gl.delete_program(self.program);
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ProgramKind {
-    Flat,
-    Rounded,
-    Glyph,
-    Image,
-    Blit,
-    RoundedImage,
-    Uber,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BatchKind {
-    FlatOpaque,
-    FlatBlended,
-    Rounded,
-    Glyph,
-    ImageOpaque,
-    Image,
-    BlitOpaque,
-    Blit,
-    RoundedImage,
-    Uber,
-}
-
-impl BatchKind {
-    fn program(self) -> ProgramKind {
-        match self {
-            Self::FlatOpaque | Self::FlatBlended => ProgramKind::Flat,
-            Self::Rounded => ProgramKind::Rounded,
-            Self::Glyph => ProgramKind::Glyph,
-            Self::ImageOpaque | Self::Image => ProgramKind::Image,
-            Self::BlitOpaque | Self::Blit => ProgramKind::Blit,
-            Self::RoundedImage => ProgramKind::RoundedImage,
-            Self::Uber => ProgramKind::Uber,
-        }
-    }
-
-    fn blend(self) -> bool {
-        !matches!(self, Self::FlatOpaque | Self::ImageOpaque | Self::BlitOpaque)
-    }
-}
-
-struct ShaderProgram {
-    program: glow::Program,
-    viewport: glow::UniformLocation,
-}
-
-unsafe fn compile_program(
-    gl: &glow::Context,
-    vert: &str,
-    frag: &str,
-    label: &str,
-) -> Result<ShaderProgram> {
-    unsafe {
-        let program = gl.create_program()?;
-        let mut shaders = Vec::new();
-        for (kind, source) in [(glow::VERTEX_SHADER, vert), (glow::FRAGMENT_SHADER, frag)] {
-            let shader = match gl.create_shader(kind) {
-                Ok(shader) => shader,
-                Err(e) => {
-                    for shader in shaders {
-                        gl.delete_shader(shader);
-                    }
-                    gl.delete_program(program);
-                    return Err(e.into());
-                }
-            };
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                for shader in shaders {
-                    gl.delete_shader(shader);
-                }
-                gl.delete_program(program);
-                return Err(format!("GLES {label} shader compilation: {log}").into());
-            }
-            gl.attach_shader(program, shader);
-            shaders.push(shader);
-        }
-        gl.link_program(program);
-        for shader in shaders {
-            gl.detach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            return Err(format!("GLES {label} program link: {log}").into());
-        }
-        let viewport = gl
-            .get_uniform_location(program, "viewport")
-            .ok_or_else(|| format!("Missing viewport uniform in {label} shader"))?;
-        Ok(ShaderProgram { program, viewport })
-    }
-}
-
 pub struct Renderer {
     gl: glow::Context,
-    program: glow::Program,
-    flat_prog: ShaderProgram,
-    rounded_prog: ShaderProgram,
-    glyph_prog: ShaderProgram,
-    image_prog: ShaderProgram,
-    blit_prog: ShaderProgram,
-    rounded_image_prog: ShaderProgram,
+    uber_prog: Option<UberProgram>,
+    flat_prog: Option<ShaderProgram>,
+    rounded_prog: Option<ShaderProgram>,
+    glyph_prog: Option<ShaderProgram>,
+    image_prog: Option<ShaderProgram>,
+    blit_prog: Option<ShaderProgram>,
+    rounded_image_prog: Option<ShaderProgram>,
+    inst_glyph_prog: Option<ShaderProgram>,
+    inst_fast2d_prog: Option<ShaderProgram>,
+    inst_uber_prog: Option<ShaderProgram>,
+    mesh_prog: Option<ShaderProgram>,
     fbo_bgra: bool,
-    batch_kind: BatchKind,
+    is_software: bool,
+    batch_mask: u16,
+    batch_has_large_opaque: bool,
+    active_buffer: ActiveBuffer,
+    bound_vao: ActiveBuffer,
+    tex1_external: bool,
     bound_program: Option<ProgramKind>,
     blend_enabled: bool,
     current_viewport: [f32; 2],
@@ -343,6 +119,8 @@ pub struct Renderer {
     gpu_index_quads: usize,
     vbo_quad_offset: usize,
     frame_vbo_orphaned: bool,
+    inst_buf: StreamBuffer,
+    mesh_buf: StreamBuffer,
     stats: RenderStats,
     indices: Vec<u32>,
     screen_clip: Rect,
@@ -355,31 +133,40 @@ pub struct Renderer {
     layer_pool: Vec<LayerTarget>,
     active_layers: Vec<ActiveLayer>,
     cached_layers: Vec<CachedLayer>,
-    seen_layers_prev: HashSet<LayerCacheKey>,
-    seen_layers_curr: HashSet<LayerCacheKey>,
+    seen_layers_prev: FastHashSet<LayerCacheKey>,
+    seen_layers_curr: FastHashSet<LayerCacheKey>,
     rendering_to_cache: bool,
     cache_render_fbo: Option<glow::Framebuffer>,
+    atlas_clear_fbo: Option<glow::Framebuffer>,
     target_fbo: Option<glow::Framebuffer>,
     texture: glow::Texture,
     image_texture: glow::Texture,
     inherited_clip_texture: glow::Texture,
-    image_atlas: Vec<u8>,
+    image_atlas_ready: bool,
+    image_reset: bool,
+    image_reset_this_frame: bool,
+    image_dirty_rows: Option<(usize, usize)>,
+    pending_images: Vec<PendingAtlasRect>,
     image_shelf: [usize; 3],
-    images: HashMap<u32, ([f32; 4], bool)>,
-    standalone_images: HashMap<u32, StandaloneImage>,
+    images: FastHashMap<u32, ([f32; 4], bool)>,
+    standalone_images: FastHashMap<u32, StandaloneImage>,
     frame_counter: u64,
-    viewport: glow::UniformLocation,
-    inherited_clip_count: glow::UniformLocation,
-    inherited_clip_scale: glow::UniformLocation,
     fonts: FontSet,
-    glyphs: HashMap<GlyphKey, Glyph>,
-    shape_cache: HashMap<ShapeKey, Arc<ShapedLine>>,
+    glyphs: FastHashMap<u64, Glyph>,
+    glyph_l1: Box<[(u64, Glyph); GLYPH_L1_SIZE]>,
+    shape_cache: ShapeCache,
     shaper_buf: harfrust::Buffer,
     zeno_scratch: zeno::Scratch,
-    atlas: Vec<u8>,
+    zeno_pen_cmds: Vec<zeno::Command>,
+    glyph_reset: bool,
+    glyph_reset_this_frame: bool,
+    glyph_dirty_rows: Option<(usize, usize)>,
+    pending_glyphs: Vec<PendingAtlasRect>,
     shelf: [usize; 3],
     scale: f32,
-    vertices: Vec<f32>,
+    vertices: Vec<Vertex>,
+    instances: Vec<QuadInstance>,
+    mesh_verts: Vec<MeshVertex>,
     path_points: Vec<[f32; 2]>,
 }
 
@@ -388,73 +175,50 @@ impl Renderer {
         let fonts = FontSet::load(font_path)?;
         // SAFETY: the caller keeps the GLES context current for creation, rendering, and Drop.
         unsafe {
-            let program = gl.create_program()?;
-            let mut shaders = Vec::new();
-            for (kind, source) in [
-                (glow::VERTEX_SHADER, VERTEX),
-                (glow::FRAGMENT_SHADER, FRAGMENT),
-            ] {
-                let shader = match gl.create_shader(kind) {
-                    Ok(shader) => shader,
-                    Err(e) => {
-                        for shader in shaders {
-                            gl.delete_shader(shader);
-                        }
-                        gl.delete_program(program);
-                        return Err(e.into());
-                    }
-                };
-                gl.shader_source(shader, source);
-                gl.compile_shader(shader);
-                if !gl.get_shader_compile_status(shader) {
-                    let log = gl.get_shader_info_log(shader);
-                    gl.delete_shader(shader);
-                    for shader in shaders {
-                        gl.delete_shader(shader);
-                    }
-                    gl.delete_program(program);
-                    return Err(format!("GLES shader compilation: {log}").into());
-                }
-                gl.attach_shader(program, shader);
-                shaders.push(shader);
-            }
-            gl.link_program(program);
-            for shader in shaders {
-                gl.detach_shader(program, shader);
-                gl.delete_shader(shader);
-            }
-            if !gl.get_program_link_status(program) {
-                let log = gl.get_program_info_log(program);
-                gl.delete_program(program);
-                return Err(format!("GLES program link: {log}").into());
-            }
-            let viewport = gl
-                .get_uniform_location(program, "viewport")
-                .ok_or("Missing viewport uniform")?;
-            let inherited_clip_count = gl.get_uniform_location(program, "inherited_clip_count").ok_or("Missing clip count uniform")?;
-            let inherited_clip_scale = gl.get_uniform_location(program, "inherited_clip_scale").ok_or("Missing clip scale uniform")?;
+            let gl_version = gl.get_parameter_string(glow::VERSION);
+            let gl_renderer = gl.get_parameter_string(glow::RENDERER);
+            let lower_renderer = gl_renderer.to_ascii_lowercase();
+            let is_software = ["llvmpipe", "softpipe", "swrast", "software"]
+                .iter()
+                .any(|s| lower_renderer.contains(s));
+            let initial = compile_initial_programs(&gl, is_software)?;
+            let [
+                flat_prog,
+                rounded_prog,
+                glyph_prog,
+                image_prog,
+                blit_prog,
+                rounded_image_prog,
+            ] = initial.sw_progs;
+            let exts = gl.supported_extensions();
+
+            // General 48-byte Vertex VAO (transformed / clip-plane geometry & background draw)
             let vao = gl.create_vertex_array()?;
             let vbo = gl.create_buffer()?;
             let ebo = gl.create_buffer()?;
-            let texture = gl.create_texture()?;
-            let image_texture = gl.create_texture()?;
-            let inherited_clip_texture = gl.create_texture()?;
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
-            let mut offset = 0;
-            for (index, size) in [2, 2, 2, 4, 2, 1, 1, 1].into_iter().enumerate() {
-                gl.enable_vertex_attrib_array(index as u32);
-                gl.vertex_attrib_pointer_f32(
-                    index as u32,
-                    size,
-                    glow::FLOAT,
-                    false,
-                    STRIDE,
-                    offset,
-                );
-                offset += size * 4;
-            }
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, STRIDE, 0);
+            gl.enable_vertex_attrib_array(1);
+            gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, STRIDE, 8);
+            gl.enable_vertex_attrib_array(2);
+            gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, STRIDE, 16);
+            gl.enable_vertex_attrib_array(3);
+            gl.vertex_attrib_pointer_f32(3, 4, glow::UNSIGNED_BYTE, true, STRIDE, 24);
+            gl.enable_vertex_attrib_array(4);
+            gl.vertex_attrib_pointer_f32(4, 2, glow::FLOAT, false, STRIDE, 28);
+            gl.enable_vertex_attrib_array(5);
+            gl.vertex_attrib_pointer_f32(5, 1, glow::FLOAT, false, STRIDE, 36);
+            gl.enable_vertex_attrib_array(6);
+            gl.vertex_attrib_pointer_f32(6, 1, glow::FLOAT, false, STRIDE, 40);
+            gl.enable_vertex_attrib_array(7);
+            gl.vertex_attrib_pointer_f32(7, 1, glow::FLOAT, false, STRIDE, 44);
+
+            let texture = gl.create_texture()?;
+            let image_texture = gl.create_texture()?;
+            let inherited_clip_texture = gl.create_texture()?;
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.tex_parameter_i32(
@@ -478,7 +242,6 @@ impl Renderer {
                 glow::CLAMP_TO_EDGE as i32,
             );
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-            let atlas = vec![0; GLYPH_ATLAS * GLYPH_ATLAS];
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
@@ -488,9 +251,9 @@ impl Renderer {
                 0,
                 glow::RED,
                 glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&atlas)),
+                glow::PixelUnpackData::Slice(None),
             );
-            let image_atlas = vec![0; IMAGE_ATLAS * IMAGE_ATLAS * 4];
+            let transparent_px = [0u8; 4];
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(image_texture));
             gl.tex_parameter_i32(
@@ -518,58 +281,41 @@ impl Renderer {
                 glow::TEXTURE_2D,
                 0,
                 glow::RGBA8 as i32,
-                IMAGE_ATLAS as i32,
-                IMAGE_ATLAS as i32,
+                1,
+                1,
                 0,
                 glow::RGBA,
                 glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&image_atlas)),
+                glow::PixelUnpackData::Slice(Some(&transparent_px)),
             );
             gl.generate_mipmap(glow::TEXTURE_2D);
             gl.active_texture(glow::TEXTURE2);
             gl.bind_texture(glow::TEXTURE_2D, Some(inherited_clip_texture));
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
-            // Four planes per level of the existing 64-level transform stack.
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA32F as i32, 256, 1, 0,
-                glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(None));
-            let flat_prog = compile_program(&gl, FLAT_VERTEX, FLAT_FRAGMENT, "flat")?;
-            let rounded_prog = compile_program(&gl, ROUNDED_VERTEX, ROUNDED_FRAGMENT, "rounded")?;
-            let glyph_prog = compile_program(&gl, GLYPH_VERTEX, GLYPH_FRAGMENT, "glyph")?;
-            let image_prog = compile_program(&gl, IMAGE_VERTEX, IMAGE_FRAGMENT, "image")?;
-            let blit_prog = compile_program(&gl, BLIT_VERTEX, BLIT_FRAGMENT, "blit")?;
-            let rounded_image_prog = compile_program(
-                &gl,
-                ROUNDED_IMAGE_VERTEX,
-                ROUNDED_IMAGE_FRAGMENT,
-                "rounded_image",
-            )?;
-            gl.use_program(Some(glyph_prog.program));
-            gl.uniform_1_i32(gl.get_uniform_location(glyph_prog.program, "atlas").as_ref(), 0);
-            gl.use_program(Some(image_prog.program));
-            gl.uniform_1_i32(
-                gl.get_uniform_location(image_prog.program, "image_atlas").as_ref(),
-                1,
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_S,
+                glow::CLAMP_TO_EDGE as i32,
             );
-            gl.use_program(Some(blit_prog.program));
-            gl.uniform_1_i32(
-                gl.get_uniform_location(blit_prog.program, "image_atlas").as_ref(),
-                1,
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_T,
+                glow::CLAMP_TO_EDGE as i32,
             );
-            gl.use_program(Some(rounded_image_prog.program));
-            gl.uniform_1_i32(
-                gl.get_uniform_location(rounded_image_prog.program, "image_atlas")
-                    .as_ref(),
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA32F as i32,
+                256,
                 1,
+                0,
+                glow::RGBA,
+                glow::FLOAT,
+                glow::PixelUnpackData::Slice(None),
             );
-            // Probe whether BGRA offscreen FBO textures match the default framebuffer and are
-            // complete (enables zero-conversion memcpy glBlitFramebuffer on BGRA Wayland surfaces).
-            let fbo_bgra = if gl
-                .supported_extensions()
-                .contains("GL_EXT_texture_format_BGRA8888")
-            {
+
+            let fbo_bgra = if exts.contains("GL_EXT_texture_format_BGRA8888") {
                 let mut ok = false;
                 if let (Ok(t), Ok(f)) = (gl.create_texture(), gl.create_framebuffer()) {
                     gl.active_texture(glow::TEXTURE1);
@@ -607,10 +353,7 @@ impl Renderer {
             } else {
                 false
             };
-            gl.use_program(Some(program));
-            gl.uniform_1_i32(gl.get_uniform_location(program, "atlas").as_ref(), 0);
-            gl.uniform_1_i32(gl.get_uniform_location(program, "image_atlas").as_ref(), 1);
-            gl.uniform_1_i32(gl.get_uniform_location(program, "inherited_clip_planes").as_ref(), 2);
+
             gl.active_texture(glow::TEXTURE0);
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
@@ -618,21 +361,28 @@ impl Renderer {
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
             gl.use_program(None);
-            let gl_version = gl.get_parameter_string(glow::VERSION);
-            let gl_renderer = gl.get_parameter_string(glow::RENDERER);
             let gpu_timers = timers::GpuTimers::new(&gl);
             eprintln!("Bhoo: Wayland / {gl_version} / {gl_renderer}");
             Ok(Self {
                 gl,
-                program,
+                uber_prog: initial.uber,
                 flat_prog,
                 rounded_prog,
                 glyph_prog,
                 image_prog,
                 blit_prog,
                 rounded_image_prog,
+                inst_glyph_prog: initial.inst_glyph,
+                inst_fast2d_prog: initial.inst_fast2d,
+                inst_uber_prog: initial.inst_uber,
+                mesh_prog: initial.mesh,
                 fbo_bgra,
-                batch_kind: BatchKind::Uber,
+                is_software,
+                batch_mask: 0,
+                batch_has_large_opaque: false,
+                active_buffer: ActiveBuffer::None,
+                bound_vao: ActiveBuffer::None,
+                tex1_external: false,
                 bound_program: None,
                 blend_enabled: true,
                 current_viewport: [0.0, 0.0],
@@ -648,6 +398,8 @@ impl Renderer {
                 gpu_index_quads: 0,
                 vbo_quad_offset: 0,
                 frame_vbo_orphaned: false,
+                inst_buf: StreamBuffer::new(128 * 1024),
+                mesh_buf: StreamBuffer::new(128 * 1024),
                 stats: RenderStats::default(),
                 indices: Vec::new(),
                 screen_clip: Rect::default(),
@@ -660,37 +412,62 @@ impl Renderer {
                 layer_pool: Vec::new(),
                 active_layers: Vec::new(),
                 cached_layers: Vec::new(),
-                seen_layers_prev: HashSet::new(),
-                seen_layers_curr: HashSet::new(),
+                seen_layers_prev: FastHashSet::default(),
+                seen_layers_curr: FastHashSet::default(),
                 rendering_to_cache: false,
                 cache_render_fbo: None,
+                atlas_clear_fbo: None,
                 target_fbo: None,
                 texture,
                 image_texture,
                 inherited_clip_texture,
-                image_atlas,
+                image_atlas_ready: false,
+                image_reset: false,
+                image_reset_this_frame: false,
+                image_dirty_rows: None,
+                pending_images: Vec::new(),
                 image_shelf: [16, 16, 0],
-                images: HashMap::new(),
-                standalone_images: HashMap::new(),
+                images: FastHashMap::default(),
+                standalone_images: FastHashMap::default(),
                 frame_counter: 0,
-                viewport,
-                inherited_clip_count,
-                inherited_clip_scale,
                 fonts,
-                glyphs: HashMap::new(),
-                shape_cache: HashMap::new(),
+                glyphs: FastHashMap::default(),
+                glyph_l1: Box::new([(GLYPH_L1_EMPTY, Glyph::EMPTY); GLYPH_L1_SIZE]),
+                shape_cache: ShapeCache::default(),
                 shaper_buf: harfrust::Buffer::new(),
                 zeno_scratch: zeno::Scratch::new(),
-                atlas,
+                zeno_pen_cmds: Vec::with_capacity(64),
+                glyph_reset: true,
+                glyph_reset_this_frame: false,
+                glyph_dirty_rows: None,
+                pending_glyphs: Vec::new(),
                 shelf: [1, 1, 0],
                 scale: 0.0,
                 vertices: Vec::new(),
+                instances: Vec::new(),
+                mesh_verts: Vec::new(),
                 path_points: Vec::new(),
             })
         }
     }
 
-    fn active_local_clip(&self) -> Option<Rect> {
+    #[inline]
+    pub(super) fn has_pending_geometry(&self) -> bool {
+        !self.instances.is_empty() || !self.mesh_verts.is_empty() || !self.vertices.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn can_use_instanced(&self) -> bool {
+        !self.is_software && self.transform.is_identity() && self.inherited_clip_planes.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn can_use_mesh(&self) -> bool {
+        self.inherited_clip_planes.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn active_local_clip(&self) -> Option<Rect> {
         if self.transform.is_identity() {
             Some(self.screen_clip)
         } else {
@@ -698,6 +475,7 @@ impl Renderer {
         }
     }
 
+    #[inline]
     pub(super) fn current_gpu_scissor(&self) -> Option<Rect> {
         if self.transform.is_identity() {
             None
@@ -737,27 +515,88 @@ impl Renderer {
         }
     }
 
+    fn ensure_uber_program(&mut self) -> Result<()> {
+        if self.uber_prog.is_none() {
+            let prog = unsafe { compile_uber_program(&self.gl)? };
+            self.uber_prog = Some(prog);
+            self.bound_program = None;
+        }
+        Ok(())
+    }
+
+    fn ensure_mesh_program(&mut self) -> Result<()> {
+        if self.mesh_prog.is_none() {
+            let prog = unsafe { compile_mesh_program(&self.gl)? };
+            self.mesh_prog = Some(prog);
+        }
+        Ok(())
+    }
+
     fn viewport_uniform(&self, kind: ProgramKind) -> &glow::UniformLocation {
         match kind {
-            ProgramKind::Flat => &self.flat_prog.viewport,
-            ProgramKind::Rounded => &self.rounded_prog.viewport,
-            ProgramKind::Glyph => &self.glyph_prog.viewport,
-            ProgramKind::Image => &self.image_prog.viewport,
-            ProgramKind::Blit => &self.blit_prog.viewport,
-            ProgramKind::RoundedImage => &self.rounded_image_prog.viewport,
-            ProgramKind::Uber => &self.viewport,
+            ProgramKind::Flat => self
+                .flat_prog
+                .as_ref()
+                .map_or_else(|| &self.uber_prog.as_ref().unwrap().viewport, |p| &p.viewport),
+            ProgramKind::Rounded => self
+                .rounded_prog
+                .as_ref()
+                .map_or_else(|| &self.uber_prog.as_ref().unwrap().viewport, |p| &p.viewport),
+            ProgramKind::Glyph => self
+                .glyph_prog
+                .as_ref()
+                .map_or_else(|| &self.uber_prog.as_ref().unwrap().viewport, |p| &p.viewport),
+            ProgramKind::Image => self
+                .image_prog
+                .as_ref()
+                .map_or_else(|| &self.uber_prog.as_ref().unwrap().viewport, |p| &p.viewport),
+            ProgramKind::Blit => self
+                .blit_prog
+                .as_ref()
+                .map_or_else(|| &self.uber_prog.as_ref().unwrap().viewport, |p| &p.viewport),
+            ProgramKind::RoundedImage => self
+                .rounded_image_prog
+                .as_ref()
+                .map_or_else(|| &self.uber_prog.as_ref().unwrap().viewport, |p| &p.viewport),
+            ProgramKind::Uber => &self.uber_prog.as_ref().unwrap().viewport,
+            ProgramKind::InstGlyph => &self.inst_glyph_prog.as_ref().unwrap().viewport,
+            ProgramKind::InstFast2d => &self.inst_fast2d_prog.as_ref().unwrap().viewport,
+            ProgramKind::InstUber => &self.inst_uber_prog.as_ref().unwrap().viewport,
+            ProgramKind::Mesh => &self.mesh_prog.as_ref().unwrap().viewport,
         }
     }
 
     fn program_handle(&self, kind: ProgramKind) -> glow::Program {
         match kind {
-            ProgramKind::Flat => self.flat_prog.program,
-            ProgramKind::Rounded => self.rounded_prog.program,
-            ProgramKind::Glyph => self.glyph_prog.program,
-            ProgramKind::Image => self.image_prog.program,
-            ProgramKind::Blit => self.blit_prog.program,
-            ProgramKind::RoundedImage => self.rounded_image_prog.program,
-            ProgramKind::Uber => self.program,
+            ProgramKind::Flat => self
+                .flat_prog
+                .as_ref()
+                .map_or_else(|| self.uber_prog.as_ref().unwrap().program, |p| p.program),
+            ProgramKind::Rounded => self
+                .rounded_prog
+                .as_ref()
+                .map_or_else(|| self.uber_prog.as_ref().unwrap().program, |p| p.program),
+            ProgramKind::Glyph => self
+                .glyph_prog
+                .as_ref()
+                .map_or_else(|| self.uber_prog.as_ref().unwrap().program, |p| p.program),
+            ProgramKind::Image => self
+                .image_prog
+                .as_ref()
+                .map_or_else(|| self.uber_prog.as_ref().unwrap().program, |p| p.program),
+            ProgramKind::Blit => self
+                .blit_prog
+                .as_ref()
+                .map_or_else(|| self.uber_prog.as_ref().unwrap().program, |p| p.program),
+            ProgramKind::RoundedImage => self
+                .rounded_image_prog
+                .as_ref()
+                .map_or_else(|| self.uber_prog.as_ref().unwrap().program, |p| p.program),
+            ProgramKind::Uber => self.uber_prog.as_ref().unwrap().program,
+            ProgramKind::InstGlyph => self.inst_glyph_prog.as_ref().unwrap().program,
+            ProgramKind::InstFast2d => self.inst_fast2d_prog.as_ref().unwrap().program,
+            ProgramKind::InstUber => self.inst_uber_prog.as_ref().unwrap().program,
+            ProgramKind::Mesh => self.mesh_prog.as_ref().unwrap().program,
         }
     }
 
@@ -769,24 +608,108 @@ impl Renderer {
         }
     }
 
-    pub(super) fn select_batch(
+    #[inline]
+    pub(super) fn split_rounded_min_area(&self, is_opaque: bool) -> f32 {
+        if self.is_software {
+            4_096.0
+        } else if is_opaque {
+            262_144.0
+        } else {
+            f32::INFINITY
+        }
+    }
+
+    #[inline]
+    fn set_direct_batch(&mut self, kind: BatchKind) {
+        self.batch_mask = kind.bit();
+        self.batch_has_large_opaque = false;
+        self.active_buffer = if self.can_use_instanced() {
+            ActiveBuffer::Instanced
+        } else {
+            ActiveBuffer::Vertex
+        };
+    }
+
+    #[inline]
+    fn select_mesh_batch(&mut self, size: [u32; 2], scale: f32) -> Result<()> {
+        if !self.can_use_mesh() {
+            return self.select_batch(BatchKind::Uber, size, scale);
+        }
+        if self.active_buffer != ActiveBuffer::None
+            && self.active_buffer != ActiveBuffer::Mesh
+            && self.has_pending_geometry()
+        {
+            let scissor = self.current_gpu_scissor();
+            self.flush_vertices(scissor, size, scale)?;
+        }
+        self.active_buffer = ActiveBuffer::Mesh;
+        Ok(())
+    }
+
+    #[inline]
+    fn select_batch(
         &mut self,
         requested: BatchKind,
         size: [u32; 2],
         scale: f32,
     ) -> Result<()> {
-        let kind = if self.inherited_clip_planes.is_empty() {
-            requested
+        self.select_batch_hint(requested, false, size, scale)
+    }
+
+    #[inline]
+    fn select_batch_hint(
+        &mut self,
+        requested: BatchKind,
+        large_opaque: bool,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Result<()> {
+        let want_buf = if self.can_use_instanced() {
+            ActiveBuffer::Instanced
         } else {
-            BatchKind::Uber
+            ActiveBuffer::Vertex
         };
-        if self.batch_kind != kind {
-            if !self.vertices.is_empty() {
+        if self.active_buffer != ActiveBuffer::None
+            && self.active_buffer != want_buf
+            && self.has_pending_geometry()
+        {
+            let scissor = self.current_gpu_scissor();
+            self.flush_vertices(scissor, size, scale)?;
+        }
+        let bit = if self.inherited_clip_planes.is_empty() {
+            requested.bit()
+        } else {
+            MASK_UBER
+        };
+        if self.is_software {
+            if self.batch_mask != bit {
+                if self.has_pending_geometry() {
+                    let scissor = self.current_gpu_scissor();
+                    self.flush_vertices(scissor, size, scale)?;
+                }
+                self.batch_mask = bit;
+            }
+            self.active_buffer = want_buf;
+            return Ok(());
+        }
+        if large_opaque {
+            if self.has_pending_geometry() && self.batch_mask != bit {
                 let scissor = self.current_gpu_scissor();
                 self.flush_vertices(scissor, size, scale)?;
             }
-            self.batch_kind = kind;
+            self.batch_mask |= bit;
+            self.batch_has_large_opaque = true;
+        } else {
+            if self.batch_has_large_opaque
+                && self.batch_mask != bit
+                && self.has_pending_geometry()
+            {
+                let scissor = self.current_gpu_scissor();
+                self.flush_vertices(scissor, size, scale)?;
+            }
+            self.batch_mask |= bit;
         }
+        self.active_buffer = want_buf;
         Ok(())
     }
 
@@ -921,13 +844,18 @@ impl Renderer {
     pub(super) fn ensure_standalone_image(
         &mut self,
         image: &crate::Image,
-    ) -> Result<(glow::Texture, bool, u8)> {
+    ) -> Result<(glow::Texture, bool, u8, bool)> {
         if let Some(entry) = self.standalone_images.get_mut(&image.id)
             && entry.width == image.width
             && entry.height == image.height
         {
             entry.last_frame = self.frame_counter;
-            return Ok((entry.texture, entry.opaque, entry.filter_mode));
+            return Ok((
+                entry.texture,
+                entry.opaque,
+                entry.filter_mode,
+                entry.has_mipmaps,
+            ));
         }
         while self.standalone_images.len() >= MAX_STANDALONE_IMAGES {
             let Some((&evict_id, _)) = self
@@ -938,38 +866,21 @@ impl Renderer {
                 break;
             };
             if let Some(old) = self.standalone_images.remove(&evict_id) {
-                // SAFETY: GLES context is current during render/prewarm.
                 unsafe {
                     self.gl.delete_texture(old.texture);
                 }
             }
         }
-        let w = image.width as usize;
-        let h = image.height as usize;
-        let mut opaque = true;
-        let use_bgra = self.fbo_bgra;
-        let (int_fmt, fmt) = self.fbo_tex_format();
-        let mut premul = vec![0u8; w * h * 4];
-        for (sp, dp) in image.pixels.chunks_exact(4).zip(premul.chunks_exact_mut(4)) {
-            let a = sp[3] as u16;
-            if a < 255 {
-                opaque = false;
-            }
-            let r = ((sp[0] as u16 * a + 127) / 255) as u8;
-            let g = ((sp[1] as u16 * a + 127) / 255) as u8;
-            let b = ((sp[2] as u16 * a + 127) / 255) as u8;
-            if use_bgra {
-                dp[0] = b;
-                dp[1] = g;
-                dp[2] = r;
-            } else {
-                dp[0] = r;
-                dp[1] = g;
-                dp[2] = b;
-            }
-            dp[3] = sp[3];
-        }
-        // SAFETY: GLES context is current during render/prewarm; restore shared atlas on TEXTURE1.
+        let byte_len = (image.width as usize) * (image.height as usize) * 4;
+        let pixels = &image.pixels[..byte_len];
+        let opaque = pixels.chunks_exact(4).all(|p| p[3] == 255);
+        let owned_premul;
+        let upload_slice: &[u8] = if opaque {
+            pixels
+        } else {
+            owned_premul = premultiply_rgba(pixels).0;
+            &owned_premul
+        };
         let texture = unsafe {
             let texture = self.gl.create_texture()?;
             self.gl.active_texture(glow::TEXTURE1);
@@ -977,7 +888,7 @@ impl Renderer {
             self.gl.tex_parameter_i32(
                 glow::TEXTURE_2D,
                 glow::TEXTURE_MIN_FILTER,
-                glow::LINEAR_MIPMAP_NEAREST as i32,
+                glow::LINEAR as i32,
             );
             self.gl.tex_parameter_i32(
                 glow::TEXTURE_2D,
@@ -994,19 +905,19 @@ impl Renderer {
                 glow::TEXTURE_WRAP_T,
                 glow::CLAMP_TO_EDGE as i32,
             );
-            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
             self.gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
-                int_fmt,
+                glow::RGBA8 as i32,
                 image.width as i32,
                 image.height as i32,
                 0,
-                fmt,
+                glow::RGBA,
                 glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&premul)),
+                glow::PixelUnpackData::Slice(Some(upload_slice)),
             );
-            self.gl.generate_mipmap(glow::TEXTURE_2D);
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             self.gl
                 .bind_texture(glow::TEXTURE_2D, Some(self.image_texture));
             self.gl.active_texture(glow::TEXTURE0);
@@ -1019,11 +930,12 @@ impl Renderer {
                 width: image.width,
                 height: image.height,
                 opaque,
-                filter_mode: 2,
+                filter_mode: 1,
+                has_mipmaps: false,
                 last_frame: self.frame_counter,
             },
         );
-        Ok((texture, opaque, 2))
+        Ok((texture, opaque, 1, false))
     }
 
     pub fn last_stats(&self) -> RenderStats {
@@ -1062,52 +974,26 @@ impl Renderer {
         self.background_mode = mode;
     }
 
-    /// Pre-upload static images (e.g. launcher app icons or large wallpapers) into the GPU image
-    /// atlas (or standalone texture cache for `> 1022px` images) and generate trilinear mipmaps once.
     pub fn prewarm_images(&mut self, images: &[crate::Image]) -> Result<()> {
-        let mut cmds = Vec::with_capacity(images.len());
+        let mut packed_any = false;
         for img in images {
             if !img.is_atlas_eligible() {
                 self.ensure_standalone_image(img)?;
                 continue;
             }
-            cmds.push(DrawCommand::Image {
-                bounds: Rect::default(),
-                uv: [0.0, 0.0, 1.0, 1.0],
-                radius: 0.0,
-                color: Color(255, 255, 255, 255),
-                image: img.clone(),
-            });
+            if self.pack_image(img).is_some() {
+                packed_any = true;
+            }
         }
-        if let Some((y0, y1)) = self.prepare_images(&cmds)? {
-            let rows = y1 - y0;
-            // SAFETY: caller keeps the GLES context current during prewarm.
+        if packed_any || !self.pending_images.is_empty() {
             unsafe {
-                self.gl.active_texture(glow::TEXTURE1);
-                self.gl
-                    .bind_texture(glow::TEXTURE_2D, Some(self.image_texture));
-                self.gl.tex_sub_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    0,
-                    y0 as i32,
-                    IMAGE_ATLAS as i32,
-                    rows as i32,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(Some(
-                        &self.image_atlas[y0 * IMAGE_ATLAS * 4..y1 * IMAGE_ATLAS * 4],
-                    )),
-                );
-                self.gl.generate_mipmap(glow::TEXTURE_2D);
+                self.flush_pending_images(None);
                 self.gl.active_texture(glow::TEXTURE0);
             }
         }
         Ok(())
     }
 
-    /// Pre-allocate `count` offscreen layer FBOs at `size` during startup so the first
-    /// translucent App Drawer / Shade / App Open transition never stalls allocating GPU memory.
     pub fn prewarm_layers(&mut self, size: [u32; 2], count: usize) -> Result<()> {
         for i in 0..count.min(MAX_LAYER_DEPTH) {
             self.ensure_layer_target(i, size)?;
@@ -1115,27 +1001,193 @@ impl Renderer {
         Ok(())
     }
 
-    pub(super) fn flush_vertices(&mut self, scissor: Option<Rect>, size: [u32; 2], scale: f32) -> Result<()> {
-        if self.vertices.is_empty() {
-            return Ok(());
+    unsafe fn zero_texture_strips(
+        gl: &glow::Context,
+        width: usize,
+        height: usize,
+        internal_format: i32,
+        format: u32,
+        bpp: usize,
+    ) {
+        const STRIP_ROWS: usize = 64;
+        unsafe {
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                internal_format,
+                width as i32,
+                height as i32,
+                0,
+                format,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            let zeros = vec![0u8; width * STRIP_ROWS * bpp];
+            let mut y = 0;
+            while y < height {
+                let rows = STRIP_ROWS.min(height - y);
+                gl.tex_sub_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    0,
+                    y as i32,
+                    width as i32,
+                    rows as i32,
+                    format,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&zeros[..width * rows * bpp])),
+                );
+                y += rows;
+            }
         }
-        let batch_quads = self.vertices.len() / (VERTEX_FLOATS * 4);
-        if batch_quads == 0 {
-            self.vertices.clear();
-            return Ok(());
+    }
+
+    unsafe fn clear_atlas_fast(
+        &mut self,
+        texture: glow::Texture,
+        width: usize,
+        height: usize,
+        internal_format: i32,
+        format: u32,
+        bpp: usize,
+        restore_viewport: Option<[u32; 2]>,
+    ) {
+        unsafe {
+            self.gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                internal_format,
+                width as i32,
+                height as i32,
+                0,
+                format,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            let fbo = match self.atlas_clear_fbo {
+                Some(f) => Some(f),
+                None => {
+                    if let Ok(f) = self.gl.create_framebuffer() {
+                        self.atlas_clear_fbo = Some(f);
+                        Some(f)
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(fbo) = fbo {
+                let prev_fbo = self.active_fbo();
+                self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                self.gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(texture),
+                    0,
+                );
+                let complete = self.gl.check_framebuffer_status(glow::FRAMEBUFFER)
+                    == glow::FRAMEBUFFER_COMPLETE;
+                if complete {
+                    self.gl.disable(glow::SCISSOR_TEST);
+                    self.gl.viewport(0, 0, width as i32, height as i32);
+                    self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                    self.gl.clear(glow::COLOR_BUFFER_BIT);
+                }
+                self.gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    None,
+                    0,
+                );
+                self.gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fbo);
+                if let Some(vp) = restore_viewport {
+                    self.gl.viewport(0, 0, vp[0] as i32, vp[1] as i32);
+                }
+                if complete {
+                    return;
+                }
+            }
+            Self::zero_texture_strips(&self.gl, width, height, internal_format, format, bpp);
         }
-        let quad_bytes = VERTEX_FLOATS * 4 * 4;
-        let prog_kind = if self.inherited_clip_planes.is_empty() {
-            self.batch_kind.program()
-        } else {
-            ProgramKind::Uber
-        };
-        let want_blend = if self.inherited_clip_planes.is_empty() {
-            self.batch_kind.blend()
-        } else {
-            true
-        };
-        // SAFETY: all objects belong to the context kept current by the window runner.
+    }
+
+    unsafe fn flush_pending_glyphs(&mut self, restore_viewport: Option<[u32; 2]>) {
+        unsafe {
+            self.gl.active_texture(glow::TEXTURE0);
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            if self.glyph_reset {
+                let tex = self.texture;
+                self.clear_atlas_fast(
+                    tex,
+                    GLYPH_ATLAS,
+                    GLYPH_ATLAS,
+                    glow::R8 as i32,
+                    glow::RED,
+                    1,
+                    restore_viewport,
+                );
+                self.glyph_reset = false;
+            }
+            for rect in self.pending_glyphs.drain(..) {
+                self.gl.tex_sub_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    rect.x as i32,
+                    rect.y as i32,
+                    rect.w as i32,
+                    rect.h as i32,
+                    glow::RED,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&rect.data)),
+                );
+            }
+            self.pending_glyphs.shrink_to(32);
+        }
+    }
+
+    unsafe fn flush_pending_images(&mut self, restore_viewport: Option<[u32; 2]>) {
+        unsafe {
+            self.gl.active_texture(glow::TEXTURE1);
+            self.gl
+                .bind_texture(glow::TEXTURE_2D, Some(self.image_texture));
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            if !self.image_atlas_ready || self.image_reset {
+                let tex = self.image_texture;
+                self.clear_atlas_fast(
+                    tex,
+                    IMAGE_ATLAS,
+                    IMAGE_ATLAS,
+                    glow::RGBA8 as i32,
+                    glow::RGBA,
+                    4,
+                    restore_viewport,
+                );
+                self.image_atlas_ready = true;
+                self.image_reset = false;
+            }
+            for rect in self.pending_images.drain(..) {
+                self.gl.tex_sub_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    rect.x as i32,
+                    rect.y as i32,
+                    rect.w as i32,
+                    rect.h as i32,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&rect.data)),
+                );
+            }
+            self.pending_images.shrink_to(16);
+            self.gl.generate_mipmap(glow::TEXTURE_2D);
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            self.gl.active_texture(glow::TEXTURE0);
+        }
+    }
+
+    unsafe fn apply_program_and_blend(&mut self, prog_kind: ProgramKind, want_blend: bool) {
         unsafe {
             if self.bound_program != Some(prog_kind) {
                 let handle = self.program_handle(prog_kind);
@@ -1156,12 +1208,195 @@ impl Renderer {
                 }
                 self.blend_enabled = want_blend;
             }
+        }
+    }
+
+    unsafe fn apply_scissor(&self, scissor: Option<Rect>, size: [u32; 2], scale: f32) {
+        unsafe {
+            if let Some(clip) = scissor {
+                let pw = size[0] as f32;
+                let ph = size[1] as f32;
+                let x0 = (clip.x * scale).floor().clamp(0.0, pw) as i32;
+                let x1 = ((clip.x + clip.width) * scale).ceil().clamp(0.0, pw) as i32;
+                let y_top = (clip.y * scale).floor().clamp(0.0, ph) as i32;
+                let y_bot = ((clip.y + clip.height) * scale).ceil().clamp(0.0, ph) as i32;
+                let scissor_y = if self.is_y_flipped() {
+                    y_top
+                } else {
+                    size[1] as i32 - y_bot
+                };
+                self.gl.enable(glow::SCISSOR_TEST);
+                self.gl
+                    .scissor(x0, scissor_y, (x1 - x0).max(0), (y_bot - y_top).max(0));
+            } else {
+                self.gl.disable(glow::SCISSOR_TEST);
+            }
+        }
+    }
+
+    pub(super) fn flush_vertices(
+        &mut self,
+        scissor: Option<Rect>,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Result<()> {
+        if !self.instances.is_empty() {
+            return self.flush_instances(scissor, size, scale);
+        }
+        if !self.mesh_verts.is_empty() {
+            return self.flush_mesh(scissor, size, scale);
+        }
+        if !self.vertices.is_empty() {
+            return self.flush_general_vertices(scissor, size, scale);
+        }
+        self.batch_mask = 0;
+        self.batch_has_large_opaque = false;
+        self.active_buffer = ActiveBuffer::None;
+        Ok(())
+    }
+
+    fn flush_instances(
+        &mut self,
+        scissor: Option<Rect>,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Result<()> {
+        let count = self.instances.len();
+        let (prog_kind, want_blend) = resolve_inst_program(self.batch_mask);
+        unsafe {
+            if !self.pending_glyphs.is_empty() {
+                self.flush_pending_glyphs(Some(size));
+            }
+            if !self.tex1_external
+                && !self.pending_images.is_empty()
+                && prog_kind != ProgramKind::InstGlyph
+            {
+                self.flush_pending_images(Some(size));
+            }
+            self.apply_program_and_blend(prog_kind, want_blend);
+            self.apply_scissor(scissor, size, scale);
+
+            let bytes = bytemuck::cast_slice::<QuadInstance, u8>(&self.instances);
+            let vao_bound = self.bound_vao == ActiveBuffer::Instanced;
+            let _byte_offset = self.inst_buf.upload_and_bind(
+                &self.gl,
+                bytes,
+                vao_bound,
+                configure_inst_attribs,
+                true,
+            )?;
+            self.bound_vao = ActiveBuffer::Instanced;
+
+            self.gl.draw_arrays_instanced(
+                glow::TRIANGLE_STRIP,
+                0,
+                4,
+                i32::try_from(count).map_err(|_| "Bhoo instance draw count too large")?,
+            );
+            self.stats.quads += count as u32;
+            self.stats.flushes += 1;
+            if scissor.is_some() {
+                self.gl.disable(glow::SCISSOR_TEST);
+            }
+        }
+        self.instances.clear();
+        self.batch_mask = 0;
+        self.batch_has_large_opaque = false;
+        self.active_buffer = ActiveBuffer::None;
+        Ok(())
+    }
+
+    fn flush_mesh(
+        &mut self,
+        scissor: Option<Rect>,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Result<()> {
+        self.ensure_mesh_program()?;
+        let count = self.mesh_verts.len();
+        let vert_bytes = std::mem::size_of::<MeshVertex>() as i32;
+        unsafe {
+            self.apply_program_and_blend(ProgramKind::Mesh, true);
+            self.apply_scissor(scissor, size, scale);
+
+            let bytes = bytemuck::cast_slice::<MeshVertex, u8>(&self.mesh_verts);
+            let vao_bound = self.bound_vao == ActiveBuffer::Mesh;
+            let byte_offset = self.mesh_buf.upload_and_bind(
+                &self.gl,
+                bytes,
+                vao_bound,
+                configure_mesh_attribs,
+                false,
+            )?;
+            self.bound_vao = ActiveBuffer::Mesh;
+
+            self.gl.draw_arrays(
+                glow::TRIANGLES,
+                byte_offset / vert_bytes,
+                i32::try_from(count).map_err(|_| "Bhoo mesh count too large")?,
+            );
+            self.stats.quads += (count / 3) as u32;
+            self.stats.flushes += 1;
+            if scissor.is_some() {
+                self.gl.disable(glow::SCISSOR_TEST);
+            }
+        }
+        self.mesh_verts.clear();
+        self.batch_mask = 0;
+        self.batch_has_large_opaque = false;
+        self.active_buffer = ActiveBuffer::None;
+        Ok(())
+    }
+
+    fn flush_general_vertices(
+        &mut self,
+        scissor: Option<Rect>,
+        size: [u32; 2],
+        scale: f32,
+    ) -> Result<()> {
+        let batch_quads = self.vertices.len() / 4;
+        if batch_quads == 0 {
+            self.vertices.clear();
+            self.batch_mask = 0;
+            self.batch_has_large_opaque = false;
+            self.active_buffer = ActiveBuffer::None;
+            return Ok(());
+        }
+        let quad_bytes = std::mem::size_of::<Vertex>() * 4;
+        let (prog_kind, want_blend) = if self.is_software {
+            resolve_vertex_program(self.batch_mask, !self.inherited_clip_planes.is_empty())
+        } else {
+            (ProgramKind::Uber, true)
+        };
+        if prog_kind == ProgramKind::Uber {
+            self.ensure_uber_program()?;
+        }
+        unsafe {
+            if !self.pending_glyphs.is_empty()
+                && matches!(prog_kind, ProgramKind::Glyph | ProgramKind::Uber)
+            {
+                self.flush_pending_glyphs(Some(size));
+            }
+            if !self.tex1_external
+                && !self.pending_images.is_empty()
+                && matches!(
+                    prog_kind,
+                    ProgramKind::Image
+                        | ProgramKind::Blit
+                        | ProgramKind::RoundedImage
+                        | ProgramKind::Uber
+                )
+            {
+                self.flush_pending_images(Some(size));
+            }
+            self.apply_program_and_blend(prog_kind, want_blend);
             if prog_kind == ProgramKind::Uber {
+                let uber = self.uber_prog.as_ref().unwrap();
                 self.gl.uniform_1_i32(
-                    Some(&self.inherited_clip_count),
+                    Some(&uber.inherited_clip_count),
                     self.inherited_clip_planes.len() as i32,
                 );
-                self.gl.uniform_1_f32(Some(&self.inherited_clip_scale), scale);
+                self.gl.uniform_1_f32(Some(&uber.inherited_clip_scale), scale);
                 if !self.inherited_clip_planes.is_empty() {
                     self.gl.active_texture(glow::TEXTURE2);
                     self.gl
@@ -1186,26 +1421,15 @@ impl Renderer {
                     self.gl.active_texture(glow::TEXTURE0);
                 }
             }
-            if let Some(clip) = scissor {
-                let pw = size[0] as f32;
-                let ph = size[1] as f32;
-                let x0 = (clip.x * scale).floor().clamp(0.0, pw) as i32;
-                let x1 = ((clip.x + clip.width) * scale).ceil().clamp(0.0, pw) as i32;
-                let y_top = (clip.y * scale).floor().clamp(0.0, ph) as i32;
-                let y_bot = ((clip.y + clip.height) * scale).ceil().clamp(0.0, ph) as i32;
-                let scissor_y = if self.is_y_flipped() {
-                    y_top
-                } else {
-                    size[1] as i32 - y_bot
-                };
-                self.gl.enable(glow::SCISSOR_TEST);
-                self.gl
-                    .scissor(x0, scissor_y, (x1 - x0).max(0), (y_bot - y_top).max(0));
-            } else {
-                self.gl.disable(glow::SCISSOR_TEST);
+            self.apply_scissor(scissor, size, scale);
+
+            if self.bound_vao != ActiveBuffer::Vertex {
+                self.gl.bind_vertex_array(Some(self.vao));
+                self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+                self.bound_vao = ActiveBuffer::Vertex;
             }
 
-            let bytes = bytemuck::cast_slice::<f32, u8>(&self.vertices);
+            let bytes = bytemuck::cast_slice::<Vertex, u8>(&self.vertices);
             let needed = (self.vbo_quad_offset + batch_quads) * quad_bytes;
             if needed > self.gpu_vertex_bytes {
                 self.gpu_vertex_bytes = needed.next_power_of_two().max(256 * 1024);
@@ -1218,8 +1442,6 @@ impl Renderer {
                 );
                 self.frame_vbo_orphaned = true;
             } else if !self.frame_vbo_orphaned {
-                // Orphan the previous frame's VBO once per frame so Freedreno/Adreno never stalls
-                // waiting for in-flight draws, then stream every batch into non-overlapping slices.
                 self.gl.buffer_data_size(
                     glow::ARRAY_BUFFER,
                     i32::try_from(self.gpu_vertex_bytes)
@@ -1237,6 +1459,7 @@ impl Renderer {
             if total_quads > self.gpu_index_quads {
                 self.gpu_index_quads = total_quads.next_power_of_two();
                 self.indices.clear();
+                self.indices.reserve(self.gpu_index_quads * 6);
                 for quad in 0..self.gpu_index_quads {
                     let base =
                         u32::try_from(quad * 4).map_err(|_| "Bhoo index buffer too large")?;
@@ -1273,6 +1496,9 @@ impl Renderer {
             }
         }
         self.vertices.clear();
+        self.batch_mask = 0;
+        self.batch_has_large_opaque = false;
+        self.active_buffer = ActiveBuffer::None;
         Ok(())
     }
 
@@ -1283,113 +1509,9 @@ impl Renderer {
     ) -> Result<()> {
         let background = Background::new(&self.gl, fragment, options)?;
         if let Some(mut old) = self.background.replace(background) {
-            // SAFETY: The renderer's context is current.
             unsafe {
                 old.destroy(&self.gl);
             }
-        }
-        Ok(())
-    }
-
-    fn ensure_background_target(
-        gl: &glow::Context,
-        format: (i32, u32),
-        restore_tex0: glow::Texture,
-        restore_fbo: Option<glow::Framebuffer>,
-        slot: &mut Option<BackgroundTarget>,
-        dims: [u32; 2],
-    ) -> Result<()> {
-        let (int_fmt, fmt) = format;
-        let [width, height] = dims;
-        if let Some(target) = slot.as_mut() {
-            if target.width == width && target.height == height {
-                return Ok(());
-            }
-            // SAFETY: caller holds current GLES context.
-            unsafe {
-                gl.active_texture(glow::TEXTURE0);
-                gl.bind_texture(glow::TEXTURE_2D, Some(target.texture));
-                gl.tex_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    int_fmt,
-                    width as i32,
-                    height as i32,
-                    0,
-                    fmt,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(None),
-                );
-                gl.bind_texture(glow::TEXTURE_2D, Some(restore_tex0));
-            }
-            target.width = width;
-            target.height = height;
-            target.valid = false;
-            target.last_time = None;
-            return Ok(());
-        }
-        // SAFETY: caller holds current GLES context.
-        unsafe {
-            let texture = gl.create_texture()?;
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MIN_FILTER,
-                glow::LINEAR as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MAG_FILTER,
-                glow::LINEAR as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_WRAP_S,
-                glow::CLAMP_TO_EDGE as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_WRAP_T,
-                glow::CLAMP_TO_EDGE as i32,
-            );
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 0);
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                int_fmt,
-                width as i32,
-                height as i32,
-                0,
-                fmt,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(None),
-            );
-            let fbo = gl.create_framebuffer()?;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-            gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(texture),
-                0,
-            );
-            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, restore_fbo);
-            gl.bind_texture(glow::TEXTURE_2D, Some(restore_tex0));
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                gl.delete_framebuffer(fbo);
-                gl.delete_texture(texture);
-                return Err(format!("Bhoo background FBO incomplete: {status:#x}").into());
-            }
-            *slot = Some(BackgroundTarget {
-                fbo,
-                texture,
-                width,
-                height,
-                last_time: None,
-                valid: false,
-            });
         }
         Ok(())
     }
@@ -1409,8 +1531,15 @@ impl Renderer {
         self.frame_counter = self.frame_counter.wrapping_add(1);
         std::mem::swap(&mut self.seen_layers_prev, &mut self.seen_layers_curr);
         self.seen_layers_curr.clear();
-        let image_dirty = self.prepare_images(commands)?;
-        let glyph_dirty = self.prepare_glyphs(commands, scale)?;
+        self.glyph_reset_this_frame = false;
+        self.image_reset_this_frame = false;
+        self.glyph_dirty_rows = None;
+        self.image_dirty_rows = None;
+        if self.scale != scale {
+            self.scale = scale;
+            self.shape_cache.clear();
+            self.reset_glyph_atlas();
+        }
         let logical_w = size[0] as f32 / scale;
         let logical_h = size[1] as f32 / scale;
         let clear = commands
@@ -1423,17 +1552,22 @@ impl Renderer {
             .unwrap_or(Color(0, 0, 0, 255));
 
         self.vertices.clear();
+        self.instances.clear();
+        self.mesh_verts.clear();
         self.clips.clear();
         self.transforms.clear();
         self.inherited_clip_planes.clear();
         self.active_layers.clear();
         self.vbo_quad_offset = 0;
         self.frame_vbo_orphaned = false;
-        self.stats = RenderStats {
-            glyph_rows: glyph_dirty.map_or(0, |(y0, y1)| (y1 - y0) as u32),
-            image_rows: image_dirty.map_or(0, |(y0, y1)| (y1 - y0) as u32),
-            ..RenderStats::default()
-        };
+        self.inst_buf.begin_frame();
+        self.mesh_buf.begin_frame();
+        self.batch_mask = 0;
+        self.batch_has_large_opaque = false;
+        self.active_buffer = ActiveBuffer::None;
+        self.bound_vao = ActiveBuffer::None;
+        self.tex1_external = false;
+        self.stats = RenderStats::default();
         self.transform = PlanarTransform::IDENTITY;
         self.local_clip = None;
         self.screen_clip = Rect {
@@ -1443,7 +1577,6 @@ impl Renderer {
             height: logical_h,
         };
 
-        // SAFETY: all objects belong to the context kept current by the window runner.
         let target_fbo = unsafe {
             let id = self.gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING);
             std::num::NonZeroU32::new(id as u32).map(glow::NativeFramebuffer)
@@ -1480,7 +1613,7 @@ impl Renderer {
                     || static_background;
                 if use_offscreen {
                     let (tex_w, tex_h) = background_target_size(size, bg.options.scale);
-                    Self::ensure_background_target(
+                    ensure_background_target(
                         &self.gl,
                         format,
                         self.texture,
@@ -1540,60 +1673,33 @@ impl Renderer {
             }
             self.gpu_timers.begin_fg(&self.gl);
             self.bound_program = None;
-            self.batch_kind = BatchKind::Uber;
+            self.bound_vao = ActiveBuffer::None;
+            self.batch_mask = 0;
+            self.batch_has_large_opaque = false;
             self.blend_enabled = true;
             self.sync_viewport(logical_w, logical_h);
             self.gl.active_texture(glow::TEXTURE0);
             self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-            if let Some((y0, y1)) = glyph_dirty {
-                let rows = y1 - y0;
-                self.gl.tex_sub_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    0,
-                    y0 as i32,
-                    GLYPH_ATLAS as i32,
-                    rows as i32,
-                    glow::RED,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(Some(
-                        &self.atlas[y0 * GLYPH_ATLAS..y1 * GLYPH_ATLAS],
-                    )),
-                );
-            }
             self.gl.active_texture(glow::TEXTURE1);
             self.gl
                 .bind_texture(glow::TEXTURE_2D, Some(self.image_texture));
-            if let Some((y0, y1)) = image_dirty {
-                let rows = y1 - y0;
-                self.gl.tex_sub_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    0,
-                    y0 as i32,
-                    IMAGE_ATLAS as i32,
-                    rows as i32,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(Some(
-                        &self.image_atlas[y0 * IMAGE_ATLAS * 4..y1 * IMAGE_ATLAS * 4],
-                    )),
-                );
-                self.gl.generate_mipmap(glow::TEXTURE_2D);
-            }
             self.gl.active_texture(glow::TEXTURE0);
-            self.gl.bind_vertex_array(Some(self.vao));
-            self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
         }
 
         let result = self.execute_commands(commands, size, scale, logical_w, logical_h);
+        self.stats.glyph_rows = self
+            .glyph_dirty_rows
+            .map_or(0, |(y0, y1)| (y1 - y0) as u32);
+        self.stats.image_rows = self
+            .image_dirty_rows
+            .map_or(0, |(y0, y1)| (y1 - y0) as u32);
 
-        // SAFETY: always restore the caller's framebuffer and leave GL state clean.
         unsafe {
             self.gl.disable(glow::SCISSOR_TEST);
             self.gl.enable(glow::BLEND);
             self.blend_enabled = true;
             self.bound_program = None;
+            self.bound_vao = ActiveBuffer::None;
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, target_fbo);
             self.gl.bind_vertex_array(None);
             self.gl.bind_buffer(glow::ARRAY_BUFFER, None);
@@ -1611,7 +1717,6 @@ impl Renderer {
 
         #[cfg(debug_assertions)]
         {
-            // SAFETY: GL error check on current context (debug builds only to avoid GPU pipeline stalls).
             let error = unsafe { self.gl.get_error() };
             if error != glow::NO_ERROR {
                 return Err(format!("GLES rendering error: {error:#x}").into());
@@ -1624,7 +1729,6 @@ impl Renderer {
     pub(crate) fn capture(&self, path: &Path, size: [u32; 2]) -> Result<()> {
         use std::io::Write;
         let mut rgba = vec![0; size[0] as usize * size[1] as usize * 4];
-        // SAFETY: reads the current default framebuffer before swapping; buffer is sized above.
         unsafe {
             self.gl.read_pixels(
                 0,
@@ -1650,12 +1754,14 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
-        // SAFETY: the runner drops the renderer before releasing its current EGL context.
         unsafe {
             self.gpu_timers.destroy(&self.gl);
             for target in &self.layer_pool {
                 self.gl.delete_framebuffer(target.fbo);
                 self.gl.delete_texture(target.texture);
+            }
+            if let Some(fbo) = self.atlas_clear_fbo.take() {
+                self.gl.delete_framebuffer(fbo);
             }
             for cached in &self.cached_layers {
                 self.gl.delete_framebuffer(cached.fbo);
@@ -1670,38 +1776,51 @@ impl Drop for Renderer {
             self.gl.delete_buffer(self.vbo);
             self.gl.delete_buffer(self.ebo);
             self.gl.delete_vertex_array(self.vao);
+            self.inst_buf.destroy(&self.gl);
+            self.mesh_buf.destroy(&self.gl);
             if let Some(mut background) = self.background.take() {
                 background.destroy(&self.gl);
             }
-            self.gl.delete_program(self.flat_prog.program);
-            self.gl.delete_program(self.rounded_prog.program);
-            self.gl.delete_program(self.glyph_prog.program);
-            self.gl.delete_program(self.image_prog.program);
-            self.gl.delete_program(self.blit_prog.program);
-            self.gl.delete_program(self.rounded_image_prog.program);
-            self.gl.delete_program(self.program);
+            for prog in [
+                self.flat_prog.as_ref(),
+                self.rounded_prog.as_ref(),
+                self.glyph_prog.as_ref(),
+                self.image_prog.as_ref(),
+                self.blit_prog.as_ref(),
+                self.rounded_image_prog.as_ref(),
+                self.inst_glyph_prog.as_ref(),
+                self.inst_fast2d_prog.as_ref(),
+                self.inst_uber_prog.as_ref(),
+                self.mesh_prog.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                self.gl.delete_program(prog.program);
+            }
+            if let Some(uber) = &self.uber_prog {
+                self.gl.delete_program(uber.program);
+            }
         }
     }
 }
 
-fn background_target_size(size: [u32; 2], scale: f32) -> (u32, u32) {
-    let s = if scale.is_finite() {
-        scale.clamp(0.1, 1.0)
-    } else {
-        1.0
-    };
-    (
-        ((size[0] as f32 * s).round() as u32).clamp(1, size[0].max(1)),
-        ((size[1] as f32 * s).round() as u32).clamp(1, size[1].max(1)),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::atlas::clip_glyph;
+    use super::atlas::{clip_glyph, mul_div_255};
     use super::fonts::text_glyph_params;
     use super::*;
     use crate::{FontFamily, TextStyle};
+
+    #[test]
+    fn fast_premultiply_matches_exact_division_for_all_inputs() {
+        for c in 0..=255u8 {
+            for a in 0..=255u8 {
+                let exact = ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+                assert_eq!(mul_div_255(c, a), exact, "mismatch for c={c}, a={a}");
+            }
+        }
+    }
 
     #[test]
     fn clipping_adjusts_texture_coordinates() {
@@ -1733,13 +1852,10 @@ mod tests {
             [2.0, 3.0],
             std::f32::consts::FRAC_PI_2,
         );
-        // Origin maps to origin + translate.
         let o = m.apply([10.0, 20.0]);
         assert!((o[0] - 15.0).abs() < 1e-4 && (o[1] - 17.0).abs() < 1e-4);
-        // (11, 20) -> local (1,0) -> scale (2,0) -> rot +90deg (0,2) -> (15, 19).
         let p = m.apply([11.0, 20.0]);
         assert!((p[0] - 15.0).abs() < 1e-4 && (p[1] - 19.0).abs() < 1e-4);
-        // Nesting: parent translate(10,0) * local scale(2,2) on (5,0) -> (20,0).
         let parent = PlanarTransform::from_parts([0.0, 0.0], [10.0, 0.0], [1.0, 1.0], 0.0);
         let local = PlanarTransform::from_parts([0.0, 0.0], [0.0, 0.0], [2.0, 2.0], 0.0);
         let composed = parent.then(local);

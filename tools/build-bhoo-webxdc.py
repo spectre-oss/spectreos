@@ -23,16 +23,17 @@ def main():
     parser.add_argument("--gmail-demo", action="store_true", help="Package the Gmail UI Bhoo mockup")
     parser.add_argument("--contacts-demo", action="store_true", help="Package the Android Contacts Bhoo demo")
     parser.add_argument("--launcher-demo", action="store_true", help="Package the Android System UI & Launcher Bhoo demo")
+    parser.add_argument("--liquid-glass-demo", action="store_true", help="Package the Liquid Glass UI Bhoo demo")
     parser.add_argument("--canvas-gallery", action="store_true", help="Package the one-canvas Rust-scrolled gallery")
     args = parser.parse_args()
-    if sum(bool(x) for x in (args.explorer, args.gallery, args.canvas_gallery, args.android_demo, args.gmail_demo, args.contacts_demo, args.launcher_demo, args.component)) > 1:
+    if sum(bool(x) for x in (args.explorer, args.gallery, args.canvas_gallery, args.android_demo, args.gmail_demo, args.contacts_demo, args.launcher_demo, args.liquid_glass_demo, args.component)) > 1:
         parser.error("--explorer, --gallery and --component are mutually exclusive")
     if args.plain and not args.component:
         parser.error("--plain requires --component")
     if not args.no_build:
         subprocess.run(["python3", str(ROOT / "tools/build-bhoo-web.py")], check=True)
     required = ["playground.html", "bhoo.wasm", "catalog.json", "source.zip", "licenses/GPL-3.0.txt"]
-    if not (args.gallery or args.canvas_gallery or args.android_demo or args.gmail_demo or args.contacts_demo or args.launcher_demo or args.plain):
+    if not (args.gallery or args.canvas_gallery or args.android_demo or args.gmail_demo or args.contacts_demo or args.launcher_demo or args.liquid_glass_demo or args.plain):
         required += ["index.html", "angular.html", "angular/reference.js", "angular/theme.css", "angular/THIRD_PARTY_LICENSES.txt"]
     for name in required:
         if not (SITE / name).is_file():
@@ -74,6 +75,11 @@ def main():
         files=[p for p in files if p.relative_to(SITE).as_posix() in allowed]
         missing=allowed-{p.relative_to(SITE).as_posix() for p in files}
         if missing:raise SystemExit(f"Missing Launcher demo files: {sorted(missing)}")
+    if args.liquid_glass_demo:
+        allowed={"liquid-glass.html","liquid-glass.js","canvas-painter.js","liquid-glass-gl.mjs","projective-mesh.mjs","mark.svg","icon.png","bhoo.wasm","licenses/GPL-3.0.txt","licenses/Apache-2.0.txt","licenses/Unicode-Segmentation-MIT.txt","licenses/Unicode-Width-MIT.txt","licenses/Unicode-License.txt","licenses/Unicode-DFS-2016.txt","licenses/NOTICES.md"}
+        files=[p for p in files if p.relative_to(SITE).as_posix() in allowed]
+        missing=allowed-{p.relative_to(SITE).as_posix() for p in files}
+        if missing:raise SystemExit(f"Missing Liquid Glass demo files: {sorted(missing)}")
     single_catalog = None
     if args.component:
         catalog = json.loads((SITE / "catalog.json").read_text())
@@ -94,6 +100,7 @@ def main():
         if args.gmail_demo: title="Gmail UI · Bhoo mockup"
         if args.contacts_demo: title="Contacts · Bhoo demo"
         if args.launcher_demo: title="Android Launcher · Bhoo demo"
+        if args.liquid_glass_demo: title="Liquid Glass UI · Bhoo demo"
         manifest = f"name = {json.dumps(title, ensure_ascii=False)}\n"
         if args.description:
             manifest += f"description = {json.dumps(args.description, ensure_ascii=False)}\n"
@@ -108,6 +115,9 @@ def main():
             entries.append(("index.html", (SITE / "contacts.html").read_bytes()))
         if args.launcher_demo:
             entries.append(("index.html", (SITE / "launcher.html").read_bytes()))
+        if args.liquid_glass_demo:
+            entries.append(("index.html", (SITE / "liquid-glass.html").read_bytes()))
+            entries.append(("licenses/Liquid-Glass-MIT.txt", (ROOT / "codes/libs/libbhoo/docs/liquid-glass/LICENSE").read_bytes()))
         if args.gallery:
             entries.append(("index.html", (SITE / "gallery.html").read_bytes()))
         if args.canvas_gallery:

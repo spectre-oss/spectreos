@@ -15,6 +15,8 @@ Status: Wayland/GLES prototype with the first stateful controls and a shared eff
 - [GLES rendering and text](rendering.md): command translation, shaders, batching, font atlas, and allocation costs.
 - [Validation and roadmap](validation.md): reproducible checks, their limits, performance measurements, and unresolved decisions.
 - [Material Design 3 reference](material-design/README.md): local upstream component and theming documentation, with source revision and license.
+- [Metro design system](metro-design-system/README.md) defines Bhoo themes, interaction, components and screen patterns.
+- [Liquid Glass UI component library](liquid-glass/README.md): all 21 `bilalgursen/liquid-glass` components, shared glass/spring foundations, MIT license, and `systems::liquid_glass` mapping.
 - [Material 3 catalog crosswalk](material-component-crosswalk.md): official component pages, local specification mapping, open-source clones, and remaining work.
 - [Component catalog and implementation references](components.md): broader inventory across Material Web, Android, Compose, Angular, and Flutter, plus proposed desktop additions and priorities.
 - [Angular Material comparison lab](angular-comparison.md): real reference controls, shared settings, overlay/wipe and visual evidence.

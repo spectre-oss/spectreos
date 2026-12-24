@@ -324,6 +324,23 @@ impl PendingInput {
         }
     }
     fn push_event_at(&mut self, event: Input, time_ns: Option<u64>) {
+        let is_pure_scroll = |e: &Input| {
+            !e.pressed
+                && !e.released
+                && !e.cancelled
+                && !e.blurred
+                && e.key.is_none()
+                && e.scroll != [0.0; 2]
+        };
+        if is_pure_scroll(&event)
+            && let Some(prev) = self.events.back_mut()
+            && is_pure_scroll(prev)
+        {
+            prev.pointer = event.pointer;
+            prev.scroll[0] += event.scroll[0];
+            prev.scroll[1] += event.scroll[1];
+            return;
+        }
         self.events.push_back(event);
         self.event_times_ns.push_back(time_ns);
     }
