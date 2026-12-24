@@ -1,0 +1,601 @@
+Libre GPU test plan / SpectreOS Lab / Sunfish
+=============================================
+Pixel 4a | SM7150 | Adreno 618 | 2026-12-13 | Tasktree sunfish 58
+
+Goal
+----
+Render two different GLES frames on the physical Adreno, check the pixels,
+present through KMS, then repeat after idle, resume and a cold start.
+Every required GPU executable must have usable source, a compatible
+license, a reproducible build and a supported way to run on this phone.
+
+Current decision: BLOCKED for fully libre acceleration. We have an open
+Linux driver and working CPU scanout. We have no verified source-built
+ZAP path accepted by this device. The SQE probes and GMU host models are
+incomplete. No hardware-rendered Lab frame has been demonstrated.
+
+Start with 249. It answers whether the phone can accept the code we plan
+to build. Do 251, 253 and 255 offline in parallel if useful. Do not spend
+time implementing a complete SQE engine until the ZAP question is resolved.
+
+Contents
+--------
+1. Paths and existing artifacts
+2. Startup paths and failure decisions
+3. Offline tests that can be run now
+4. Implementation and hardware tests, by Tasktree ID
+5. RAM boot, log capture, recovery and crash analysis
+6. Result template and definition of done
+
+1. PATHS AND EXISTING ARTIFACTS
+===============================
+
+Run these assignments in Bash on the host. All later $ paths expand from
+this block. Phone paths are explicitly labeled. Keep the same shell.
+
+  cd /home/spectre/spectreos
+  R=$PWD
+  K=$R/codes/kernel
+  D=$K/arch/arm64/boot/dts/qcom
+  M=$K/drivers/gpu/drm/msm
+  A=$M/adreno
+  O=$R/codes/os
+  L=$O/spectre-lab
+  N=$O/spectre-nix
+  P=$N/devices/pixel-4a
+  F=$P/firmware
+  G=$F/gmu
+  S=$F/sqe
+  B=$R/dist/os/spectre-lab
+  I=$B/ssh/serial
+  E=$R/dist/os/evidence/sunfish-20261212
+  C=$E/continuation
+  V=$C/gpu95
+  TT=$HOME/tasktree
+
+Inspect current tasks without changing their state:
+
+  "$TT" sunfish 58 list
+  "$TT" sunfish 249
+  "$TT" sunfish 52
+  "$TT" sunfish next
+
+Board, boot and device tree inputs:
+  $D/sm7150-google-sunfish.dts                board and ZAP override
+  $D/sm7150.dtsi                             SoC nodes and connections
+  $D/sm7150-google-sunfish-gfx-wrapper.dtso   experimental GMU overlay
+  $K/drivers/clk/qcom/gpucc-sc7180.c          SM7150 wrapper clock match
+  $K/drivers/clk/qcom/dispcc-sm7150.c         display clock provider
+  $K/drivers/clk/clk.c                        common clock framework
+  $M/dsi/phy/dsi_phy_10nm.c                   display PHY, separate from 3D
+  $F/build-uboot-embedded-control.py           RAM image constructor
+  $R/codes/u-boot                             bootloader sources
+
+Linux graphics driver and interface:
+  $M/msm_drv.c                    DRM device initialization
+  $M/msm_gpu.c                    job execution and recovery
+  $M/msm_gem.c                    graphics buffer objects
+  $M/msm_gem_submit.c             command submission
+  $M/msm_submitqueue.c            submission queues
+  $K/include/uapi/drm/msm_drm.h   userspace ABI
+  $A/adreno_device.c              device registration
+  $A/adreno_gpu.c                 firmware name lookup and ZAP load
+  $A/adreno_gpu.h                 feature and wrapper checks
+  $A/a6xx_catalog.c               SM7150 chip 0x06010800 selection
+  $A/a6xx_gpu.c                   startup and a6xx_zap_shader_init
+  $A/a6xx_gmu.c                   Graphics Management Unit (GMU)
+  $A/a6xx_gmu.h                   GMU data structures
+  $A/a6xx_hfi.c                   host firmware interface (HFI)
+  $A/a6xx_hfi.h                   HFI message definitions
+  $K/drivers/soc/qcom/mdt_loader.c  segmented image loader
+  $K/drivers/firmware/qcom/qcom_pas.c  authentication service
+  $K/drivers/firmware/qcom/qcom_scm.c  secure monitor interface
+
+Source work, test fixtures and historical evidence:
+  $S/README.md                     SQE command processor work
+  $S/LOADER-GATES.txt              startup requirements
+  $S/MAINLINE-A618-PACKET-MAP.txt  command coverage checklist
+  $S/reglist-lock-model.c          concurrent access model
+  $S/verify-probes.py              source-to-output comparisons
+  $S/android-sqe-register-probe.patch  historical array comparison only
+  $S/sunfish-sqe-packet-program.h  historical generated array
+  $G/README.md                     GMU experiments and limits
+  $G/test-adreno-loader.py         Linux name-only loader tests
+  $G/build-gfx-wrapper-dtb.sh      separate experimental DTB builder
+  $G/mainline-hfi-layout.c         host queue representation
+  $G/mainline-hfi-layout.h         host queue definitions
+  $G/hfi-v1-endpoint.c             HFI endpoint implementation
+  $G/hfi-v1-endpoint.h             HFI types and result codes
+  $G/pixel-hfi-vote-fixture.h      performance and bandwidth test data
+  $G/test-mainline-hfi-layout.c    host test harness
+  $N/docs/sunfish-driver-validation.md   section for task 95
+  $N/docs/sunfish-source-audit.md        license and provenance limits
+  $F/BLOB-REPLACEMENT-PLAN.txt           project acceptance criteria
+  $P/linux-firmware.nix                  pinned metadata references
+  $V/WHENCE and $V/LICENSE.qcom          local index and license text
+  $V/WHENCE.base64 and $V/LICENSE.qcom.base64  pinned inputs
+  $V/check.py and $V/result.log          prior DT and license checks
+  $V/run.sh                              historical full rerun script
+  $V/wrapper.dtb                         historical experimental output
+  $C/closure88.txt and $C/closure94.txt  earlier integrated system inputs
+  $C/nix-store                           historical local closure tree
+  $C/camera88-build/kernel-pixel-4a/out  first normal DTB and config
+  $C/nfc94-build/kernel-pixel-4a/out     second normal DTB and config
+
+Lab source and host build outputs:
+  $L/Makefile                      serial-image and cpu-ui targets
+  $L/kernel/build.sh               Lab kernel build settings
+  $L/scripts/image.sh              image assembly and digest binding
+  $L/scripts/verify.py             embedded payload checks
+  $L/scripts/ssh-pack.sh           serial RAM filesystem assembly
+  $L/scripts/lab-serial            authenticated USB shell
+  $L/scripts/lab-logs              private kernel recorder
+  $L/scripts/check-sunfish-live.py unattended baseline measurements
+  $L/scripts/test-serial-live.py   shell and binary transfer smoke test
+  $L/init/init.c                   PID 1 and fallback timer
+  $L/init/drm.c                    connector, encoder and CRTC inventory
+  $L/init/present.c                KMS presentation and input loop
+  $L/init/launcher.h               test selection and touch hit areas
+  $L/init/labctl.c                 status and restart actions
+  $L/ui/src/main.rs                CPU rendering and frame output
+  $L/ui/src/launcher.rs            existing launcher drawing
+  $L/devices/sunfish/features.md       hardware checklist
+  $L/devices/sunfish/lab-evidence.md   kernel source policy
+  $L/devices/sunfish/bound-drivers.txt observed bindings
+  $L/devices/sunfish/run245.md         thermal and CPU baseline
+  $L/devices/sunfish/crash-capture.md  recorder limits and warning #247
+  $B/kernel/.config                effective Lab Kconfig
+  $B/kernel/modules.builtin        linked driver inventory
+  $B/kernel/arch/arm64/boot/vmlinuz.efi   built EFI kernel
+  $B/kernel/vmlinux and $B/kernel/System.map  debug artifacts
+  $B/ssh/minimal/staged/config     staged config
+  $B/ssh/minimal/staged/vmlinuz    staged EFI payload
+  $B/ssh/minimal/staged/sm7150-google-sunfish.dtb  staged board tree
+  $I/uboot/sunfish-linux.dtb       final RAM boot tree
+  $I/lab.cpio.gz                   Lab initramfs
+  $I/boot.img                      verified serial RAM boot candidate
+  $I/SHA256SUMS                    hashes to verify from workspace root
+
+Do not overwrite the baseline. Its recorded boot.img SHA-256 is
+a4bba96f50461c87cbb8477e5091c07c3b3c5c9faa4661d36b0a363e70783932
+A rebuild may change it. The digest identifies the existing CPU Lab only.
+
+Proposed paths for future work, not installed or runnable today:
+  $L/gpu/                          probe sources and reproducible recipes
+  $L/gpu/tests/                    pixel, timeout and fallback controls
+  $B/gpu/src/mesa/                 pinned Mesa source checkout
+  $B/gpu/src/libdrm/               pinned libdrm source checkout
+  $B/gpu/tools/qrisc-asm           host assembler from verified source
+  $B/gpu/<build-id>/               separate kernel, DT, rootfs and symbols
+  $B/gpu/<build-id>/manifest.txt   all source inputs and output hashes
+  $B/gpu/<build-id>/runs/<run-id>/ private logs and test outputs
+  /bin/lab-gpu                     proposed phone probe in temporary RAM
+  /run/lab-gpu/                    proposed phone results in temporary RAM
+
+Use unique build and run IDs. Do not paste angle-bracket paths into Bash.
+
+2. STARTUP PATHS AND FAILURE DECISIONS
+======================================
+
+Working today:
+  CPU paints -> RAM buffer -> DRM/KMS -> DSI panel
+
+Proposed hardware rendering:
+  GLES -> Mesa Freedreno -> Linux MSM DRM -> Adreno queue
+       -> completed fence -> read pixels -> KMS -> DSI panel
+
+The driver may defer startup until a client requests work. Record the
+first failed operation and errno. Never assume a fixed render node number.
+
+  No DRM node      Check DT status, probe errors and dependencies.
+  KMS only         Inspect MSM render registration and IOMMU attachment.
+  Permission error Check process access separately from firmware failure.
+  SQE missing      Both normal and wrapper look for the command processor.
+  GMU missing      Normal path needs power firmware after SQE.
+  Wrapper path     Skips GMU lookup only. Still needs SQE and ZAP.
+  ZAP missing      Record ENOENT. Do not treat it as ENODEV.
+  Auth failure     Stop. Record the service error. Do not bypass checks.
+  Hung job         Stop submissions. Save fence, fault and recovery data.
+  CPU fallback     Keep UI usable. Mark the acceleration test failed.
+  Valid pixels     Also verify which device executed the job.
+
+Phone paths and names to check, where available:
+  /dev/dri/card*                     DRM display devices
+  /dev/dri/renderD*                  render nodes
+  /sys/class/drm/                    map nodes to device/driver symlinks
+  /sys/class/devfreq/                GPU frequency and residency if exposed
+  /sys/class/thermal/                temperatures and cooling states
+  /proc/uptime                       monotonic boot age
+  /proc/sys/kernel/panic             panic reboot delay
+  /dev/kmsg                          current log ring
+  /sys/fs/pstore/                    read-only previous RAM records
+  /run/touch                         Lab UI status
+  /tmp/report                        private Lab inventory, never publish
+  /sys/firmware/devicetree/base/soc@0/gpu@5000000/  live GPU node
+
+Firmware request names relative to the firmware search root. They are
+diagnostic strings only. Do not download, copy or deploy vendor programs.
+
+  qcom/a630_sqe.fw         direct preferred name
+  a630_sqe.fw              direct legacy name
+  qcom/a630_gmu.bin        normal GMU name
+  a630_gmu.bin             legacy GMU name
+  qcom/sm7150/google/sunfish/a615_zap.mbn   Sunfish DT override
+
+The helper retries the prefixed path. A DT firmware-name property on the
+GMU can select another name. The successful lookup location affects the
+next lookup. The ZAP path uses a separate loader and reserved memory.
+The pinned firmware index reviewed in #95 permits only binary distribution
+for the cited SQE and GMU images. The index lacked the Sunfish ZAP file.
+These facts do not establish whether an open replacement will be accepted.
+
+3. OFFLINE TESTS THAT CAN BE RUN NOW
+====================================
+
+Use the section 1 assignments first. No phone or network is needed for
+T01 through T06. Stop on any nonzero exit. These checks use Bash, Python,
+a C compiler, UBSan, and the saved local build tools. Keep Python asserts
+enabled. No shell command in this section boots the phone.
+
+T01. Identify the exact baseline.
+  git rev-parse HEAD
+  git -C "$K" rev-parse HEAD
+  git -C "$K" status --short
+  sha256sum -c "$I/SHA256SUMS"
+  cmp "$B/kernel/.config" "$B/ssh/minimal/staged/config"
+  cmp "$B/kernel/arch/arm64/boot/vmlinuz.efi" "$I/uboot/sunfish-vmlinuz"
+  grep -E '^CONFIG_(DRM_MSM|QCOM_PAS|QCOM_MDT_LOADER|SM_GPUCC_7150_GFX|EXTRA_FIRMWARE)=' "$B/kernel/.config"
+
+  PASS: hashes match, both comparisons exit zero, first four options are
+  y and EXTRA_FIRMWARE is empty. Record dirty changes and untracked inputs.
+  A mismatch means the working build has drifted. Preserve both versions.
+  An empty setting alone cannot certify everything linked into the kernel.
+
+T02. Exercise the actual firmware lookup functions on the host.
+  python3 "$G/test-adreno-loader.py" "$K"
+
+  The fixture extracts Linux loader code, checks the SM7150 catalog ID
+  and uses name-only tokens. No firmware is executed. ENOENT means the
+  requested name did not exist in the fixture. The 11 cases in file order:
+
+  01 Normal, empty: try preferred, legacy, helper for SQE. ENOENT.
+  02 Wrapper, empty: same three SQE attempts. ENOENT.
+  03 Normal, preferred SQE only: GMU missing at preferred path. ENOENT.
+  04 Wrapper, preferred SQE only: skip GMU. Lookup succeeds.
+  05 Normal, both preferred: load SQE then GMU successfully.
+  06 Normal, both legacy: preferred SQE fails, both legacy names succeed.
+  07 Normal, helper only: both images resolved through the helper.
+  08 Preferred SQE, legacy GMU: cached location prevents mixing. ENOENT.
+  09 DT requests board/gmu, only generic pair present: override fails.
+  10 DT requests board/gmu and it exists with preferred SQE: success.
+  11 Wrapper plus DT override: skip GMU even with override. SQE succeeds.
+
+  PASS: all 11 assertions pass. Each case checks return status, requested
+  names and released node references. Successful cases call the loader
+  again and expect no new requests. A fixture success proves lookup only.
+
+T03. Check historical closures, license pins and DT selection.
+  "$E/venv/bin/python" "$V/check.py"
+
+  Checks metadata hashes, decoded license text, firmware index, two
+  earlier closures, normal board trees and the wrapper tree. PASS for the
+  saved inputs: each closure has 1428 members, only regulatory data was
+  found under the checked firmware roots, both normal trees select GMU,
+  the wrapper selects adreno-gmu-wrapper, all retain the same ZAP path.
+  Missing local closure data means this historical check is blocked.
+  Repeat the audit on each new candidate, including embedded programs.
+
+T04. Rebuild the experimental DTB without replacing a normal DTB.
+  umask 077
+  WORK=$(mktemp -d)
+  BUILD=$C/integrated103-build/kernel-pixel-4a
+  cmp "$BUILD/out/sm7150-google-sunfish.dtb" "$B/ssh/minimal/staged/sm7150-google-sunfish.dtb"
+  bash "$G/build-gfx-wrapper-dtb.sh" "$K" "$BUILD" "$WORK/wrapper.dtb"
+  bash "$G/build-gfx-wrapper-dtb.sh" "$K" "$BUILD" "$WORK/repeat.dtb"
+  cmp "$WORK/wrapper.dtb" "$WORK/repeat.dtb"
+  "$BUILD/obj/scripts/dtc/dtc" -q -I dtb -O dts "$WORK/wrapper.dtb" > "$WORK/wrapper.dts"
+  grep -F 'qcom/sm7150/google/sunfish/a615_zap.mbn' "$WORK/wrapper.dts"
+
+  The builder checks source, toolchain, config and the clock provider.
+  It recompiles the base tree, verifies the match and applies the overlay.
+  PASS: the two builds match and retain the board ZAP name. Current hash
+  424f994e8f31005d8591cd542af387ad321af1a58772132dcd32ee3f586370f8
+  #94 uses gpio-keys-polled. The current DTS and #103 use gpio-keys.
+  The historical run.sh points to #94 and stops at the base comparison.
+  Keep that evidence intact. Never skip the comparison. The normal #103
+  tree matches the staged base, before the Lab storage restrictions.
+  This experimental output is for comparison only. Do not boot it.
+
+T05. Check the GMU protocol model. Keep WORK from T04.
+  cc -Wall -Werror -fsanitize=undefined -fno-sanitize-recover=all -o "$WORK/hfi" "$G"/{test-mainline-hfi-layout,mainline-hfi-layout,hfi-v1-endpoint}.c
+  "$WORK/hfi"
+
+  Verify request consumption, response production, queue positions,
+  invalid inputs, deferred handling, performance and bandwidth messages.
+  PASS: clean exit, no assertion or sanitizer errors. No real voltage,
+  clock or rail transition occurs in this test.
+
+T06. Check the SQE register-list lock model.
+  cc -Wall -Werror -pthread -O2 -fsanitize=undefined -fno-sanitize-recover=all -o "$WORK/lock" "$S/reglist-lock-model.c"
+  "$WORK/lock"
+
+  PASS: 10000 writer rounds, consistent reader snapshots and cleared flag
+  on timeout. Snapshot counts depend on scheduling. Any inconsistent
+  read, timeout cleanup failure or sanitizer report blocks further use.
+
+T07. Rebuild the original SQE probes. Conditional on task 251.
+  command -v qrisc-asm
+
+  If missing, stop here and record BLOCKED. After verifying the tool
+  revision, license and executable, use its absolute path:
+
+  python3 "$S/verify-probes.py" "$(command -v qrisc-asm)"
+
+  Compare source with each original project output, in bytes:
+    boot-probe             48    startup probe
+    packet-probe          424    packet probe
+    kgsl-packet-probe     540    earlier packet fixture
+    kgsl-lock-probe       716    lock fixture
+    kgsl-reglist-probe    736    register-list fixture
+    mainline-packet-probe 1004   mainline packet fixture
+
+  Each stem names $S/<stem>.asm and $S/<stem>.fw. The checker also
+  compares project-generated embedded arrays for boot and KGSL packet
+  tests. PASS: two independent clean builds match the reviewed sources
+  and each other. Treat any difference as unresolved. Never substitute
+  a downloaded firmware image. Probe parity is only an offline milestone.
+
+4. IMPLEMENTATION AND HARDWARE TESTS BY TASKTREE ID
+===================================================
+
+These are test specifications. The proposed GPU probe, open firmware and
+GPU image are not present. Do not mistake a planned result for a pass.
+For each step save the input versions, command, status and first error.
+
+249 / T08. Can this Pixel accept a source-built ZAP program? Requires 95.
+  Read the DTS zap-shader child, its firmware-name and memory-region.
+  Trace a6xx_zap_shader_init -> adreno_zap_shader_load ->
+  zap_shader_load_mdt -> qcom_mdt_load -> qcom_pas_auth_and_reset.
+  Check which return codes actually apply to SM7150. Compare normal
+  and wrapper trees. Look for published source, redistribution terms,
+  build instructions and a documented authorized acceptance mechanism.
+  PASS for feasibility requires a documented route covering this exact
+  board and evidence that we can meet its requirements. Keep actual
+  device acceptance unproven until observed. If the route is unknown,
+  record BLOCKED and stop dependent work. Do not change authentication,
+  delete the DT property to force fallback or use another phone's image.
+
+250 / T09. Where does GPU startup stop? Requires 52 and 95.
+  First complete #52 matching module and repeat recovery testing.
+  On the unchanged isolated Lab image record the board, kernel, config,
+  DT, render nodes, relevant driver names and existing boot warnings.
+  Read-only discovery from the workspace, when Lab is already running:
+
+  "$L/scripts/lab-serial" 'uname -r; ls /dev/dri; ls /sys/class/drm'
+  "$L/scripts/lab-serial" 'for d in /sys/class/drm/renderD*; do readlink "$d/device/driver"; done'
+  "$L/scripts/lab-serial" labctl status
+
+  A missing directory or unmatched glob is a discovery result. Do not
+  create a device node. With the future reviewed query probe, log the
+  first open, DRM version and MSM device-parameter query separately.
+  Expected device: MSM with Adreno 618. Capture the first failing call,
+  errno, corresponding kernel event and prior successful step. If all
+  queries succeed, record that fact. A query may precede firmware load.
+  PASS for diagnosis: reproducible boundary or successful query trace
+  and same-device recovery. No job completion claim.
+
+251 / T10. Reproduce the SQE assembler. Requires 95.
+  Pin an open Mesa revision providing qrisc-asm. Save upstream path,
+  revision, SPDX terms, modifications, host compiler and build options.
+  Build twice in clean host directories. Execute T07 with each tool.
+  PASS: six source/output pairs reproduced and embedded arrays agree.
+  FAIL: unknown source, missing assembler, mismatched words or headers.
+  Keep all probes offline until the complete candidate review.
+
+252 / T11. Minimum command processor. Requires 249 and 251.
+  Use the mainline packet map and the open kernel's actual startup and
+  submit sequences. List required packet types and synchronization,
+  initialization, fence and error behavior. Mark unsupported cases.
+  Implement only from documented interfaces and original source.
+  Host tests: empty queue, one legal operation, second operation with
+  changed data, wraparound, delayed completion, invalid length, unknown
+  operation, reset and timeout. Invalid cases stay in host fixtures.
+  PASS: deterministic results, exactly one completion per valid job,
+  no completion for rejected work, no out-of-range access, clean reset.
+  Missing semantics or undocumented dependencies block hardware use.
+
+253 / T12. Choose the GMU path. Requires 95.
+  A. Normal GMU: map Linux HFI requests to the original endpoint.
+     Document required responses, rates, votes and power transitions.
+  B. Wrapper: compare the T04 overlay with the standard tree. Identify
+     who owns clocks, rail votes, power domains, interconnect and idle.
+  Compare both on source, required executables, thermal protection,
+  fault handling and recovery. Reject routes with unresolved critical
+  ownership. PASS: a documented viable choice. Neither may be viable.
+  The wrapper does not resolve SQE or ZAP.
+
+254 / T13. Validate power sequencing. Requires 253.
+  Exercise the chosen path in a host state model. Start from idle,
+  request power, wait for readiness, submit simulated work, drain and
+  release resources. Repeat with a missing acknowledgement, delayed
+  vote, initialization error and shutdown during idle. Include T05.
+  PASS: bounded waits, balanced references, correct rollback, no clock
+  or voltage request outside reviewed limits. Keep protections enabled.
+  Do not force physical power rails or simulate faults on the phone.
+
+255 / T14. Build the Mesa rendering probe. Requires 95.
+  Pin Mesa Freedreno, libdrm, sysroot and toolchain. Record how each
+  dependency is built from open source. Build an ARM64 offscreen GLES
+  client. Check the ELF architecture, interpreter, shared libraries and
+  loader search paths against the actual minimal initramfs. An ordinary
+  desktop binary will not automatically work in this BusyBox environment.
+  Host controls: missing render node, inaccessible node, unknown renderer,
+  software renderer, wrong stride, wrong color and stale frame.
+  PASS: probe reports each failure clearly and refuses GPU success on
+  software. The host can test classification but cannot pass #162.
+
+256 / T15. Source-only candidate. Requires 249, 252, 254 and 255.
+  Build under a separate build ID. Never reuse the serial baseline path
+  as scratch. Record all source revisions, local changes, licenses,
+  tool versions and hashes. Reconcile linked objects, modules, generated
+  arrays, firmware, bootloader inputs, DT, initramfs and GLES libraries.
+  Verify the image contains the intended kernel and RAM filesystem, the
+  DT still disables storage, recovery timers remain active and no client
+  private key is present. Verify a changed input fails the manifest check
+  on a disposable host copy. Keep the known-good image available.
+  PASS: complete provenance, supported secure startup path, all checks
+  green. Reject unknown inputs, vendor programs and unaudited archives.
+  Track fixed platform boot components under #63 separately.
+
+257 / T16. First hardware job. Requires 250 and 256.
+  Use section 5. Start with a single bounded offscreen buffer operation
+  supported by the reviewed implementation. Prefill with a sentinel.
+  Record the device, queue, submit result, fence and elapsed time.
+  Wait using a finite deadline defined before the run. Synchronize
+  CPU access, verify the expected changed pixels and untouched guards.
+  PASS: completed fence, matching output, no GPU reset, SMMU fault or
+  new kernel warning, and confirmed recovery. Stop on first failure.
+  A returned submit call alone only shows that the request was accepted.
+
+162 / T17. Prove an accelerated frame. Requires 52 and 257.
+  Proposed reference: RGBA8, 256 x 256, no blending, no multisampling,
+  no dithering. Clear black and draw a red triangle with window vertices
+  (32,32), (224,32), (128,224). Read back after completion using a known
+  origin and stride. Check an interior patch around (128,96) for red
+  and an exterior patch around (8,8) for black. Avoid boundary pixels.
+  Repeat with green on a blue background. Require both patches to change.
+  Check the selected render node, GL vendor and renderer, GPU submission
+  and fence, readback and kernel errors together. Reject llvmpipe,
+  softpipe, other software paths and unrecognized renderer identities.
+  PASS: physical GPU execution and both patterns correct. Save expected
+  and actual patch values. Keep a screenshot as supporting evidence only.
+
+258 / T18. Integrate with the display. Requires 162.
+  Keep KMS as the final display path. Check framebuffer format, pitch,
+  synchronization and lifetime. Present the verified frame, alternate
+  patterns and confirm UI input, display blank and wake still work.
+  Check the original display state is restored on exit. Test selection
+  of the labeled CPU fallback in a controlled host fixture.
+  PASS: correct visible frames, no stale buffers, no UI regression.
+  Record observer-only checks as pending until actually observed.
+
+163 / T19. GPU power and resume. Requires 52 and 162.
+  Record idle frequency, residency, thermal zones and cooling state.
+  Run a short bounded render workload, sample again, drain and recheck
+  idle. Compare transition counters when instantaneous readings coincide.
+  Repeat T17 after a separately supervised true suspend and resume.
+  A display blank is not system suspend. Leave resume pending if unsafe
+  or unavailable. Never change charging policy or thermal thresholds.
+  PASS: activity, return to idle, repeated correct output and no faults.
+  Report absent counters as unavailable rather than inferring a change.
+
+259 / T20. Repeatability and final review. Requires 258 and 163.
+  Proposed minimum: two independent cold starts and one warm repeat.
+  Keep every attempt, including failures. Repeat T16 through T19 with
+  the same candidate and compare output, clocks, errors and recovery.
+  PASS: every required test passes with reproducible inputs and complete
+  evidence. Report via #58, #132 and #65. Leave full device acceptance
+  open for independent firmware, boot and non-GPU dependencies.
+
+5. RAM BOOT, LOG CAPTURE, RECOVERY AND CRASH ANALYSIS
+====================================================
+
+Host-only regression checks for the recorder and current baseline:
+  python3 "$L/tests/logs.py"
+  python3 "$L/tests/check-live.py"
+
+The first checks simulated disconnect, panic text, record gaps, timeout,
+device discovery and overwrite refusal. The second checks sample parsing,
+device rejection and storage isolation. Neither triggers a physical panic.
+
+Preflight for any later phone trial:
+  1. Confirm observer, original Pixel, battery and isolated charging.
+     Confirm the recovery route and current USB topology. Never assume
+     the old port. Keep device identifiers and credentials private.
+  2. Require one matching unlocked Sunfish on the original slot B.
+     Verify the candidate digest against the reviewed manifest. Check
+     the fallback separately. Do not use the historical fixed-image
+     launcher for a new GPU candidate. No QEMU, flash, partition writes,
+     slot switching or replacement of Android data.
+  3. Use a fresh private host directory per attempt and keep the exact
+     vmlinux, System.map, .config, DTB, hashes and source changes.
+     Create this in the host shell after T01. Never reuse a run path.
+
+       umask 077
+       RUN=$(mktemp -d "$B/gpu-run.XXXXXXXX")
+       "$L/scripts/lab-logs" --wait 90 "$RUN/kernel"
+
+     Start the recorder before boot in a dedicated terminal. It waits
+     for a matching device and uses authenticated USB serial. The shell
+     and recorder share one command channel. Use separate runs for shell
+     discovery and continuous capture. For a logged GPU job, arrange
+     the reviewed test to run within the candidate after capture starts.
+     Do not auto-run unreviewed jobs.
+  4. In the boot terminal use only the supervised, serial-bound temporary
+     Fastboot boot flow. The form below is a template, not a command
+     to run now. The two variables must come from verified preflight.
+
+       fastboot -s "$VERIFIED_SERIAL" boot "$VERIFIED_IMAGE"
+
+     Fastboot acceptance does not prove Linux or GPU startup. Record
+     USB enumeration and Lab readiness separately. Never issue flash.
+  5. On a separate shell run, with the recorder stopped, these commands
+     check the running Lab and return it to the bootloader when ready:
+
+       "$L/scripts/lab-serial" labctl status
+       "$L/scripts/lab-serial" labctl fastboot
+
+     The second command ends the RAM session. A broken pipe is possible.
+     Recheck the same physical phone, product, slot and unlock state.
+     If Linux hangs, use the known supervised Power + Volume Down recovery.
+     The 900 s UI timer and 930 s PID 1 fallback need a working kernel.
+
+Recorder files under $RUN/kernel:
+  kernel.kmsg    current kernel ring followed by live records
+  previous.log   eligible Lab ramoops records or skip notices
+  summary.json   sequence gaps, warning counts and stop reason
+
+USB may stop before the last panic lines. No panic string means only
+that none was received. #246 saw 619 records with zero internal gaps
+after manual Fastboot return. A benign console marker did not survive
+the warm reboot path. #248 remains open for failures before USB starts.
+The previous 10 s panic setting does not guarantee a Fastboot return.
+
+On failure, stop new jobs. Record the last completed phase, first error,
+errno, kernel timestamp, fence and recovery. Compare the trace with the
+exact symbols and source for that build. Do not reuse symbols from a
+different kernel. Separate the existing #247 DSI clock warnings from
+new Adreno, GMU or SMMU faults. Reproduce the earliest failure with an
+isolated test, fix one cause, rerun the failing test and all earlier
+affected checks. Preserve raw logs privately. Publish only a redacted
+summary. Never force a panic as part of this plan.
+
+6. RESULT TEMPLATE AND DEFINITION OF DONE
+=========================================
+
+Copy once per test. Keep failures even when a later attempt succeeds.
+
+  Tasktree ID / test ID:
+  Date, build ID, run ID and profile:
+  Source revisions, changes, licenses and tool versions:
+  Image, kernel, DT, rootfs and test hashes:
+  Firmware request, source availability and authentication result:
+  Device class, slot, boot method and recovery:
+  Test input, command, timeout and expected result:
+  Actual result, first error, errno and timestamp:
+  Render node, driver, renderer, fence and pixel evidence:
+  Idle, active, thermal and resume observations:
+  Private evidence directory and sanitized report path:
+  Status and next action:
+
+PASS means the stated test criteria were observed. FAIL means the test ran
+and contradicted them. BLOCKED names a missing prerequisite. UNTESTED
+means no attempt. Mark partial evidence explicitly. A blocked or missing
+test cannot contribute a pass. Attach only sanitized reports to Tasktree.
+
+Current offline results, 2026-12-13:
+  T01 through T06 passed on this workspace. The kernel tree has local
+  edits. Record those inputs before building a different candidate.
+  T07 blocked because qrisc-asm is absent from PATH.
+  T08 through T20 remain open. No new GPU firmware was installed,
+  no GPU image was deployed and no hardware acceleration is claimed.

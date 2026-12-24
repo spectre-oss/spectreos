@@ -1,0 +1,7 @@
+# Retry the Sunfish FTS5 once if its initial probe timed out.
+device=/sys/bus/i2c/devices/7-0049
+if [ ! -L "$device/driver" ] && [ -r "$device/of_node/compatible" ] &&
+    tr '\000' '\n' < "$device/of_node/compatible" | grep -qx 'st,stmfts5' &&
+    dmesg | grep -q 'stmfts 7-0049: probe with driver stmfts failed with error -110'; then
+    echo 7-0049 >/sys/bus/i2c/drivers_probe
+fi

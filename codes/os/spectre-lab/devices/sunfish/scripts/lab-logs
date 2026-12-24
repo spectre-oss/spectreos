@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Capture one Sunfish Lab kernel stream to a fresh private host directory."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+# Only previous kernel records bearing a Lab release. Never export pmsg,
+# ftrace, arbitrary filenames or previous Android console output.
+COLLECT = r"""
+set -e
+case "$(uname -r)" in *-sunfish-lab*) ;; *) exit 2 ;; esac
+[ "$(cat /sys/module/pstore/parameters/backend)" = ramoops ] || exit 3
+if ! grep -q ' /sys/fs/pstore pstore ' /proc/mounts; then
+    mount -t pstore -o ro,nosuid,nodev,noexec pstore /sys/fs/pstore
+fi
+grep -q ' /sys/fs/pstore pstore ro,' /proc/mounts || exit 4
+for f in /sys/fs/pstore/console-ramoops-* /sys/fs/pstore/dmesg-ramoops-*; do
+    [ -f "$f" ] || continue
+    if grep -q -- '-sunfish-lab' "$f"; then
+        echo "Previous Lab record ${f##*/}"
+        cat "$f"
+        echo
+    else
+        echo "Skipped unverified record"
+    fi
+done
+"""
+STREAM = r"""
+set -e
+case "$(uname -r)" in *-sunfish-lab*) ;; *) exit 2 ;; esac
+echo "Lab uptime $(cat /proc/uptime)"
+exec cat /dev/kmsg
+"""
+
+
+def summary(path):
+    counts = dict(records=0, missing=0, warnings=0, oops=0, panics=0)
+    previous = None
+    with path.open("rb") as src:
+        for line in src:
+            if line.startswith(b"Lab uptime "):
+                match = re.match(rb"Lab uptime ([0-9]+[.][0-9]+) ", line)
+                if match:
+                    counts["initial_uptime"] = float(match[1])
+                continue
+            match = re.match(rb"^\d+,(\d+),\d+,", line)
+            if match:
+                seq = int(match[1])
+                counts["records"] += 1
+                if previous is not None:
+                    counts["missing"] += max(0, seq - previous - 1)
+                previous = seq
+            counts["warnings"] += int(b"WARNING:" in line)
+            counts["oops"] += int(b"Oops:" in line or b"BUG:" in line)
+            counts["panics"] += int(b"Kernel panic - not syncing" in line)
+    return counts
+
+
+def stream(client, path, seconds):
+    end = time.monotonic() + seconds
+    reason = "timeout"
+    with path.open("xb", buffering=0) as out, selectors.DefaultSelector() as sel:
+        proc = subprocess.Popen(client + [STREAM], stdout=subprocess.PIPE,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            sel.register(proc.stdout, selectors.EVENT_READ)
+            while sel.select(max(0, end - time.monotonic())):
+                data = os.read(proc.stdout.fileno(), 65536)
+                if not data:
+                    reason = "stream-ended"
+                    break
+                out.write(data)
+                if out.tell() >= 64 * 1024 * 1024:
+                    reason = "size-limit"
+                    break
+                if time.monotonic() >= end:
+                    break
+        except KeyboardInterrupt:
+            reason = "interrupted"
+        finally:
+            if proc.poll() is None:
+                # Close our local transport only. Never reboot on a lost stream.
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+            proc.stdout.close()
+            os.fsync(out.fileno())
+    return reason
+
+
+def wait_device(find, port, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return find(port)
+        except SystemExit:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.25)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path, help="new directory outside source control")
+    parser.add_argument("--port", help="USB port when multiple Labs are attached")
+    parser.add_argument("--wait", type=int, default=0, help="seconds to wait for Lab USB enumeration")
+    parser.add_argument("--seconds", type=int, default=960, help="maximum live capture time")
+    args = parser.parse_args()
+    if args.seconds <= 0 or args.wait < 0:
+        parser.error("seconds must be positive and wait non-negative")
+    os.umask(0o077)
+    folder = args.directory
+    folder.mkdir(mode=0o700)
+    client = [str(Path(__file__).resolve().with_name("lab-serial"))]
+    find = runpy.run_path(client[0])["find_device"]
+    _, port = wait_device(find, args.port, args.wait)
+    client.extend(["--port", port])
+    with (folder / "previous.log").open("xb") as output:
+        try:
+            prior = subprocess.run(client + [COLLECT], stdout=output, timeout=20,
+                                   stdin=subprocess.DEVNULL).returncode
+        except subprocess.TimeoutExpired:
+            prior = -1
+    if prior:
+        print("Previous log check failed. Trying the live stream.", file=sys.stderr)
+    path = folder / "kernel.kmsg"
+    start = time.monotonic()
+    reason = stream(client, path, args.seconds)
+    report = dict(summary(path), stop=reason, previous_status=prior,
+                  duration=round(time.monotonic() - start, 2),
+                  previous_bytes=(folder / "previous.log").stat().st_size)
+    (folder / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report))
+    return 0 if report["records"] and reason in ("timeout", "interrupted") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

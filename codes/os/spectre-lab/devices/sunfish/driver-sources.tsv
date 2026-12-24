@@ -1,0 +1,8 @@
+task	config	source	SPDX	checkout_sha256	builtin
+151	CONFIG_LEDS_QCOM_FLASH=y	codes/kernel/drivers/leds/flash/leds-qcom-flash.c	GPL-2.0-only	1505442b6e45effe7f79b4206b57e9b263723ef7ba1510946467239533e86a4b	kernel/drivers/leds/flash/leds-qcom-flash.ko
+152	CONFIG_INPUT_PM8941_PWRKEY=y	codes/kernel/drivers/input/misc/pm8941-pwrkey.c	GPL-2.0-only	fd0e4a74f2ee4b06679931ffe0a3be2869809a47b79a6036e63225338ff04143	kernel/drivers/input/misc/pm8941-pwrkey.ko
+153	CONFIG_KEYBOARD_GPIO=y	codes/kernel/drivers/input/keyboard/gpio_keys.c	GPL-2.0-only	921ef9b0fe8d3cea27ce481fc159e9f0028282144f5faf5af6776b529685435d	kernel/drivers/input/keyboard/gpio_keys.ko
+155	CONFIG_TOUCHSCREEN_STMFTS=y	codes/kernel/drivers/input/touchscreen/stmfts.c	GPL-2.0	c482b828ecc5df96a2f0ff13df12a242382ac1cd566bb90cd7bcf55b244b03ce	kernel/drivers/input/touchscreen/stmfts.ko
+160	CONFIG_DRM_PANEL_SAMSUNG_AMS581VF01=y	codes/kernel/drivers/gpu/drm/panel/panel-samsung-ams581vf01.c	GPL-2.0-only	d7819ea6506e12079ae7cefd192490bec9a226d38c86326c53fa2aa99cd8080f	kernel/drivers/gpu/drm/panel/panel-samsung-ams581vf01.ko
+217	CONFIG_USB_CONFIGFS_ACM=y	codes/kernel/drivers/usb/gadget/function/f_acm.c	GPL-2.0+	976f3d8c7bca3836cdd586944d137cfcb280dbf13d53e2887744810a8fdf5d9d	kernel/drivers/usb/gadget/function/usb_f_acm.ko
+218	CONFIG_USB_CONFIGFS_NCM=y	codes/kernel/drivers/usb/gadget/function/f_ncm.c	GPL-2.0+	21f8a0c1d70d50cf0c34f091875234328844038ce1e8c3e5971f80e42299a05c	kernel/drivers/usb/gadget/function/usb_f_ncm.ko

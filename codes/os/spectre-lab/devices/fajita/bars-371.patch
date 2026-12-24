@@ -1,0 +1,54 @@
+--- imx371.c
++++ imx371.c
+@@ -77,9 +77,9 @@
+ #define IMX371_NATIVE_WIDTH		4656U
+ #define IMX371_NATIVE_HEIGHT		3496U
+ #define IMX371_PIXEL_ARRAY_LEFT		0U
+-#define IMX371_PIXEL_ARRAY_TOP		0U
++#define IMX371_PIXEL_ARRAY_TOP		20U
+ #define IMX371_PIXEL_ARRAY_WIDTH	4656U
+-#define IMX371_PIXEL_ARRAY_HEIGHT	3496U
++#define IMX371_PIXEL_ARRAY_HEIGHT	3456U
+ 
+ /* CCS regs */
+ #define IMX371_REG_PLL_MULT_DRIV                  CCI_REG8(0x0310)
+@@ -321,7 +321,7 @@
+ 	{CCI_REG8(0x5617), 0x0A},
+ };
+ 
+-static const struct cci_reg_sequence mode_4656x3496_regs[] = {
++static const struct cci_reg_sequence mode_4656x3456_regs[] = {
+ 	{CCI_REG8(0x0112), 0x0A},
+ 	{CCI_REG8(0x0113), 0x0A},
+ 	{CCI_REG8(0x0114), 0x03},
+@@ -499,8 +499,8 @@
+ 		.vts_def = IMX371_VTS_30FPS,
+ 		.vts_min = IMX371_VTS_30FPS,
+ 		.reg_list = {
+-			.num_of_regs = ARRAY_SIZE(mode_4656x3496_regs),
+-			.regs = mode_4656x3496_regs,
++			.num_of_regs = ARRAY_SIZE(mode_4656x3456_regs),
++			.regs = mode_4656x3456_regs,
+ 		},
+ 		.link_freq_index = IMX371_LINK_FREQ_1308MBPS,
+ 		.crop = {
+@@ -928,6 +928,19 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* Lab accepts only the internal eight-bar generator. */
++	{
++		u64 pattern;
++
++		ret = cci_read(imx371->regmap, IMX371_REG_TEST_PATTERN,
++			       &pattern, NULL);
++		if (ret || pattern != 2) {
++			dev_err(&client->dev, "bars readback failed (%d)\n", ret);
++			return ret ?: -EPERM;
++		}
++		dev_info(&client->dev, "bars verified before stream\n");
++	}
++
+ 	/* set stream on register */
+ 	return cci_write(imx371->regmap, IMX371_REG_MODE_SELECT,
+ 			 IMX371_MODE_STREAMING, NULL);

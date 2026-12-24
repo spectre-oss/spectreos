@@ -1,0 +1,20 @@
+--- a/u_serial.c
++++ b/u_serial.c
+@@ -614,10 +614,15 @@
+ 	struct usb_gadget	*gadget = func->config->cdev->gadget;
+ 
+ 	if (func->func_suspended)
+ 		return usb_func_wakeup(func);
+-	else
+-		return usb_gadget_wakeup(gadget);
++
++	/* Lab DWC3 rejects device wake unless the host has armed it. */
++	if (!gadget->wakeup_armed) {
++		pr_info_once("fajita-lab ACM unarmed wake deferred\n");
++		return -EINVAL;
++	}
++	return usb_gadget_wakeup(gadget);
+ }
+ 
+ /*-------------------------------------------------------------------------*/
+ 

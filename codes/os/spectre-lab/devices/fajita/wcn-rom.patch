@@ -1,0 +1,30 @@
+--- a/hci_qca.c
++++ b/hci_qca.c
+@@ -2337,6 +2337,10 @@
+ 	struct qca_data *qca = hu->priv;
+ 	enum qca_btsoc_type soc_type = qca_soc_type(hu);
+ 
++	/* The Fajita controller rejects vendor pre-shutdown in ROM mode. */
++	bool rom_shutdown = soc_type == QCA_WCN3990 &&
++			    test_bit(QCA_ROM_FW, &qca->flags);
++
+ 	hu->hdev->hw_error = NULL;
+ 	hu->hdev->reset = NULL;
+ 
+@@ -2344,13 +2348,15 @@
+ 	timer_delete_sync(&qca->tx_idle_timer);
+ 
+ 	/* Stop sending shutdown command if soc crashes. */
+-	if (soc_type != QCA_ROME
++	if (!rom_shutdown && soc_type != QCA_ROME
+ 		&& qca->memdump_state == QCA_MEMDUMP_IDLE) {
+ 		qca_send_pre_shutdown_cmd(hdev);
+ 		usleep_range(8000, 10000);
+ 	}
+ 
+ 	qca_power_off(hu);
++	if (rom_shutdown)
++		bt_dev_info(hdev, "WCN3990 ROM shutdown returned from power-off");
+ 	return 0;
+ }
+ 

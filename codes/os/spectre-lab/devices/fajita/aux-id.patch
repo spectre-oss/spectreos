@@ -1,0 +1,45 @@
+--- imx376.c
++++ imx376.c
+@@ -995,9 +995,7 @@
+ 
+ 	gpiod_set_value_cansleep(imx376->reset_gpio, 1);
+ 
+-	regulator_bulk_disable(IMX376_NUM_SUPPLIES, imx376->supplies);
+-
+-	return 0;
++	return regulator_bulk_disable(IMX376_NUM_SUPPLIES, imx376->supplies);
+ }
+ 
+ static int imx376_set_stream(struct v4l2_subdev *sd, int enable)
+@@ -1310,7 +1308,7 @@
+ 
+ 	/* request optional reset pin */
+ 	imx376->reset_gpio = devm_gpiod_get_optional(&client->dev, "reset",
+-						     GPIOD_OUT_LOW);
++						     GPIOD_OUT_HIGH);
+ 	if (IS_ERR(imx376->reset_gpio))
+ 		return PTR_ERR(imx376->reset_gpio);
+ 
+@@ -1327,6 +1325,13 @@
+ 	if (ret)
+ 		goto error_identify;
+ 
++	if (device_property_read_bool(&client->dev, "spectre,identity-only")) {
++		ret = imx376_power_off(&client->dev);
++		dev_info(&client->dev, "aux-id chip=%04x power-off=%d\n",
++			 IMX376_CHIP_ID, ret);
++		goto error_endpoint_free;
++	}
++
+ 	/* Set default mode to max resolution */
+ 	imx376->cur_mode = &supported_modes[0];
+ 
+@@ -1377,6 +1382,8 @@
+ 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+ 	struct imx376 *imx376 = to_imx376(sd);
+ 
++	if (device_property_read_bool(&client->dev, "spectre,identity-only"))
++		return;
+ 	v4l2_async_unregister_subdev(sd);
+ 	media_entity_cleanup(&sd->entity);
+ 	imx376_free_controls(imx376);

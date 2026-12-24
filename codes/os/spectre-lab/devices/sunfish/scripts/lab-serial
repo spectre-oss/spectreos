@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Authenticated interactive Lab shell and single commands over a dedicated USB ACM."""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import runpy
+import select
+import shlex
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import tty
+
+HERE = Path(__file__).resolve()
+client = runpy.run_path(str(HERE.with_name("connect.py")))
+probe = runpy.run_path(str(client["CAPTURE"]))
+
+
+def find_device(port=None):
+    devices = []
+    for node in Path("/sys/class/tty").glob("ttyACM*"):
+        try:
+            interface = (node / "device").resolve(strict=True)
+            parent = interface.parent
+            if (port and parent.name not in probe["checked_ports"](port)):
+                continue
+            if (interface / "bInterfaceNumber").read_text().strip() != "02":
+                continue
+            if (interface / "bInterfaceClass").read_text().strip() != "02":
+                continue
+            if not all((parent / key).read_text().strip() == value
+                       for key, value in probe["IDENTITY"].items()):
+                continue
+            devices.append((node, parent.name))
+        except OSError:
+            continue
+    if len(devices) != 1:
+        raise SystemExit("Expected one Lab serial shell. Check the serial image and --port.")
+    return devices[0]
+
+
+def open_device(node):
+    fd = os.open("/dev/" + node.name, os.O_RDWR | os.O_NOCTTY | os.O_NOFOLLOW)
+    dev = os.fstat(fd).st_rdev
+    if (node / "dev").read_text().strip() != f"{os.major(dev)}:{os.minor(dev)}":
+        raise SystemExit("USB device changed")
+    return fd
+
+
+def write_all(fd, data):
+    while data:
+        n = os.write(fd, data)
+        if not n:
+            raise EOFError("short USB write")
+        data = data[n:]
+
+
+def relay(fd):
+    write_all(fd, b"LABSSH1\n")
+    while True:
+        ready, _, _ = select.select([fd, 0], [], [])
+        for src in ready:
+            data = os.read(src, 16384)
+            if not data:
+                return
+            write_all(1 if src == fd else fd, data)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", help="physical USB port if multiple Labs are attached")
+    parser.add_argument("--proxy", help=argparse.SUPPRESS)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    node, port = find_device(args.port)
+    fd = open_device(node)
+    if args.proxy:
+        if node.name != args.proxy:
+            raise SystemExit("USB interface changed")
+        relay(fd)
+        return 0
+    # Keep DTR asserted and serialize clients until the proxy exits.
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("Lab shell is already in use")
+    tty.setraw(fd, termios.TCSAFLUSH)
+    for attempt in range(6):
+        write_all(fd, b"\nLABINFO1\n")
+        if select.select([fd], [], [], 1)[0]:
+            break
+    else:
+        raise SystemExit("No Lab handshake. Wait for startup or the previous session to close.")
+    report = probe["receive"](fd, time.monotonic()+5)
+    key = client["public_key"](report)
+    proxy = shlex.join([sys.executable, str(HERE), "--port", port, "--proxy", node.name])
+    with tempfile.TemporaryDirectory() as work:
+        known = Path(work) / "known_hosts"
+        known.write_text(f"lab-usb {key}\n")
+        ssh = ["ssh", "-F", "/dev/null", "-i", str(client["CLIENT"]),
+               "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+               "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known}",
+               "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10",
+               "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+               "-o", f"ProxyCommand={proxy}", "root@lab-usb"]
+        return subprocess.call(ssh + args.command)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, EOFError, ValueError, TimeoutError) as error:
+        sys.exit(f"Lab serial connection failed: {error}")

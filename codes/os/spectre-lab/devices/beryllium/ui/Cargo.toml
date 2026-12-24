@@ -1,0 +1,14 @@
+[package]
+name = "spectre-lab-ui"
+edition = "2024"
+version = "0.1.0"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+skrifa = "0.50"
+zeno = "0.3"
+bhoo = { package = "libbhoo", path = "../../../../../libs/libbhoo", default-features = false }
+
+[features]
+gles = ["bhoo/gles"]

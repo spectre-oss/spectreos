@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "front-id.dts"
+#define DUAL_CAMERA
+#include "aux-id.dts"
+&cci_i2c0 { camera@10 { /delete-property/ spectre,identity-only; }; };
+&cci_i2c1 { camera@10 { /delete-property/ spectre,identity-only; }; };
+&camss {
+    vdda-phy-supply = <&vreg_l1a_0p875>;
+    vdda-pll-supply = <&vreg_l26a_1p2>;
+    status = "okay";
+};

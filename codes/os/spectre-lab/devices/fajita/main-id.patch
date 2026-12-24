@@ -1,0 +1,58 @@
+--- imx519.c
++++ imx519.c
+@@ -1595,15 +1595,16 @@
+ 	struct i2c_client *client = to_i2c_client(dev);
+ 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+ 	struct imx519 *imx519 = to_imx519(sd);
++	int ret;
+ 
+ 	gpiod_set_value_cansleep(imx519->reset_gpio, 1);
+-	regulator_bulk_disable(ARRAY_SIZE(imx519_supply_name), imx519->supplies);
++	ret = regulator_bulk_disable(ARRAY_SIZE(imx519_supply_name), imx519->supplies);
+ 	clk_disable_unprepare(imx519->xclk);
+ 
+ 	/* Force reprogramming of the common registers when powered up again. */
+ 	imx519->common_regs_written = false;
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static int __maybe_unused imx519_suspend(struct device *dev)
+@@ -1922,8 +1923,10 @@
+ 		return dev_err_probe(dev, ret, "failed to get regulators\n");
+ 
+ 	/* Request optional enable pin */
+-	imx519->reset_gpio = devm_gpiod_get_optional(dev, "reset",
+-						     GPIOD_OUT_LOW);
++	imx519->reset_gpio = devm_gpiod_get(dev, "reset",
++						     GPIOD_OUT_HIGH);
++	if (IS_ERR(imx519->reset_gpio))
++		return PTR_ERR(imx519->reset_gpio);
+ 
+ 	/*
+ 	 * The sensor must be powered for imx519_identify_module()
+@@ -1934,6 +1937,14 @@
+ 		return ret;
+ 
+ 	ret = imx519_identify_module(imx519);
++	if (device_property_read_bool(dev, "spectre,identity-only")) {
++		int off = imx519_power_off(dev);
++
++		if (!ret)
++			dev_info(dev, "main-id chip=%04x power-off=%d\n",
++				 IMX519_CHIP_ID, off);
++		return ret ?: off;
++	}
+ 	if (ret)
+ 		goto error_power_off;
+ 
+@@ -1994,6 +2005,8 @@
+ 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+ 	struct imx519 *imx519 = to_imx519(sd);
+ 
++	if (device_property_read_bool(&client->dev, "spectre,identity-only"))
++		return;
+ 	v4l2_async_unregister_subdev(sd);
+ 	media_entity_cleanup(&sd->entity);
+ 	imx519_free_controls(imx519);

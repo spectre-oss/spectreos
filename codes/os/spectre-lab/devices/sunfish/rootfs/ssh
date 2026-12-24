@@ -1,0 +1,5 @@
+# The NCM function must be linked before the gadget binds.
+mkdir -p "$g/functions/ncm.usb0"
+echo 02:53:55:4e:01:01 >"$g/functions/ncm.usb0/dev_addr"
+echo 02:53:55:4e:01:02 >"$g/functions/ncm.usb0/host_addr"
+ln -s "$g/functions/ncm.usb0" "$g/configs/c.1/ncm.usb0"

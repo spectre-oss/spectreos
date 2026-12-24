@@ -1,0 +1,123 @@
+Subject: [PATCH 6/6] ASoC: tas2559: mark internal helpers static
+
+Fixes 13 -Wmissing-prototypes compiler warnings in tas2559.c.
+
+--- a/sound/soc/codecs/tas2559.c
++++ b/sound/soc/codecs/tas2559.c
+@@ -581,7 +581,7 @@
+ 	return nResult;
+ }
+ 
+-int tas2559_set_DAC_gain(struct tas2559_priv *pTAS2559,
++static int tas2559_set_DAC_gain(struct tas2559_priv *pTAS2559,
+ 			 enum channel chl, unsigned int nGain)
+ {
+ 	int nResult = 0;
+@@ -606,7 +606,7 @@
+ 	return nResult;
+ }
+ 
+-int tas2559_get_DAC_gain(struct tas2559_priv *pTAS2559,
++static int tas2559_get_DAC_gain(struct tas2559_priv *pTAS2559,
+ 			 enum channel chl, unsigned char *pnGain)
+ {
+ 	int nResult = 0;
+@@ -628,7 +628,7 @@
+ 	return nResult;
+ }
+ 
+-int tas2559_DevMute(struct tas2559_priv *pTAS2559, enum channel dev, bool mute)
++static int tas2559_DevMute(struct tas2559_priv *pTAS2559, enum channel dev, bool mute)
+ {
+ 	int nResult = 0;
+ 
+@@ -642,7 +642,7 @@
+ 	return nResult;
+ }
+ 
+-int tas2559_load_default(struct tas2559_priv *pTAS2559)
++static int tas2559_load_default(struct tas2559_priv *pTAS2559)
+ {
+ 	int nResult = 0;
+ 
+@@ -679,7 +679,7 @@
+ }
+ 
+ 
+-void tas2559_clear_firmware(struct TFirmware *pFirmware)
++static void tas2559_clear_firmware(struct TFirmware *pFirmware)
+ {
+ 	unsigned int n, nn;
+ 
+@@ -1108,7 +1108,7 @@
+ 	return nResult;
+ }
+ 
+-int tas2559_set_program(struct tas2559_priv *pTAS2559,
++static int tas2559_set_program(struct tas2559_priv *pTAS2559,
+ 			unsigned int nProgram, int nConfig)
+ {
+ 	struct TProgram *pProgram;
+@@ -1620,7 +1620,7 @@
+ 	return 0;
+ }
+ 
+-void tas2559_fw_ready(const struct firmware *pFW, void *pContext)
++static void tas2559_fw_ready(const struct firmware *pFW, void *pContext)
+ {
+ 	struct tas2559_priv *pTAS2559 = (struct tas2559_priv *) pContext;
+ 	int nResult;
+@@ -1677,7 +1677,7 @@
+ 	mutex_unlock(&pTAS2559->codec_lock);
+ }
+ 
+-int tas2559_enable(struct tas2559_priv *pTAS2559, bool bEnable)
++static int tas2559_enable(struct tas2559_priv *pTAS2559, bool bEnable)
+ {
+ 	int nResult = 0;
+ 	struct TProgram *pProgram;
+@@ -1767,7 +1767,7 @@
+ 	return nResult;
+ }
+ 
+-int tas2559_set_sampling_rate(struct tas2559_priv *pTAS2559, unsigned int nSamplingRate)
++static int tas2559_set_sampling_rate(struct tas2559_priv *pTAS2559, unsigned int nSamplingRate)
+ {
+ 	int nResult = 0;
+ 	struct TConfiguration *pConfiguration;
+@@ -1816,7 +1816,7 @@
+ 	return nResult;
+ }
+ 
+-int tas2559_set_config(struct tas2559_priv *pTAS2559, int config)
++static int tas2559_set_config(struct tas2559_priv *pTAS2559, int config)
+ {
+ 	struct TConfiguration *pConfiguration;
+ 	struct TProgram *pProgram;
+@@ -1858,7 +1858,7 @@
+ 	return nResult;
+ }
+ 
+-int tas2559_parse_dt(struct device *dev, struct tas2559_priv *pTAS2559)
++static int tas2559_parse_dt(struct device *dev, struct tas2559_priv *pTAS2559)
+ {
+ 	struct device_node *np = dev->of_node;
+ 	int rc = 0, ret = 0;
+@@ -2138,7 +2138,7 @@
+ 	},
+ };
+ 
+-int tas2559_register_codec(struct tas2559_priv *pTAS2559)
++static int tas2559_register_codec(struct tas2559_priv *pTAS2559)
+ {
+ 	int nResult = 0;
+ 
+@@ -2149,7 +2149,7 @@
+ 	return nResult;
+ }
+ 
+-int tas2559_deregister_codec(struct tas2559_priv *pTAS2559)
++static int tas2559_deregister_codec(struct tas2559_priv *pTAS2559)
+ {
+ 	snd_soc_unregister_component(pTAS2559->dev);
+ 	return 0;

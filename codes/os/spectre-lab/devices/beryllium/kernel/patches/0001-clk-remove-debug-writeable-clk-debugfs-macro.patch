@@ -1,0 +1,16 @@
+Subject: [PATCH 1/6] clk: remove accidental CLOCK_ALLOW_WRITE_DEBUGFS define
+
+Removing the leftover Sunfish debug macro prevents writable clock debugfs
+exposure and silences the boot-time security warning banner on all devices.
+
+--- a/drivers/clk/clk.c
++++ b/drivers/clk/clk.c
+@@ -3531,7 +3531,7 @@
+ }
+ DEFINE_SHOW_ATTRIBUTE(clk_dump);
+ 
+-#define CLOCK_ALLOW_WRITE_DEBUGFS
++/* #define CLOCK_ALLOW_WRITE_DEBUGFS */
+ #ifdef CLOCK_ALLOW_WRITE_DEBUGFS
+ /*
+  * This can be dangerous, therefore don't provide any real compile time

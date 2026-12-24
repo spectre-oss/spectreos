@@ -1,0 +1,45 @@
+--- imx371.c
++++ imx371.c
+@@ -995,9 +995,7 @@
+ 
+ 	gpiod_set_value_cansleep(imx371->reset_gpio, 1);
+ 
+-	regulator_bulk_disable(IMX371_NUM_SUPPLIES, imx371->supplies);
+-
+-	return 0;
++	return regulator_bulk_disable(IMX371_NUM_SUPPLIES, imx371->supplies);
+ }
+ 
+ static int imx371_set_stream(struct v4l2_subdev *sd, int enable)
+@@ -1310,7 +1308,7 @@
+ 
+ 	/* request optional reset pin */
+ 	imx371->reset_gpio = devm_gpiod_get_optional(&client->dev, "reset",
+-						     GPIOD_OUT_LOW);
++						     GPIOD_OUT_HIGH);
+ 	if (IS_ERR(imx371->reset_gpio))
+ 		return PTR_ERR(imx371->reset_gpio);
+ 
+@@ -1327,6 +1325,13 @@
+ 	if (ret)
+ 		goto error_identify;
+ 
++	if (device_property_read_bool(&client->dev, "spectre,identity-only")) {
++		ret = imx371_power_off(&client->dev);
++		dev_info(&client->dev, "front-id chip=%04x power-off=%d\n",
++			 IMX371_CHIP_ID, ret);
++		goto error_endpoint_free;
++	}
++
+ 	/* Set default mode to max resolution */
+ 	imx371->cur_mode = &supported_modes[0];
+ 
+@@ -1377,6 +1382,8 @@
+ 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
+ 	struct imx371 *imx371 = to_imx371(sd);
+ 
++	if (device_property_read_bool(&client->dev, "spectre,identity-only"))
++		return;
+ 	v4l2_async_unregister_subdev(sd);
+ 	media_entity_cleanup(&sd->entity);
+ 	imx371_free_controls(imx371);

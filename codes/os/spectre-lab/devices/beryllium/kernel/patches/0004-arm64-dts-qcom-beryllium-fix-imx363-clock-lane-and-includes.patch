@@ -1,0 +1,25 @@
+Subject: [PATCH 4/6] arm64: dts: qcom: sdm845-beryllium: fix imx363 clock-lanes and duplicate includes
+
+imx363_ep declared clock-lanes = <1> overlapping data-lanes = <1 2 3 4>,
+causing v4l2-fwnode to warn about duplicated lane 1.
+
+--- a/arch/arm64/boot/dts/qcom/sdm845-xiaomi-beryllium-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm845-xiaomi-beryllium-common.dtsi
+@@ -6,8 +6,6 @@
+ #include <dt-bindings/leds/common.h>
+ #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+ #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+-#include <dt-bindings/sound/qcom,q6afe.h>
+-#include <dt-bindings/sound/qcom,q6asm.h>
+ #include <dt-bindings/sound/qcom,q6afe.h>
+ #include <dt-bindings/sound/qcom,q6asm.h>
+ #include <dt-bindings/sound/qcom,q6voice.h>
+@@ -368,7 +366,7 @@
+ 
+ 		port {
+ 			imx363_ep: endpoint {
+-				clock-lanes = <1>;
++				clock-lanes = <0>;
+ 				data-lanes = <1 2 3 4>;
+ 				link-frequencies = /bits/ 64 <636000000>;
+ 				remote-endpoint = <&csiphy0_ep>;

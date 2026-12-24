@@ -1,0 +1,2974 @@
+# Fajita board and Lab comparison
+
+[Inventory and task mapping](INVENTORY.md). Effective DT status includes disabled ancestors. A node is a declaration, not a probe. Kconfig lists built-in (y) and modular (m) selections. A dash means no selection in that build. Lumire is historical Linux, not Android.
+
+## Device tree
+
+| Path | Compatible | Board | Lab | Firmware |
+|---|---|---|---|---|
+| /remoteproc-adsp | qcom,sdm845-adsp-pas | okay | disabled | qcom/sdm845/OnePlus/enchilada/adsp.mbn |
+| /remoteproc-adsp/glink-edge/apr | qcom,apr-v2 | okay | parent off | — |
+| /remoteproc-adsp/glink-edge/apr/service@3 | qcom,q6core | okay | parent off | — |
+| /remoteproc-adsp/glink-edge/apr/service@4 | qcom,q6afe | okay | parent off | — |
+| /remoteproc-adsp/glink-edge/apr/service@4/dais | qcom,q6afe-dais | okay | parent off | — |
+| /remoteproc-adsp/glink-edge/apr/service@7 | qcom,q6asm | okay | parent off | — |
+| /remoteproc-adsp/glink-edge/apr/service@7/dais | qcom,q6asm-dais | okay | parent off | — |
+| /remoteproc-adsp/glink-edge/apr/service@8 | qcom,q6adm | okay | parent off | — |
+| /remoteproc-adsp/glink-edge/apr/service@8/routing | qcom,q6adm-routing | okay | parent off | — |
+| /remoteproc-adsp/glink-edge/fastrpc | qcom,fastrpc | okay | parent off | — |
+| /remoteproc-adsp/glink-edge/fastrpc/compute-cb@3 | qcom,fastrpc-compute-cb | okay | parent off | — |
+| /remoteproc-adsp/glink-edge/fastrpc/compute-cb@4 | qcom,fastrpc-compute-cb | okay | parent off | — |
+| /remoteproc-cdsp | qcom,sdm845-cdsp-pas | okay | disabled | qcom/sdm845/OnePlus/enchilada/cdsp.mbn |
+| /remoteproc-cdsp/glink-edge/fastrpc | qcom,fastrpc | okay | parent off | — |
+| /remoteproc-cdsp/glink-edge/fastrpc/compute-cb@1 | qcom,fastrpc-compute-cb | okay | parent off | — |
+| /remoteproc-cdsp/glink-edge/fastrpc/compute-cb@2 | qcom,fastrpc-compute-cb | okay | parent off | — |
+| /remoteproc-cdsp/glink-edge/fastrpc/compute-cb@3 | qcom,fastrpc-compute-cb | okay | parent off | — |
+| /remoteproc-cdsp/glink-edge/fastrpc/compute-cb@4 | qcom,fastrpc-compute-cb | okay | parent off | — |
+| /remoteproc-cdsp/glink-edge/fastrpc/compute-cb@5 | qcom,fastrpc-compute-cb | okay | parent off | — |
+| /remoteproc-cdsp/glink-edge/fastrpc/compute-cb@6 | qcom,fastrpc-compute-cb | okay | parent off | — |
+| /remoteproc-cdsp/glink-edge/fastrpc/compute-cb@7 | qcom,fastrpc-compute-cb | okay | parent off | — |
+| /remoteproc-cdsp/glink-edge/fastrpc/compute-cb@8 | qcom,fastrpc-compute-cb | okay | parent off | — |
+| /soc@0/ipa@1e40000 | qcom,sdm845-ipa | okay | disabled | qcom/sdm845/OnePlus/enchilada/ipa_fws.mbn |
+| /soc@0/phy@1d87000 | qcom,sdm845-qmp-ufs-phy | okay | disabled | — |
+| /soc@0/remoteproc@4080000 | qcom,sdm845-mss-pil | okay | disabled | qcom/sdm845/OnePlus/enchilada/mba.mbn, qcom/sdm845/OnePlus/enchilada/modem.mbn |
+| /soc@0/remoteproc@5c00000 | qcom,sdm845-slpi-pas | okay | disabled | qcom/sdm845/OnePlus/enchilada/slpi.mbn |
+| /soc@0/remoteproc@5c00000/glink-edge/fastrpc | qcom,fastrpc | okay | parent off | — |
+| /soc@0/remoteproc@5c00000/glink-edge/fastrpc/compute-cb@0 | qcom,fastrpc-compute-cb | okay | parent off | — |
+| /soc@0/ufshc@1d84000 | qcom,sdm845-ufshc, qcom,ufshc, jedec,ufs-2.0 | okay | disabled | — |
+| /soc@0/ufshc@1d84000/opp-table | operating-points-v2 | okay | parent off | — |
+| /soc@0/video-codec@aa00000 | qcom,sdm845-venus-v2 | okay | disabled | qcom/sdm845/OnePlus/enchilada/venus.mbn |
+| /soc@0/video-codec@aa00000/opp-table | operating-points-v2 | okay | parent off | — |
+| / | oneplus,fajita, qcom,sdm845 | okay | okay | — |
+| /alert-slider | gpio-keys | okay | okay | — |
+| /battery | simple-battery | okay | okay | — |
+| /chosen/framebuffer | simple-framebuffer | okay | okay | — |
+| /clocks/sleep-clk | fixed-clock | okay | okay | — |
+| /clocks/xo-board | fixed-clock | okay | okay | — |
+| /cpus/cpu@0 | qcom,kryo385 | okay | okay | — |
+| /cpus/cpu@0/l2-cache | cache | okay | okay | — |
+| /cpus/cpu@0/l2-cache/l3-cache | cache | okay | okay | — |
+| /cpus/cpu@100 | qcom,kryo385 | okay | okay | — |
+| /cpus/cpu@100/l2-cache | cache | okay | okay | — |
+| /cpus/cpu@200 | qcom,kryo385 | okay | okay | — |
+| /cpus/cpu@200/l2-cache | cache | okay | okay | — |
+| /cpus/cpu@300 | qcom,kryo385 | okay | okay | — |
+| /cpus/cpu@300/l2-cache | cache | okay | okay | — |
+| /cpus/cpu@400 | qcom,kryo385 | okay | okay | — |
+| /cpus/cpu@400/l2-cache | cache | okay | okay | — |
+| /cpus/cpu@500 | qcom,kryo385 | okay | okay | — |
+| /cpus/cpu@500/l2-cache | cache | okay | okay | — |
+| /cpus/cpu@600 | qcom,kryo385 | okay | okay | — |
+| /cpus/cpu@600/l2-cache | cache | okay | okay | — |
+| /cpus/cpu@700 | qcom,kryo385 | okay | okay | — |
+| /cpus/cpu@700/l2-cache | cache | okay | okay | — |
+| /cpus/domain-idle-states/cluster-sleep-0 | domain-idle-state | okay | okay | — |
+| /cpus/idle-states/cpu-sleep-0-0 | arm,idle-state | okay | okay | — |
+| /cpus/idle-states/cpu-sleep-1-0 | arm,idle-state | okay | okay | — |
+| /firmware/scm | qcom,scm-sdm845, qcom,scm | okay | okay | — |
+| /gpio-hall-sensor | gpio-keys | okay | okay | — |
+| /gpio-keys | gpio-keys | okay | okay | — |
+| /opp-table-cpu0 | operating-points-v2 | okay | okay | — |
+| /opp-table-cpu4 | operating-points-v2 | okay | okay | — |
+| /opp-table-dsi | operating-points-v2 | okay | okay | — |
+| /opp-table-qspi | operating-points-v2 | okay | okay | — |
+| /opp-table-qup | operating-points-v2 | okay | okay | — |
+| /panel-vci-3v3-regulator | regulator-fixed | okay | okay | — |
+| /panel-vddi-poc-regulator | regulator-fixed | okay | okay | — |
+| /pm8998-smps4 | regulator-fixed | okay | okay | — |
+| /pmu | arm,armv8-pmuv3 | okay | okay | — |
+| /psci | arm,psci-1.0 | okay | okay | — |
+| /reserved-memory/aop-cmd-db-mem@85fe0000 | qcom,cmd-db | okay | okay | — |
+| /reserved-memory/fastrpc | shared-dma-pool | okay | okay | — |
+| /reserved-memory/ramoops@ac300000 | ramoops | okay | okay | — |
+| /reserved-memory/rmtfs-region@f5b00000 | qcom,rmtfs-mem | okay | okay | — |
+| /reserved-memory/smem@86000000 | qcom,smem | okay | okay | — |
+| /smp2p-cdsp | qcom,smp2p | okay | okay | — |
+| /smp2p-lpass | qcom,smp2p | okay | okay | — |
+| /smp2p-mpss | qcom,smp2p | okay | okay | — |
+| /smp2p-slpi | qcom,smp2p | okay | okay | — |
+| /soc@0 | simple-bus | okay | okay | — |
+| /soc@0/camss@acb3000 | qcom,sdm845-camss | disabled | disabled | — |
+| /soc@0/cci@ac4a000 | qcom,sdm845-cci, qcom,msm8996-cci | okay | okay | — |
+| /soc@0/clock-controller@100000 | qcom,gcc-sdm845 | okay | okay | — |
+| /soc@0/clock-controller@17014000 | qcom,sdm845-lpasscc | disabled | disabled | — |
+| /soc@0/clock-controller@5090000 | qcom,sdm845-gpucc | okay | okay | — |
+| /soc@0/clock-controller@ab00000 | qcom,sdm845-videocc | okay | okay | — |
+| /soc@0/clock-controller@ad00000 | qcom,sdm845-camcc | okay | okay | — |
+| /soc@0/clock-controller@af00000 | qcom,sdm845-dispcc | okay | okay | — |
+| /soc@0/cpufreq@17d43000 | qcom,sdm845-cpufreq-hw, qcom,cpufreq-hw | okay | okay | — |
+| /soc@0/crypto@1dfa000 | qcom,crypto-v5.4 | okay | okay | — |
+| /soc@0/display-subsystem@ae00000 | qcom,sdm845-mdss | okay | okay | — |
+| /soc@0/display-subsystem@ae00000/display-controller@ae01000 | qcom,sdm845-dpu | okay | okay | — |
+| /soc@0/display-subsystem@ae00000/display-controller@ae01000/opp-table | operating-points-v2 | okay | okay | — |
+| /soc@0/display-subsystem@ae00000/displayport-controller@ae90000 | qcom,sdm845-dp | disabled | disabled | — |
+| /soc@0/display-subsystem@ae00000/displayport-controller@ae90000/opp-table | operating-points-v2 | parent off | parent off | — |
+| /soc@0/display-subsystem@ae00000/dsi@ae94000 | qcom,sdm845-dsi-ctrl, qcom,mdss-dsi-ctrl | okay | okay | — |
+| /soc@0/display-subsystem@ae00000/dsi@ae94000/panel@0 | samsung,s6e3fc2x01-ams641rw, samsung,s6e3fc2x01 | okay | okay | — |
+| /soc@0/display-subsystem@ae00000/dsi@ae96000 | qcom,sdm845-dsi-ctrl, qcom,mdss-dsi-ctrl | disabled | disabled | — |
+| /soc@0/display-subsystem@ae00000/phy@ae94400 | qcom,dsi-phy-10nm | okay | okay | — |
+| /soc@0/display-subsystem@ae00000/phy@ae96400 | qcom,dsi-phy-10nm | disabled | disabled | — |
+| /soc@0/dma-controller@17184000 | qcom,bam-v1.7.4, qcom,bam-v1.7.0 | okay | okay | — |
+| /soc@0/dma-controller@1dc4000 | qcom,bam-v1.7.4, qcom,bam-v1.7.0 | okay | okay | — |
+| /soc@0/dma-controller@800000 | qcom,sdm845-gpi-dma | disabled | disabled | — |
+| /soc@0/dma-controller@a00000 | qcom,sdm845-gpi-dma | disabled | disabled | — |
+| /soc@0/dma@10a2000 | qcom,sdm845-dcc, qcom,dcc | okay | okay | — |
+| /soc@0/etf@6047000 | arm,coresight-tmc, arm,primecell | okay | okay | — |
+| /soc@0/etm@7040000 | arm,coresight-etm4x, arm,primecell | okay | okay | — |
+| /soc@0/etm@7140000 | arm,coresight-etm4x, arm,primecell | okay | okay | — |
+| /soc@0/etm@7240000 | arm,coresight-etm4x, arm,primecell | okay | okay | — |
+| /soc@0/etm@7340000 | arm,coresight-etm4x, arm,primecell | okay | okay | — |
+| /soc@0/etm@7440000 | arm,coresight-etm4x, arm,primecell | okay | okay | — |
+| /soc@0/etm@7540000 | arm,coresight-etm4x, arm,primecell | okay | okay | — |
+| /soc@0/etm@7640000 | arm,coresight-etm4x, arm,primecell | okay | okay | — |
+| /soc@0/etm@7740000 | arm,coresight-etm4x, arm,primecell | okay | okay | — |
+| /soc@0/etr@6048000 | arm,coresight-tmc, arm,primecell | okay | okay | — |
+| /soc@0/funnel@6041000 | arm,coresight-dynamic-funnel, arm,primecell | okay | okay | — |
+| /soc@0/funnel@6043000 | arm,coresight-dynamic-funnel, arm,primecell | okay | okay | — |
+| /soc@0/funnel@6045000 | arm,coresight-dynamic-funnel, arm,primecell | okay | okay | — |
+| /soc@0/funnel@7800000 | arm,coresight-dynamic-funnel, arm,primecell | okay | okay | — |
+| /soc@0/funnel@7810000 | arm,coresight-dynamic-funnel, arm,primecell | okay | okay | — |
+| /soc@0/geniqup@8c0000 | qcom,geni-se-qup | okay | okay | — |
+| /soc@0/geniqup@8c0000/i2c@880000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/i2c@884000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/i2c@888000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/i2c@88c000 | qcom,geni-i2c | okay | okay | — |
+| /soc@0/geniqup@8c0000/i2c@88c000/nfc@28 | nxp,pn553, nxp,nxp-nci-i2c | okay | okay | — |
+| /soc@0/geniqup@8c0000/i2c@890000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/i2c@894000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/i2c@898000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/i2c@89c000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/serial@880000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/serial@884000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/serial@888000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/serial@88c000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/serial@890000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/serial@894000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/serial@898000 | qcom,geni-uart | okay | okay | — |
+| /soc@0/geniqup@8c0000/serial@898000/bluetooth | qcom,wcn3990-bt | okay | okay | OnePlus/enchilada/crnv21.bin |
+| /soc@0/geniqup@8c0000/serial@89c000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/spi@880000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/spi@884000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/spi@888000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/spi@88c000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/spi@890000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/spi@894000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/spi@898000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@8c0000/spi@89c000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@ac0000 | qcom,geni-se-qup | okay | okay | — |
+| /soc@0/geniqup@ac0000/i2c@a80000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/i2c@a84000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/i2c@a88000 | qcom,geni-i2c | okay | okay | — |
+| /soc@0/geniqup@ac0000/i2c@a88000/bq27441-battery@55 | ti,bq27411 | okay | okay | — |
+| /soc@0/geniqup@ac0000/i2c@a8c000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/i2c@a90000 | qcom,geni-i2c | okay | okay | — |
+| /soc@0/geniqup@ac0000/i2c@a90000/synaptics-rmi4-i2c@20 | syna,rmi4-s3706b, syna,rmi4-i2c | okay | okay | — |
+| /soc@0/geniqup@ac0000/i2c@a94000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/i2c@a98000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/i2c@a9c000 | qcom,geni-i2c | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/serial@a80000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/serial@a84000 | qcom,geni-debug-uart | okay | okay | — |
+| /soc@0/geniqup@ac0000/serial@a88000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/serial@a8c000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/serial@a90000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/serial@a94000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/serial@a98000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/serial@a9c000 | qcom,geni-uart | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/spi@a80000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/spi@a84000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/spi@a88000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/spi@a8c000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/spi@a90000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/spi@a94000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/spi@a98000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/geniqup@ac0000/spi@a9c000 | qcom,geni-spi | disabled | disabled | — |
+| /soc@0/gmu@506a000 | qcom,adreno-gmu-630.2, qcom,adreno-gmu | okay | okay | — |
+| /soc@0/gmu@506a000/opp-table | operating-points-v2 | okay | okay | — |
+| /soc@0/gpu@5000000 | qcom,adreno-630.2, qcom,adreno | okay | okay | — |
+| /soc@0/gpu@5000000/opp-table | operating-points-v2 | okay | okay | — |
+| /soc@0/gpu@5000000/zap-shader | — | okay | okay | qcom/sdm845/OnePlus/enchilada/a630_zap.mbn |
+| /soc@0/hwlock@1f40000 | qcom,tcsr-mutex | okay | okay | — |
+| /soc@0/interconnect@1380000 | qcom,sdm845-mem-noc | okay | okay | — |
+| /soc@0/interconnect@14e0000 | qcom,sdm845-dc-noc | okay | okay | — |
+| /soc@0/interconnect@1500000 | qcom,sdm845-config-noc | okay | okay | — |
+| /soc@0/interconnect@1620000 | qcom,sdm845-system-noc | okay | okay | — |
+| /soc@0/interconnect@16e0000 | qcom,sdm845-aggre1-noc | okay | okay | — |
+| /soc@0/interconnect@1700000 | qcom,sdm845-aggre2-noc | okay | okay | — |
+| /soc@0/interconnect@1740000 | qcom,sdm845-mmss-noc | okay | okay | — |
+| /soc@0/interconnect@17900000 | qcom,sdm845-gladiator-noc | okay | okay | — |
+| /soc@0/interconnect@17d41000 | qcom,sdm845-osm-l3, qcom,osm-l3 | okay | okay | — |
+| /soc@0/interrupt-controller@17a00000 | arm,gic-v3 | okay | okay | — |
+| /soc@0/interrupt-controller@17a00000/msi-controller@17a40000 | arm,gic-v3-its | disabled | disabled | — |
+| /soc@0/interrupt-controller@b220000 | qcom,sdm845-pdc, qcom,pdc | okay | okay | — |
+| /soc@0/iommu@15000000 | qcom,sdm845-smmu-500, arm,mmu-500 | okay | okay | — |
+| /soc@0/iommu@5040000 | qcom,sdm845-smmu-v2, qcom,adreno-smmu, qcom,smmu-v2 | okay | okay | — |
+| /soc@0/lmh@17d70800 | qcom,sdm845-lmh | okay | okay | — |
+| /soc@0/lmh@17d78800 | qcom,sdm845-lmh | okay | okay | — |
+| /soc@0/mailbox@17990000 | qcom,sdm845-apss-shared | okay | okay | — |
+| /soc@0/mmc@8804000 | qcom,sdm845-sdhci, qcom,sdhci-msm-v5 | disabled | disabled | — |
+| /soc@0/mmc@8804000/opp-table | operating-points-v2 | parent off | parent off | — |
+| /soc@0/pcie@1c00000 | qcom,pcie-sdm845 | disabled | disabled | — |
+| /soc@0/pcie@1c08000 | qcom,pcie-sdm845 | disabled | disabled | — |
+| /soc@0/phy@1c06000 | qcom,sdm845-qmp-pcie-phy | disabled | disabled | — |
+| /soc@0/phy@1c0a000 | qcom,sdm845-qhp-pcie-phy | disabled | disabled | — |
+| /soc@0/phy@88e2000 | qcom,sdm845-qusb2-phy, qcom,qusb2-v2-phy | okay | okay | — |
+| /soc@0/phy@88e3000 | qcom,sdm845-qusb2-phy, qcom,qusb2-v2-phy | disabled | disabled | — |
+| /soc@0/phy@88e8000 | qcom,sdm845-qmp-usb3-dp-phy | disabled | disabled | — |
+| /soc@0/phy@88eb000 | qcom,sdm845-qmp-usb3-uni-phy | disabled | disabled | — |
+| /soc@0/pinctrl@3400000 | qcom,sdm845-pinctrl | okay | okay | — |
+| /soc@0/pmu@114a000 | qcom,sdm845-llcc-bwmon | okay | okay | — |
+| /soc@0/pmu@114a000/opp-table | operating-points-v2 | okay | okay | — |
+| /soc@0/pmu@1436400 | qcom,sdm845-cpu-bwmon, qcom,sdm845-bwmon | okay | okay | — |
+| /soc@0/pmu@1436400/opp-table | operating-points-v2 | okay | okay | — |
+| /soc@0/power-management@c300000 | qcom,sdm845-aoss-qmp, qcom,aoss-qmp | okay | okay | — |
+| /soc@0/qfprom@784000 | qcom,sdm845-qfprom, qcom,qfprom | okay | okay | — |
+| /soc@0/regulator@ff1000 | qcom,sdm845-refgen-regulator | okay | okay | — |
+| /soc@0/replicator@6046000 | arm,coresight-dynamic-replicator, arm,primecell | okay | okay | — |
+| /soc@0/reset-controller@b2e0000 | qcom,sdm845-pdc-global | okay | okay | — |
+| /soc@0/reset-controller@c2a0000 | qcom,sdm845-aoss-cc | okay | okay | — |
+| /soc@0/rng@793000 | qcom,prng-ee | okay | okay | — |
+| /soc@0/rsc@179c0000 | qcom,sdm845-rpmh-apps-rsc, qcom,rpmh-rsc | okay | okay | — |
+| /soc@0/rsc@179c0000/bcm-voter | qcom,bcm-voter | okay | okay | — |
+| /soc@0/rsc@179c0000/clock-controller | qcom,sdm845-rpmh-clk | okay | okay | — |
+| /soc@0/rsc@179c0000/power-controller | qcom,sdm845-rpmhpd | okay | okay | — |
+| /soc@0/rsc@179c0000/power-controller/opp-table | operating-points-v2 | okay | okay | — |
+| /soc@0/rsc@179c0000/regulators-0 | qcom,pm8998-rpmh-regulators | okay | okay | — |
+| /soc@0/rsc@179c0000/regulators-1 | qcom,pmi8998-rpmh-regulators | okay | okay | — |
+| /soc@0/rsc@179c0000/regulators-2 | qcom,pm8005-rpmh-regulators | okay | okay | — |
+| /soc@0/slim-ngd@171c0000 | qcom,slim-ngd-v2.1.0 | okay | okay | — |
+| /soc@0/slim-ngd@171c0000/slim@1/codec@1,0 | slim217,250 | okay | okay | — |
+| /soc@0/slim-ngd@171c0000/slim@1/codec@1,0/gpio-controller@42 | qcom,wcd9340-gpio | okay | okay | — |
+| /soc@0/slim-ngd@171c0000/slim@1/codec@1,0/soundwire@c85 | qcom,soundwire-v1.3.0 | okay | okay | — |
+| /soc@0/slim-ngd@171c0000/slim@1/ifd@0,0 | slim217,250 | okay | okay | — |
+| /soc@0/spi@88df000 | qcom,sdm845-qspi, qcom,qspi-v1 | disabled | disabled | — |
+| /soc@0/spmi@c440000 | qcom,spmi-pmic-arb | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@0 | qcom,pm8998, qcom,spmi-pmic | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@0/adc-tm@3400 | qcom,spmi-adc-tm-hc | disabled | disabled | — |
+| /soc@0/spmi@c440000/pmic@0/adc@3100 | qcom,spmi-adc-rev2 | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@0/charger@2800 | qcom,pm8998-coincell, qcom,pm8941-coincell | disabled | disabled | — |
+| /soc@0/spmi@c440000/pmic@0/gpio@c000 | qcom,pm8998-gpio, qcom,spmi-gpio | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@0/pon@800 | qcom,pm8998-pon | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@0/pon@800/pwrkey | qcom,pm8941-pwrkey | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@0/pon@800/resin | qcom,pm8941-resin | disabled | disabled | — |
+| /soc@0/spmi@c440000/pmic@0/rtc@6000 | qcom,pm8941-rtc | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@0/temp-alarm@2400 | qcom,spmi-temp-alarm | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@1 | qcom,pm8998, qcom,spmi-pmic | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@2 | qcom,pmi8998, qcom,spmi-pmic | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@2/adc@4500 | qcom,pmi8998-rradc | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@2/charger@1000 | qcom,pmi8998-charger | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@2/gpio@c000 | qcom,pmi8998-gpio, qcom,spmi-gpio | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@3 | qcom,pmi8998, qcom,spmi-pmic | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@3/labibb | qcom,pmi8998-lab-ibb | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@3/led-controller@d300 | qcom,pmi8998-flash-led, qcom,spmi-flash-led | okay | okay | — |
+| /soc@0/spmi@c440000/pmic@3/leds@d800 | qcom,pmi8998-wled | disabled | disabled | — |
+| /soc@0/spmi@c440000/pmic@3/pwm | qcom,pmi8998-lpg | disabled | disabled | — |
+| /soc@0/sram@14680000 | qcom,sdm845-imem, syscon, simple-mfd | okay | okay | — |
+| /soc@0/sram@14680000/pil-reloc@3f94c | qcom,pil-reloc-info | okay | okay | — |
+| /soc@0/sram@c3f0000 | qcom,sdm845-rpmh-stats | okay | okay | — |
+| /soc@0/stm@6002000 | arm,coresight-stm, arm,primecell | okay | okay | — |
+| /soc@0/syscon@1f60000 | qcom,sdm845-tcsr, syscon | okay | okay | — |
+| /soc@0/system-cache-controller@1100000 | qcom,sdm845-llcc | okay | okay | — |
+| /soc@0/tbu@150c5000 | qcom,sdm845-tbu | okay | okay | — |
+| /soc@0/tbu@150c9000 | qcom,sdm845-tbu | okay | okay | — |
+| /soc@0/tbu@150cd000 | qcom,sdm845-tbu | okay | okay | — |
+| /soc@0/tbu@150d1000 | qcom,sdm845-tbu | okay | okay | — |
+| /soc@0/tbu@150d5000 | qcom,sdm845-tbu | okay | okay | — |
+| /soc@0/tbu@150d9000 | qcom,sdm845-tbu | okay | okay | — |
+| /soc@0/tbu@150dd000 | qcom,sdm845-tbu | okay | okay | — |
+| /soc@0/tbu@150e1000 | qcom,sdm845-tbu | okay | okay | — |
+| /soc@0/thermal-sensor@c263000 | qcom,sdm845-tsens, qcom,tsens-v2 | okay | okay | — |
+| /soc@0/thermal-sensor@c265000 | qcom,sdm845-tsens, qcom,tsens-v2 | okay | okay | — |
+| /soc@0/timer@17c90000 | arm,armv7-timer-mem | okay | okay | — |
+| /soc@0/usb@a6f8800 | qcom,sdm845-dwc3, qcom,dwc3 | okay | okay | — |
+| /soc@0/usb@a6f8800/usb@a600000 | snps,dwc3 | okay | okay | — |
+| /soc@0/usb@a8f8800 | qcom,sdm845-dwc3, qcom,dwc3 | disabled | disabled | — |
+| /soc@0/usb@a8f8800/usb@a800000 | snps,dwc3 | parent off | parent off | — |
+| /soc@0/watchdog@17980000 | qcom,apss-wdt-sdm845, qcom,kpss-wdt | okay | okay | — |
+| /soc@0/wifi@18800000 | qcom,wcn3990-wifi | okay | okay | — |
+| /sound | qcom,sdm845-sndcard | okay | okay | — |
+| /timer | arm,armv8-timer | okay | okay | — |
+| /ts-1p8-regulator | regulator-fixed | okay | okay | — |
+| /vph-pwr-regulator | regulator-fixed | okay | okay | — |
+| /wcn3990-pmu | qcom,wcn3990-pmu | okay | okay | — |
+
+## Kernel selections
+
+| CONFIG symbol | Lumire | Lab |
+|---|---|---|
+| 64BIT | y | y |
+| 842_COMPRESS | — | y |
+| 842_DECOMPRESS | — | y |
+| A11Y_BRAILLE_CONSOLE | — | y |
+| ACCESSIBILITY | y | y |
+| ADVISE_SYSCALLS | y | y |
+| AF_UNIX_OOB | y | y |
+| AIO | y | y |
+| ALLOW_DEV_COREDUMP | y | y |
+| AMPERE_ERRATUM_AC03_CPU_38 | y | y |
+| AMPERE_ERRATUM_AC04_CPU_23 | y | y |
+| ANDROID_BINDERFS | y | — |
+| ANDROID_BINDER_IPC | y | — |
+| APERTURE_HELPERS | y | y |
+| ARCH_BINFMT_ELF_EXTRA_PHDRS | y | y |
+| ARCH_BINFMT_ELF_STATE | y | y |
+| ARCH_DEFAULT_CRASH_DUMP | y | y |
+| ARCH_DEFAULT_KEXEC_IMAGE_VERIFY_SIG | y | y |
+| ARCH_DMA_ADDR_T_64BIT | y | y |
+| ARCH_ENABLE_HUGEPAGE_MIGRATION | y | y |
+| ARCH_ENABLE_MEMORY_HOTPLUG | y | y |
+| ARCH_ENABLE_SPLIT_PMD_PTLOCK | y | y |
+| ARCH_ENABLE_THP_MIGRATION | y | — |
+| ARCH_HAS_BATCHED_DMA_SYNC | y | y |
+| ARCH_HAS_CACHE_LINE_SIZE | y | y |
+| ARCH_HAS_CC_PLATFORM | y | y |
+| ARCH_HAS_CHECK_WX | — | y |
+| ARCH_HAS_CPU_CACHE_INVALIDATE_MEMREGION | y | y |
+| ARCH_HAS_CURRENT_STACK_POINTER | y | y |
+| ARCH_HAS_DEBUG_VIRTUAL | y | y |
+| ARCH_HAS_DEBUG_VM_PGTABLE | y | y |
+| ARCH_HAS_DEBUG_WX | y | — |
+| ARCH_HAS_DMA_PREP_COHERENT | y | y |
+| ARCH_HAS_ELF_RANDOMIZE | y | y |
+| ARCH_HAS_FAST_MULTIPLIER | y | y |
+| ARCH_HAS_FORCE_DMA_UNENCRYPTED | y | y |
+| ARCH_HAS_FORTIFY_SOURCE | y | y |
+| ARCH_HAS_GCOV_PROFILE_ALL | y | y |
+| ARCH_HAS_GENERIC_CRASHKERNEL_RESERVATION | — | y |
+| ARCH_HAS_GIGANTIC_PAGE | y | y |
+| ARCH_HAS_HW_PTE_YOUNG | y | y |
+| ARCH_HAS_KCOV | y | y |
+| ARCH_HAS_KEEPINITRD | y | y |
+| ARCH_HAS_KERNEL_FPU_SUPPORT | y | y |
+| ARCH_HAS_LAZY_MMU_MODE | y | y |
+| ARCH_HAS_MEMBARRIER_SYNC_CORE | y | y |
+| ARCH_HAS_MEM_ENCRYPT | y | y |
+| ARCH_HAS_NMI_SAFE_THIS_CPU_OPS | y | y |
+| ARCH_HAS_NONLEAF_PMD_YOUNG | y | — |
+| ARCH_HAS_NON_OVERLAPPING_ADDRESS_SPACE | y | y |
+| ARCH_HAS_PKEYS | y | — |
+| ARCH_HAS_PMD_SOFTLEAVES | — | y |
+| ARCH_HAS_PREEMPT_LAZY | y | y |
+| ARCH_HAS_PTDUMP | y | y |
+| ARCH_HAS_PTE_PROTNONE | — | y |
+| ARCH_HAS_PTE_SPECIAL | y | y |
+| ARCH_HAS_RELR | y | y |
+| ARCH_HAS_SETUP_DMA_OPS | y | y |
+| ARCH_HAS_SET_DIRECT_MAP | y | y |
+| ARCH_HAS_SET_MEMORY | y | y |
+| ARCH_HAS_STRICT_KERNEL_RWX | y | y |
+| ARCH_HAS_STRICT_MODULE_RWX | y | y |
+| ARCH_HAS_SUBPAGE_FAULTS | y | — |
+| ARCH_HAS_SYNC_DMA_FOR_CPU | y | y |
+| ARCH_HAS_SYNC_DMA_FOR_DEVICE | y | y |
+| ARCH_HAS_SYSCALL_WRAPPER | y | y |
+| ARCH_HAS_TICK_BROADCAST | y | y |
+| ARCH_HAS_UBSAN | y | y |
+| ARCH_HAS_USER_SHADOW_STACK | y | — |
+| ARCH_HAVE_ELF_PROT | y | y |
+| ARCH_HAVE_NMI_SAFE_CMPXCHG | y | y |
+| ARCH_HAVE_TRACE_MMIO_ACCESS | y | y |
+| ARCH_HIBERNATION_POSSIBLE | y | y |
+| ARCH_KEEP_MEMBLOCK | y | y |
+| ARCH_MHP_MEMMAP_ON_MEMORY_ENABLE | y | y |
+| ARCH_PROC_KCORE_TEXT | y | y |
+| ARCH_QCOM | y | y |
+| ARCH_SELECTS_KEXEC_FILE | y | y |
+| ARCH_SPARSEMEM_ENABLE | y | y |
+| ARCH_STACKWALK | y | y |
+| ARCH_SUPPORTS_ACPI | — | y |
+| ARCH_SUPPORTS_ATOMIC_RMW | y | y |
+| ARCH_SUPPORTS_CFI | y | y |
+| ARCH_SUPPORTS_CRASH_DUMP | y | y |
+| ARCH_SUPPORTS_DEBUG_PAGEALLOC | y | y |
+| ARCH_SUPPORTS_HUGETLBFS | y | y |
+| ARCH_SUPPORTS_HUGE_PFNMAP | y | y |
+| ARCH_SUPPORTS_INT128 | y | y |
+| ARCH_SUPPORTS_KEXEC | y | y |
+| ARCH_SUPPORTS_KEXEC_FILE | y | y |
+| ARCH_SUPPORTS_KEXEC_HANDOVER | y | y |
+| ARCH_SUPPORTS_KEXEC_IMAGE_VERIFY_SIG | y | y |
+| ARCH_SUPPORTS_KEXEC_SIG | y | y |
+| ARCH_SUPPORTS_LTO_CLANG | y | y |
+| ARCH_SUPPORTS_LTO_CLANG_THIN | y | y |
+| ARCH_SUPPORTS_MEMORY_FAILURE | y | y |
+| ARCH_SUPPORTS_MSEAL_SYSTEM_MAPPINGS | y | y |
+| ARCH_SUPPORTS_NUMA_BALANCING | y | y |
+| ARCH_SUPPORTS_PAGE_TABLE_CHECK | y | y |
+| ARCH_SUPPORTS_PER_VMA_LOCK | y | — |
+| ARCH_SUPPORTS_PMD_PFNMAP | y | y |
+| ARCH_SUPPORTS_RMM | — | y |
+| ARCH_SUPPORTS_RT | y | y |
+| ARCH_SUPPORTS_SCHED_CLUSTER | y | y |
+| ARCH_SUPPORTS_SCHED_MC | y | y |
+| ARCH_SUPPORTS_SCHED_SMT | y | y |
+| ARCH_SUPPORTS_SHADOW_CALL_STACK | y | y |
+| ARCH_SUPPORTS_UPROBES | y | y |
+| ARCH_SUSPEND_POSSIBLE | y | y |
+| ARCH_USES_HIGH_VMA_FLAGS | y | — |
+| ARCH_USES_PG_ARCH_2 | y | — |
+| ARCH_USES_PG_ARCH_3 | y | — |
+| ARCH_USE_CMPXCHG_LOCKREF | y | y |
+| ARCH_USE_GNU_PROPERTY | y | y |
+| ARCH_USE_MEMREMAP_PROT | — | y |
+| ARCH_USE_MEMTEST | y | y |
+| ARCH_USE_QUEUED_RWLOCKS | y | y |
+| ARCH_USE_QUEUED_SPINLOCKS | y | y |
+| ARCH_USE_SYM_ANNOTATIONS | y | y |
+| ARCH_WANTS_EXECMEM_LATE | y | y |
+| ARCH_WANTS_NO_INSTR | y | y |
+| ARCH_WANTS_THP_SWAP | y | y |
+| ARCH_WANT_BATCHED_UNMAP_TLB_FLUSH | y | y |
+| ARCH_WANT_COMPAT_IPC_PARSE_VERSION | y | y |
+| ARCH_WANT_DEFAULT_BPF_JIT | y | y |
+| ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT | y | y |
+| ARCH_WANT_FRAME_POINTERS | y | y |
+| ARCH_WANT_HUGE_PMD_SHARE | y | y |
+| ARCH_WANT_LD_ORPHAN_WARN | y | y |
+| ARCH_WANT_PMD_MKWRITE | y | y |
+| ARM64 | y | y |
+| ARM64_4K_PAGES | y | y |
+| ARM64_AMU_EXTN | y | — |
+| ARM64_AS_HAS_MTE | y | y |
+| ARM64_BRBE | y | y |
+| ARM64_BTI | y | — |
+| ARM64_CNP | y | y |
+| ARM64_CONTPTE | y | y |
+| ARM64_E0PD | y | — |
+| ARM64_EPAN | y | — |
+| ARM64_ERRATUM_1024718 | y | y |
+| ARM64_ERRATUM_1165522 | y | y |
+| ARM64_ERRATUM_1286807 | y | — |
+| ARM64_ERRATUM_1319367 | y | y |
+| ARM64_ERRATUM_1418040 | y | y |
+| ARM64_ERRATUM_1463225 | y | y |
+| ARM64_ERRATUM_1508412 | y | y |
+| ARM64_ERRATUM_1530923 | y | y |
+| ARM64_ERRATUM_1542419 | y | — |
+| ARM64_ERRATUM_1742098 | y | y |
+| ARM64_ERRATUM_2051678 | y | y |
+| ARM64_ERRATUM_2054223 | y | y |
+| ARM64_ERRATUM_2067961 | y | y |
+| ARM64_ERRATUM_2077057 | y | y |
+| ARM64_ERRATUM_2441007 | y | — |
+| ARM64_ERRATUM_2441009 | y | — |
+| ARM64_ERRATUM_2457168 | y | — |
+| ARM64_ERRATUM_2645198 | y | y |
+| ARM64_ERRATUM_2658417 | y | y |
+| ARM64_ERRATUM_2966298 | y | y |
+| ARM64_ERRATUM_3117295 | y | y |
+| ARM64_ERRATUM_3194386 | y | y |
+| ARM64_ERRATUM_4118414 | — | y |
+| ARM64_ERRATUM_4311569 | y | y |
+| ARM64_ERRATUM_819472 | y | y |
+| ARM64_ERRATUM_824069 | y | y |
+| ARM64_ERRATUM_826319 | y | y |
+| ARM64_ERRATUM_827319 | y | y |
+| ARM64_ERRATUM_832075 | y | y |
+| ARM64_ERRATUM_834220 | y | — |
+| ARM64_ERRATUM_843419 | y | y |
+| ARM64_ERRATUM_845719 | y | y |
+| ARM64_ERRATUM_858921 | y | — |
+| ARM64_GCS | y | — |
+| ARM64_HAFT | y | — |
+| ARM64_HW_AFDBM | y | y |
+| ARM64_LPA2 | — | y |
+| ARM64_LSUI | y | — |
+| ARM64_MTE | y | — |
+| ARM64_PA_BITS_48 | y | — |
+| ARM64_PA_BITS_52 | — | y |
+| ARM64_PLATFORM_DEVICES | y | — |
+| ARM64_POE | y | — |
+| ARM64_PSEUDO_NMI | y | — |
+| ARM64_PTR_AUTH | y | — |
+| ARM64_PTR_AUTH_KERNEL | y | — |
+| ARM64_RAS_EXTN | y | y |
+| ARM64_SVE | y | — |
+| ARM64_TAGGED_ADDR_ABI | y | y |
+| ARM64_TLB_RANGE | y | — |
+| ARM64_VA_BITS_48 | y | — |
+| ARM64_VA_BITS_52 | — | y |
+| ARM64_WORKAROUND_CLEAN_CACHE | y | y |
+| ARM64_WORKAROUND_DISABLE_CNP | — | y |
+| ARM64_WORKAROUND_REPEAT_TLBI | y | — |
+| ARM64_WORKAROUND_REPEAT_TLBI_SYNC | — | y |
+| ARM64_WORKAROUND_SPECULATIVE_AT | y | y |
+| ARM64_WORKAROUND_SPECULATIVE_UNPRIV_LOAD | y | y |
+| ARM64_WORKAROUND_TSB_FLUSH_FAILURE | y | y |
+| ARM_AMBA | y | y |
+| ARM_ARCH_TIMER | y | y |
+| ARM_ARCH_TIMER_EVTSTREAM | y | y |
+| ARM_ARCH_TIMER_OOL_WORKAROUND | y | — |
+| ARM_CCI | y | — |
+| ARM_CCI400_COMMON | y | — |
+| ARM_CCI400_PMU | y | — |
+| ARM_CCI5xx_PMU | y | — |
+| ARM_CCI_PMU | y | — |
+| ARM_CCN | y | — |
+| ARM_CMN | y | — |
+| ARM_DSU_PMU | y | — |
+| ARM_GIC | y | y |
+| ARM_GIC_ITS_PARENT | y | y |
+| ARM_GIC_V2M | y | — |
+| ARM_GIC_V3 | y | y |
+| ARM_GIC_V3_ITS | y | y |
+| ARM_GIC_V5 | y | y |
+| ARM_MHU | y | y |
+| ARM_PMU | y | y |
+| ARM_PMUV3 | y | y |
+| ARM_PSCI_CPUIDLE | y | y |
+| ARM_PSCI_CPUIDLE_DOMAIN | y | y |
+| ARM_PSCI_FW | y | y |
+| ARM_QCOM_CPUFREQ_HW | y | y |
+| ARM_QCOM_CPUFREQ_NVMEM | y | y |
+| ARM_RMM_RSI | — | y |
+| ARM_SCMI_CPUFREQ | y | y |
+| ARM_SCMI_HAVE_MSG | y | y |
+| ARM_SCMI_HAVE_SHMEM | y | y |
+| ARM_SCMI_HAVE_TRANSPORT | y | y |
+| ARM_SCMI_PERF_DOMAIN | y | y |
+| ARM_SCMI_POWER_DOMAIN | y | y |
+| ARM_SCMI_PROTOCOL | y | y |
+| ARM_SCMI_QUIRKS | y | y |
+| ARM_SCMI_TRANSPORT_MAILBOX | y | y |
+| ARM_SCMI_TRANSPORT_OPTEE | y | y |
+| ARM_SCMI_TRANSPORT_SMC | y | y |
+| ARM_SCPI_CPUFREQ | y | y |
+| ARM_SCPI_POWER_DOMAIN | y | y |
+| ARM_SCPI_PROTOCOL | y | y |
+| ARM_SDE_INTERFACE | — | y |
+| ARM_SMCCC_SOC_ID | y | y |
+| ARM_SMMU | y | y |
+| ARM_SMMU_DISABLE_BYPASS_BY_DEFAULT | y | y |
+| ARM_SMMU_MMU_500_CPRE_ERRATA | y | y |
+| ARM_SMMU_QCOM | y | y |
+| ARM_SMMU_V3 | y | y |
+| ARM_SPE_PMU | y | — |
+| ASN1 | y | y |
+| ASSOCIATIVE_ARRAY | y | y |
+| ASYMMETRIC_KEY_TYPE | y | y |
+| ASYMMETRIC_PUBLIC_KEY_SUBTYPE | y | y |
+| AS_HAS_ARMV8_5 | y | y |
+| AS_HAS_CFI_NEGATE_RA_STATE | y | y |
+| AS_HAS_LSUI | y | y |
+| AS_HAS_MOPS | y | y |
+| AS_HAS_NON_CONST_ULEB128 | y | y |
+| AS_HAS_SME | — | y |
+| AS_IS_GNU | y | — |
+| AS_IS_LLVM | — | y |
+| AT803X_PHY | y | — |
+| ATH10K | y | — |
+| ATH10K_CE | y | — |
+| ATH10K_DEBUG | y | — |
+| ATH10K_DEBUGFS | y | — |
+| ATH10K_LEDS | y | — |
+| ATH10K_SDIO | y | — |
+| ATH10K_SNOC | y | — |
+| ATH10K_SPECTRAL | y | — |
+| ATH11K | y | — |
+| ATH11K_AHB | y | — |
+| ATH11K_PCI | y | — |
+| ATH_COMMON | y | — |
+| AUDIT | y | y |
+| AUDITSYSCALL | y | y |
+| AUDIT_ARCH_COMPAT_GENERIC | y | y |
+| AUDIT_COMPAT_GENERIC | y | y |
+| AUDIT_GENERIC | y | y |
+| AUTOFS_FS | — | y |
+| AUXILIARY_BUS | y | y |
+| AX88796B_PHY | y | — |
+| BACKLIGHT_CLASS_DEVICE | y | y |
+| BACKLIGHT_PWM | y | — |
+| BACKLIGHT_QCOM_WLED | y | y |
+| BATTERY_BQ27XXX | y | y |
+| BATTERY_BQ27XXX_I2C | y | y |
+| BATTERY_MAX17042 | y | — |
+| BATTERY_PMI8998_FG | y | — |
+| BCM54140_PHY | y | — |
+| BCM7XXX_PHY | y | — |
+| BCMA_POSSIBLE | y | y |
+| BCM_NET_PHYLIB | y | — |
+| BFQ_GROUP_IOSCHED | y | y |
+| BINARY_PRINTF | y | — |
+| BINFMT_ELF | y | y |
+| BINFMT_MISC | y | — |
+| BINFMT_SCRIPT | y | y |
+| BITREVERSE | y | y |
+| BLK_CGROUP | y | y |
+| BLK_CGROUP_IOCOST | y | — |
+| BLK_CGROUP_IOLATENCY | y | — |
+| BLK_CGROUP_PUNT_BIO | y | — |
+| BLK_CGROUP_RWSTAT | y | y |
+| BLK_DEBUG_FS | — | y |
+| BLK_DEV | y | y |
+| BLK_DEV_BSG | y | — |
+| BLK_DEV_BSGLIB | y | y |
+| BLK_DEV_BSG_COMMON | y | y |
+| BLK_DEV_DM | y | — |
+| BLK_DEV_DM_BUILTIN | y | — |
+| BLK_DEV_INITRD | y | y |
+| BLK_DEV_INTEGRITY | y | y |
+| BLK_DEV_LOOP | y | — |
+| BLK_DEV_RAM | y | y |
+| BLK_DEV_SD | y | — |
+| BLK_DEV_THROTTLING | y | y |
+| BLK_DEV_WRITE_MOUNTED | y | y |
+| BLK_ICQ | y | y |
+| BLK_INLINE_ENCRYPTION | — | y |
+| BLK_INLINE_ENCRYPTION_FALLBACK | — | y |
+| BLK_MQ_STACKING | y | — |
+| BLK_PM | y | y |
+| BLK_RQ_ALLOC_TIME | y | — |
+| BLK_WBT | y | — |
+| BLK_WBT_MQ | y | — |
+| BLOCK | y | y |
+| BLOCK_HOLDER_DEPRECATED | y | — |
+| BLOCK_LEGACY_AUTOLOAD | — | y |
+| BPF | y | y |
+| BPF_JIT | y | y |
+| BPF_JIT_DEFAULT_ON | y | y |
+| BPF_SYSCALL | y | — |
+| BPF_UNPRIV_DEFAULT_OFF | y | — |
+| BQL | y | y |
+| BRIDGE | y | — |
+| BRIDGE_IGMP_SNOOPING | y | — |
+| BRIDGE_NETFILTER | y | — |
+| BRIDGE_VLAN_FILTERING | y | — |
+| BROADCOM_PHY | y | — |
+| BSD_PROCESS_ACCT | y | y |
+| BSD_PROCESS_ACCT_V3 | y | y |
+| BT | y | — |
+| BTRFS_FS | y | — |
+| BTRFS_FS_POSIX_ACL | y | — |
+| BT_BCM | y | — |
+| BT_BNEP | y | — |
+| BT_BNEP_MC_FILTER | y | — |
+| BT_BNEP_PROTO_FILTER | y | — |
+| BT_BREDR | y | — |
+| BT_HCIBTUSB | y | — |
+| BT_HCIBTUSB_BCM | y | — |
+| BT_HCIBTUSB_MTK | y | — |
+| BT_HCIBTUSB_POLL_SYNC | y | — |
+| BT_HCIBTUSB_RTL | y | — |
+| BT_HCIUART | y | — |
+| BT_HCIUART_BCM | y | — |
+| BT_HCIUART_H4 | y | — |
+| BT_HCIUART_LL | y | — |
+| BT_HCIUART_MRVL | y | — |
+| BT_HCIUART_QCA | y | — |
+| BT_HCIUART_SERDEV | y | — |
+| BT_HIDP | y | — |
+| BT_INTEL | y | — |
+| BT_LE | y | — |
+| BT_LEDS | y | — |
+| BT_LE_L2CAP_ECRED | y | — |
+| BT_MRVL | y | — |
+| BT_MRVL_SDIO | y | — |
+| BT_MTK | y | — |
+| BT_QCA | y | — |
+| BT_QCOMSMD | y | — |
+| BT_RFCOMM | y | — |
+| BT_RFCOMM_TTY | y | — |
+| BT_RTL | y | — |
+| BUFFER_HEAD | y | y |
+| BUG | y | y |
+| BUILDTIME_TABLE_SORT | y | y |
+| BUILTIN_RETURN_ADDRESS_STRIPS_PAC | y | y |
+| CACHESTAT_SYSCALL | y | y |
+| CC_CAN_LINK | y | y |
+| CC_HAS_ALLOC_TOKEN | — | y |
+| CC_HAS_ASM_GOTO_OUTPUT | y | y |
+| CC_HAS_ASM_GOTO_TIED_OUTPUT | y | y |
+| CC_HAS_ASM_INLINE | y | y |
+| CC_HAS_ASSUME | y | y |
+| CC_HAS_AUTO_VAR_INIT_PATTERN | y | y |
+| CC_HAS_AUTO_VAR_INIT_ZERO | y | y |
+| CC_HAS_AUTO_VAR_INIT_ZERO_BARE | y | y |
+| CC_HAS_BRANCH_PROT_PAC_RET | y | y |
+| CC_HAS_BRANCH_PROT_PAC_RET_BTI | y | y |
+| CC_HAS_COUNTED_BY | y | y |
+| CC_HAS_COUNTED_BY_PTR | — | y |
+| CC_HAS_INT128 | y | y |
+| CC_HAS_KASAN_GENERIC | y | y |
+| CC_HAS_KASAN_SW_TAGS | y | y |
+| CC_HAS_MIN_FUNCTION_ALIGNMENT | y | — |
+| CC_HAS_MULTIDIMENSIONAL_NONSTRING | y | y |
+| CC_HAS_NO_PROFILE_FN_ATTR | y | y |
+| CC_HAS_RANDSTRUCT | — | y |
+| CC_HAS_SANCOV_STACK_DEPTH_CALLBACK | — | y |
+| CC_HAS_SANE_FUNCTION_ALIGNMENT | y | y |
+| CC_HAS_WORKING_NOSANITIZE_ADDRESS | y | y |
+| CC_HAS_ZERO_CALL_USED_REGS | y | y |
+| CC_HAVE_SHADOW_CALL_STACK | y | y |
+| CC_HAVE_STACKPROTECTOR_SYSREG | y | y |
+| CC_IS_CLANG | — | y |
+| CC_IS_GCC | y | — |
+| CC_NO_ARRAY_BOUNDS | y | — |
+| CC_NO_STRINGOP_OVERFLOW | y | — |
+| CC_OPTIMIZE_FOR_PERFORMANCE | y | y |
+| CEC_CORE | y | y |
+| CFG80211 | y | — |
+| CFG80211_CRDA_SUPPORT | y | — |
+| CFG80211_DEFAULT_PS | y | — |
+| CFG80211_REQUIRE_SIGNED_REGDB | y | — |
+| CFG80211_USE_KERNEL_REGDB_KEYS | y | — |
+| CFG80211_WEXT | y | — |
+| CFI | — | y |
+| CFI_ICALL_NORMALIZE_INTEGERS | — | y |
+| CFS_BANDWIDTH | y | y |
+| CGROUPS | y | y |
+| CGROUP_BPF | y | — |
+| CGROUP_CPUACCT | y | y |
+| CGROUP_DEVICE | y | y |
+| CGROUP_FREEZER | y | y |
+| CGROUP_HUGETLB | y | y |
+| CGROUP_NET_CLASSID | y | y |
+| CGROUP_NET_PRIO | y | y |
+| CGROUP_PERF | y | y |
+| CGROUP_PIDS | y | y |
+| CGROUP_RDMA | y | — |
+| CGROUP_SCHED | y | y |
+| CGROUP_WRITEBACK | y | y |
+| CHARGER_BQ25890 | y | — |
+| CHARGER_BQ25980 | y | — |
+| CHARGER_MAX77705 | y | — |
+| CHARGER_MT6360 | y | — |
+| CHARGER_QCOM_SMB2 | y | — |
+| CHECKPOINT_RESTORE | y | y |
+| CHECK_WX | — | y |
+| CLANG_SUPPORTS_DYNAMIC_FTRACE_WITH_ARGS | — | y |
+| CLK_GFM_LPASS_SM8250 | y | — |
+| CLK_HAWI_GCC | — | y |
+| CLK_SHIKRA_GCC | — | y |
+| CLK_VEXPRESS_OSC | y | — |
+| CLONE_BACKWARDS | y | y |
+| CLZ_TAB | y | y |
+| CMA | y | y |
+| CMA_SIZE_SEL_MBYTES | — | y |
+| CMA_SIZE_SEL_PERCENTAGE | y | — |
+| COMMON_CLK | y | y |
+| COMMON_CLK_PWM | y | y |
+| COMMON_CLK_QCOM | y | y |
+| COMMON_CLK_RS9_PCIE | y | — |
+| COMMON_CLK_SCMI | y | y |
+| COMMON_CLK_SCPI | y | y |
+| COMPACTION | y | y |
+| COMPAT | y | y |
+| COMPAT_32BIT_TIME | y | y |
+| COMPAT_BINFMT_ELF | y | y |
+| COMPAT_NETLINK_MESSAGES | y | — |
+| COMPAT_OLD_SIGACTION | y | y |
+| COMPAT_VDSO | — | y |
+| CONFIGFS_FS | y | y |
+| CONNECTOR | y | — |
+| CONSOLE_TRANSLATIONS | y | y |
+| CONTEXT_TRACKING | y | y |
+| CONTEXT_TRACKING_IDLE | y | y |
+| CONTEXT_TRACKING_USER | y | — |
+| CONTIG_ALLOC | y | y |
+| COREDUMP | y | y |
+| CPUFREQ_DT | y | y |
+| CPUFREQ_DT_PLATDEV | y | y |
+| CPUSETS | y | y |
+| CPU_FREQ | y | y |
+| CPU_FREQ_DEFAULT_GOV_PERFORMANCE | y | — |
+| CPU_FREQ_DEFAULT_GOV_SCHEDUTIL | — | y |
+| CPU_FREQ_GOV_ATTR_SET | y | y |
+| CPU_FREQ_GOV_COMMON | y | y |
+| CPU_FREQ_GOV_CONSERVATIVE | y | — |
+| CPU_FREQ_GOV_ONDEMAND | y | y |
+| CPU_FREQ_GOV_PERFORMANCE | y | y |
+| CPU_FREQ_GOV_POWERSAVE | y | y |
+| CPU_FREQ_GOV_SCHEDUTIL | y | y |
+| CPU_FREQ_GOV_USERSPACE | y | y |
+| CPU_FREQ_STAT | y | y |
+| CPU_FREQ_THERMAL | y | y |
+| CPU_IDLE | y | y |
+| CPU_IDLE_GOV_LADDER | y | — |
+| CPU_IDLE_GOV_MENU | y | y |
+| CPU_IDLE_MULTIPLE_DRIVERS | y | y |
+| CPU_ISOLATION | y | y |
+| CPU_LITTLE_ENDIAN | y | — |
+| CPU_MITIGATIONS | y | y |
+| CPU_PM | y | y |
+| CPU_RMAP | y | y |
+| CPU_THERMAL | y | y |
+| CRASH_DUMP | — | y |
+| CRASH_RESERVE | — | y |
+| CRC16 | y | — |
+| CRC32 | y | y |
+| CRC32_ARCH | y | y |
+| CRC64 | y | y |
+| CRC64_ARCH | y | y |
+| CRC7 | y | — |
+| CRC8 | y | — |
+| CRC_ITU_T | y | — |
+| CRC_OPTIMIZATIONS | y | y |
+| CRC_T10DIF | y | y |
+| CRC_T10DIF_ARCH | y | y |
+| CROSS_MEMORY_ATTACH | y | y |
+| CRYPTO | y | y |
+| CRYPTO_ACOMP2 | y | y |
+| CRYPTO_AEAD | y | y |
+| CRYPTO_AEAD2 | y | y |
+| CRYPTO_AES | y | y |
+| CRYPTO_AES_ARM64_BS | y | — |
+| CRYPTO_AES_ARM64_CE_BLK | y | y |
+| CRYPTO_AES_ARM64_CE_CCM | y | y |
+| CRYPTO_AES_ARM64_NEON_BLK | y | — |
+| CRYPTO_AKCIPHER | y | y |
+| CRYPTO_AKCIPHER2 | y | y |
+| CRYPTO_ALGAPI | y | y |
+| CRYPTO_ALGAPI2 | y | y |
+| CRYPTO_AUTHENC | y | y |
+| CRYPTO_BLAKE2B | y | — |
+| CRYPTO_CBC | y | y |
+| CRYPTO_CCM | y | — |
+| CRYPTO_CMAC | y | — |
+| CRYPTO_CRC32 | y | — |
+| CRYPTO_CRC32C | y | — |
+| CRYPTO_CTR | y | y |
+| CRYPTO_CTS | y | y |
+| CRYPTO_DEFLATE | y | y |
+| CRYPTO_DES | y | — |
+| CRYPTO_DEV_AMLOGIC_GXL | y | — |
+| CRYPTO_DEV_QCE | y | — |
+| CRYPTO_DEV_QCE_AEAD | y | — |
+| CRYPTO_DEV_QCE_ENABLE_ALL | y | — |
+| CRYPTO_DEV_QCE_SHA | y | — |
+| CRYPTO_DEV_QCE_SKCIPHER | y | — |
+| CRYPTO_DEV_QCOM_RNG | y | — |
+| CRYPTO_DH | y | y |
+| CRYPTO_DRBG | y | — |
+| CRYPTO_DRBG_HMAC | y | — |
+| CRYPTO_DRBG_MENU | y | — |
+| CRYPTO_ECB | y | y |
+| CRYPTO_ECC | y | — |
+| CRYPTO_ECDH | y | — |
+| CRYPTO_ECHAINIV | y | y |
+| CRYPTO_ENGINE | y | — |
+| CRYPTO_ESSIV | y | y |
+| CRYPTO_GCM | y | — |
+| CRYPTO_GENIV | y | y |
+| CRYPTO_GHASH_ARM64_CE | y | y |
+| CRYPTO_HASH | y | y |
+| CRYPTO_HASH2 | y | y |
+| CRYPTO_HASH_INFO | y | y |
+| CRYPTO_HMAC | y | y |
+| CRYPTO_HW | y | y |
+| CRYPTO_JITTERENTROPY | y | — |
+| CRYPTO_KDF800108_CTR | y | y |
+| CRYPTO_KPP | y | y |
+| CRYPTO_KPP2 | y | y |
+| CRYPTO_LIB_AES | y | y |
+| CRYPTO_LIB_AES_ARCH | y | y |
+| CRYPTO_LIB_AES_CBC | — | y |
+| CRYPTO_LIB_AES_CBC_MACS | y | y |
+| CRYPTO_LIB_AES_CTR | — | y |
+| CRYPTO_LIB_AES_ECB | — | y |
+| CRYPTO_LIB_AES_XTS | — | y |
+| CRYPTO_LIB_ARC4 | y | — |
+| CRYPTO_LIB_BLAKE2B | y | — |
+| CRYPTO_LIB_CHACHA | y | y |
+| CRYPTO_LIB_CHACHA20POLY1305 | y | y |
+| CRYPTO_LIB_CHACHA_ARCH | y | y |
+| CRYPTO_LIB_CURVE25519 | y | y |
+| CRYPTO_LIB_CURVE25519_GENERIC | y | y |
+| CRYPTO_LIB_DES | y | — |
+| CRYPTO_LIB_GF128HASH | y | — |
+| CRYPTO_LIB_GF128HASH_ARCH | y | — |
+| CRYPTO_LIB_GF128MUL | y | y |
+| CRYPTO_LIB_MD5 | y | y |
+| CRYPTO_LIB_POLY1305 | y | y |
+| CRYPTO_LIB_POLY1305_ARCH | y | y |
+| CRYPTO_LIB_SHA1 | y | y |
+| CRYPTO_LIB_SHA1_ARCH | y | y |
+| CRYPTO_LIB_SHA256 | y | y |
+| CRYPTO_LIB_SHA256_ARCH | y | y |
+| CRYPTO_LIB_SHA3 | y | — |
+| CRYPTO_LIB_SHA3_ARCH | y | — |
+| CRYPTO_LIB_SHA512 | y | y |
+| CRYPTO_LIB_SHA512_ARCH | y | y |
+| CRYPTO_LIB_SM3 | y | — |
+| CRYPTO_LIB_SM3_ARCH | y | — |
+| CRYPTO_LIB_UTILS | y | y |
+| CRYPTO_LZ4 | y | — |
+| CRYPTO_LZO | y | — |
+| CRYPTO_MANAGER | y | y |
+| CRYPTO_MANAGER2 | y | y |
+| CRYPTO_MD5 | y | y |
+| CRYPTO_NULL | y | — |
+| CRYPTO_RNG | y | y |
+| CRYPTO_RNG2 | y | y |
+| CRYPTO_RSA | y | y |
+| CRYPTO_SHA1 | y | y |
+| CRYPTO_SHA256 | y | y |
+| CRYPTO_SHA3 | y | — |
+| CRYPTO_SHA512 | y | y |
+| CRYPTO_SIG | y | y |
+| CRYPTO_SIG2 | y | y |
+| CRYPTO_SKCIPHER | y | y |
+| CRYPTO_SKCIPHER2 | y | y |
+| CRYPTO_SM3 | y | — |
+| CRYPTO_SM4 | y | — |
+| CRYPTO_SM4_GENERIC | y | — |
+| CRYPTO_USER | y | y |
+| CRYPTO_USER_API | y | y |
+| CRYPTO_USER_API_AEAD | — | y |
+| CRYPTO_USER_API_ENABLE_OBSOLETE | y | y |
+| CRYPTO_USER_API_HASH | y | — |
+| CRYPTO_USER_API_RNG | y | — |
+| CRYPTO_USER_API_SKCIPHER | y | — |
+| CRYPTO_XTS | y | y |
+| CRYPTO_XXHASH | y | — |
+| CRYPTO_ZSTD | y | y |
+| CUSE | y | — |
+| DAX | y | — |
+| DCACHE_WORD_ACCESS | y | y |
+| DEBUG_BUGVERBOSE | y | y |
+| DEBUG_FS | y | y |
+| DEBUG_FS_ALLOW_ALL | y | y |
+| DEBUG_INFO_NONE | y | — |
+| DEBUG_KERNEL | y | — |
+| DEBUG_LIST | y | — |
+| DEBUG_MEMORY_INIT | y | y |
+| DECOMPRESS_BZIP2 | y | y |
+| DECOMPRESS_GZIP | y | y |
+| DECOMPRESS_LZ4 | y | y |
+| DECOMPRESS_LZMA | y | y |
+| DECOMPRESS_LZO | y | y |
+| DECOMPRESS_XZ | y | y |
+| DECOMPRESS_ZSTD | y | y |
+| DEFAULT_SECURITY_APPARMOR | y | y |
+| DEFAULT_WESTWOOD | y | y |
+| DETECT_HUNG_TASK | y | — |
+| DETECT_HUNG_TASK_BLOCKER | y | — |
+| DEVFREQ_GOV_PASSIVE | y | — |
+| DEVFREQ_GOV_PERFORMANCE | y | — |
+| DEVFREQ_GOV_POWERSAVE | y | — |
+| DEVFREQ_GOV_SIMPLE_ONDEMAND | y | y |
+| DEVFREQ_GOV_USERSPACE | y | y |
+| DEVFREQ_THERMAL | y | y |
+| DEVMEM | y | y |
+| DEVPORT | y | y |
+| DEVTMPFS | y | y |
+| DEVTMPFS_MOUNT | — | y |
+| DEV_COREDUMP | y | y |
+| DIMLIB | y | y |
+| DMABUF_HEAPS | y | — |
+| DMABUF_HEAPS_CMA | y | — |
+| DMABUF_HEAPS_SYSTEM | y | — |
+| DMADEVICES | y | y |
+| DMA_BOUNCE_UNALIGNED_KMALLOC | y | y |
+| DMA_CMA | y | y |
+| DMA_COHERENT_POOL | y | y |
+| DMA_DECLARE_COHERENT | y | y |
+| DMA_DIRECT_REMAP | y | y |
+| DMA_ENGINE | y | y |
+| DMA_NEED_SYNC | y | y |
+| DMA_NONCOHERENT_MMAP | y | y |
+| DMA_OF | y | y |
+| DMA_OPS_HELPERS | y | y |
+| DMA_RESTRICTED_POOL | y | y |
+| DMA_SHARED_BUFFER | y | y |
+| DMA_VIRTUAL_CHANNELS | y | y |
+| DMI | — | y |
+| DMIID | — | y |
+| DM_BIO_PRISON | y | — |
+| DM_BUFIO | y | — |
+| DM_CRYPT | y | — |
+| DM_PERSISTENT_DATA | y | — |
+| DM_THIN_PROVISIONING | y | — |
+| DNOTIFY | y | y |
+| DNS_RESOLVER | y | y |
+| DP83867_PHY | y | — |
+| DQL | y | y |
+| DRM | y | y |
+| DRM_ANALOGIX_ANX7625 | y | — |
+| DRM_AUX_BRIDGE | y | y |
+| DRM_AUX_HPD_BRIDGE | y | y |
+| DRM_BRIDGE | y | y |
+| DRM_BRIDGE_CONNECTOR | y | y |
+| DRM_CDNS_MHDP8546 | y | — |
+| DRM_CLIENT | y | y |
+| DRM_CLIENT_DEFAULT_FBDEV | y | y |
+| DRM_CLIENT_LIB | y | y |
+| DRM_CLIENT_SELECTION | y | y |
+| DRM_CLIENT_SETUP | y | y |
+| DRM_DISPLAY_CONNECTOR | y | — |
+| DRM_DISPLAY_DP_AUX_BUS | y | — |
+| DRM_DISPLAY_DP_HELPER | y | — |
+| DRM_DISPLAY_DSC_HELPER | y | y |
+| DRM_DISPLAY_HDCP_HELPER | y | — |
+| DRM_DISPLAY_HDMI_AUDIO_HELPER | y | y |
+| DRM_DISPLAY_HDMI_CEC_HELPER | y | y |
+| DRM_DISPLAY_HDMI_HELPER | y | y |
+| DRM_DISPLAY_HDMI_STATE_HELPER | y | y |
+| DRM_DISPLAY_HELPER | y | y |
+| DRM_EXEC | y | y |
+| DRM_FBDEV_EMULATION | y | y |
+| DRM_GEM_DMA_HELPER | y | — |
+| DRM_GEM_SHMEM_HELPER | y | — |
+| DRM_GPUVM | y | y |
+| DRM_GUD | y | — |
+| DRM_HDLCD | y | — |
+| DRM_I2C_ADV7511 | y | — |
+| DRM_I2C_ADV7511_AUDIO | y | — |
+| DRM_I2C_ADV7511_CEC | y | — |
+| DRM_KMS_HELPER | y | y |
+| DRM_KOMEDA | y | — |
+| DRM_LOAD_EDID_FIRMWARE | y | — |
+| DRM_LONTIUM_LT8912B | y | — |
+| DRM_LONTIUM_LT9611 | y | — |
+| DRM_LONTIUM_LT9611UXC | y | — |
+| DRM_MIPI_DSI | y | y |
+| DRM_MSM | y | y |
+| DRM_MSM_DP | y | — |
+| DRM_MSM_DPU | y | y |
+| DRM_MSM_DSI | y | y |
+| DRM_MSM_DSI_10NM_PHY | y | y |
+| DRM_MSM_DSI_14NM_PHY | y | — |
+| DRM_MSM_DSI_20NM_PHY | y | — |
+| DRM_MSM_DSI_28NM_8960_PHY | y | — |
+| DRM_MSM_DSI_28NM_PHY | y | — |
+| DRM_MSM_DSI_7NM_PHY | y | — |
+| DRM_MSM_GPU_STATE | y | y |
+| DRM_MSM_HDMI | y | — |
+| DRM_MSM_HDMI_HDCP | y | — |
+| DRM_MSM_KMS | y | y |
+| DRM_MSM_KMS_FBDEV | y | y |
+| DRM_MSM_MDP4 | y | — |
+| DRM_MSM_MDP5 | y | — |
+| DRM_MSM_MDSS | y | y |
+| DRM_PANEL | y | y |
+| DRM_PANEL_BOE_TV101WUM_NL6 | y | — |
+| DRM_PANEL_BRIDGE | y | y |
+| DRM_PANEL_EBBG_FT8719 | y | — |
+| DRM_PANEL_EDP | y | — |
+| DRM_PANEL_LG_SW43408 | y | — |
+| DRM_PANEL_LG_SW49410_LH609QH1 | y | — |
+| DRM_PANEL_MANTIX_MLAF057WE51 | y | — |
+| DRM_PANEL_NOVATEK_NT35596S | y | — |
+| DRM_PANEL_NOVATEK_NT36672A | y | — |
+| DRM_PANEL_ORIENTATION_QUIRKS | y | y |
+| DRM_PANEL_SAMSUNG_AMS639RQ08 | — | y |
+| DRM_PANEL_SAMSUNG_EA8076 | y | — |
+| DRM_PANEL_SAMSUNG_S6E3FC2X01 | y | y |
+| DRM_PANEL_SAMSUNG_S6E3HA8 | y | — |
+| DRM_PANEL_SAMSUNG_SOFEF00 | y | — |
+| DRM_PANEL_SIMPLE | y | — |
+| DRM_PANEL_TRULY_NT35597_WQXGA | y | — |
+| DRM_PANEL_VISIONOX_G2647FB105 | — | y |
+| DRM_PANEL_VISIONOX_RM69299 | y | — |
+| DRM_PANEL_VISIONOX_VTDR6130 | y | — |
+| DRM_SCHED | y | y |
+| DRM_SIMPLE_BRIDGE | y | — |
+| DRM_TIDSS | y | — |
+| DRM_TI_SN65DSI86 | y | — |
+| DRM_TI_TFP410 | y | — |
+| DST_CACHE | y | y |
+| DTC | y | y |
+| DT_IDLE_GENPD | y | y |
+| DT_IDLE_STATES | y | y |
+| DUMMY | y | — |
+| DUMMY_CONSOLE | y | y |
+| DYNAMIC_DEBUG | y | y |
+| DYNAMIC_DEBUG_CORE | y | y |
+| EDAC | — | y |
+| EDAC_SUPPORT | y | y |
+| EEPROM_93CX6 | y | y |
+| EFI | — | y |
+| EFI_ARMSTUB_DTB_LOADER | — | y |
+| EFI_CAPSULE_LOADER | — | y |
+| EFI_EARLYCON | — | y |
+| EFI_ESRT | — | y |
+| EFI_GENERIC_STUB | — | y |
+| EFI_PARAMS_FROM_FDT | — | y |
+| EFI_PARTITION | y | y |
+| EFI_RUNTIME_WRAPPERS | — | y |
+| EFI_STUB | — | y |
+| EFI_VARS_PSTORE | — | y |
+| EFI_ZBOOT | — | y |
+| ELFCORE | y | y |
+| ELF_CORE | y | y |
+| ENERGY_MODEL | y | y |
+| EPOLL | y | y |
+| EROFS_FS | — | y |
+| EROFS_FS_BACKED_BY_FILE | — | y |
+| EROFS_FS_PCPU_KTHREAD | — | y |
+| EROFS_FS_PCPU_KTHREAD_HIPRI | — | y |
+| EROFS_FS_POSIX_ACL | — | y |
+| EROFS_FS_SECURITY | — | y |
+| EROFS_FS_XATTR | — | y |
+| EROFS_FS_ZIP | — | y |
+| EROFS_FS_ZIP_ACCEL | — | y |
+| EROFS_FS_ZIP_DEFLATE | — | y |
+| EROFS_FS_ZIP_LZMA | — | y |
+| EROFS_FS_ZIP_ZSTD | — | y |
+| ETHTOOL_NETLINK | y | y |
+| EVENTFD | y | y |
+| EXCLUSIVE_SYSTEM_RAM | y | y |
+| EXECMEM | y | y |
+| EXPORTFS | y | y |
+| EXPORTFS_BLOCK_OPS | — | y |
+| EXT4_FS | y | — |
+| EXT4_FS_POSIX_ACL | y | — |
+| EXT4_FS_SECURITY | y | — |
+| EXT4_USE_FOR_EXT2 | y | — |
+| EXTCON | y | y |
+| EXTCON_USB_GPIO | y | y |
+| F2FS_FS | y | — |
+| F2FS_FS_COMPRESSION | y | — |
+| F2FS_FS_LZ4 | y | — |
+| F2FS_FS_LZ4HC | y | — |
+| F2FS_FS_LZO | y | — |
+| F2FS_FS_LZORLE | y | — |
+| F2FS_FS_POSIX_ACL | y | — |
+| F2FS_FS_SECURITY | y | — |
+| F2FS_FS_XATTR | y | — |
+| F2FS_FS_ZSTD | y | — |
+| F2FS_IOSTAT | y | — |
+| F2FS_STAT_FS | y | — |
+| FAILOVER | y | y |
+| FAIR_GROUP_SCHED | y | y |
+| FANOTIFY | y | y |
+| FANOTIFY_ACCESS_PERMISSIONS | y | y |
+| FAT_DEFAULT_UTF8 | y | y |
+| FAT_FS | y | y |
+| FB | y | y |
+| FB_CFB_COPYAREA | y | y |
+| FB_CFB_FILLRECT | y | y |
+| FB_CFB_IMAGEBLIT | y | y |
+| FB_CORE | y | y |
+| FB_DEFERRED_IO | y | — |
+| FB_DEVICE | y | y |
+| FB_DMAMEM_HELPERS | y | — |
+| FB_DMAMEM_HELPERS_DEFERRED | y | — |
+| FB_IOMEM_FOPS | y | y |
+| FB_IOMEM_HELPERS | y | y |
+| FB_NOTIFY | y | y |
+| FB_SIMPLE | y | y |
+| FB_SYSMEM_FOPS | y | y |
+| FB_SYSMEM_HELPERS | y | y |
+| FB_SYSMEM_HELPERS_DEFERRED | y | — |
+| FB_SYS_COPYAREA | y | y |
+| FB_SYS_FILLRECT | y | y |
+| FB_SYS_IMAGEBLIT | y | y |
+| FHANDLE | y | y |
+| FIB_RULES | y | y |
+| FILE_LOCKING | y | y |
+| FIXED_PHY | y | y |
+| FIX_EARLYCON_MEM | y | y |
+| FONT_8x16 | y | y |
+| FONT_8x8 | y | y |
+| FONT_SUPPORT | y | y |
+| FORTIFY_SOURCE | y | — |
+| FRAMEBUFFER_CONSOLE | y | y |
+| FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER | — | y |
+| FRAMEBUFFER_CONSOLE_DETECT_PRIMARY | y | y |
+| FRAMEBUFFER_CONSOLE_ROTATION | y | — |
+| FRAME_POINTER | y | y |
+| FREEZER | y | y |
+| FSL_ERRATUM_A008585 | y | — |
+| FSNOTIFY | y | y |
+| FS_ENCRYPTION | y | y |
+| FS_ENCRYPTION_ALGS | y | — |
+| FS_ENCRYPTION_INLINE_CRYPT | — | y |
+| FS_IOMAP | y | y |
+| FS_MBCACHE | y | — |
+| FS_POSIX_ACL | y | y |
+| FS_STACK | y | y |
+| FUNCTION_ALIGNMENT_4B | y | y |
+| FUSE_FS | y | y |
+| FUSE_IO_URING | y | y |
+| FUSE_PASSTHROUGH | y | y |
+| FUTEX | y | y |
+| FUTEX_MPOL | — | y |
+| FUTEX_PI | y | y |
+| FUTEX_PRIVATE_HASH | y | y |
+| FWNODE_MDIO | y | y |
+| FW_CACHE | y | y |
+| FW_LOADER | y | y |
+| FW_LOADER_COMPRESS | y | y |
+| FW_LOADER_COMPRESS_XZ | y | y |
+| FW_LOADER_COMPRESS_ZSTD | y | y |
+| FW_LOADER_DEBUG | y | y |
+| FW_LOADER_PAGED_BUF | y | y |
+| FW_LOADER_SYSFS | — | y |
+| FW_UPLOAD | — | y |
+| GARP | y | — |
+| GCC10_NO_ARRAY_BOUNDS | y | y |
+| GCC_NO_STRINGOP_OVERFLOW | y | y |
+| GCC_PLUGINS | y | — |
+| GCC_SUPPORTS_DYNAMIC_FTRACE_WITH_ARGS | y | — |
+| GENERIC_ADC_THERMAL | y | — |
+| GENERIC_ALLOCATOR | y | y |
+| GENERIC_ARCH_NUMA | — | y |
+| GENERIC_ARCH_TOPOLOGY | y | y |
+| GENERIC_BUG | y | y |
+| GENERIC_BUG_RELATIVE_POINTERS | y | y |
+| GENERIC_CALIBRATE_DELAY | y | y |
+| GENERIC_CLOCKEVENTS | y | y |
+| GENERIC_CLOCKEVENTS_BROADCAST | y | y |
+| GENERIC_CPU_AUTOPROBE | y | y |
+| GENERIC_CPU_CACHE_MAINTENANCE | y | y |
+| GENERIC_CPU_DEVICES | y | y |
+| GENERIC_CPU_VULNERABILITIES | y | y |
+| GENERIC_CSUM | y | y |
+| GENERIC_EARLY_IOREMAP | y | y |
+| GENERIC_GETTIMEOFDAY | y | y |
+| GENERIC_HWEIGHT | y | y |
+| GENERIC_IDLE_POLL_SETUP | y | y |
+| GENERIC_IOREMAP | y | y |
+| GENERIC_IRQ_EFFECTIVE_AFF_MASK | y | y |
+| GENERIC_IRQ_ENTRY | y | y |
+| GENERIC_IRQ_IPI | y | y |
+| GENERIC_IRQ_KEXEC_CLEAR_VM_FORWARD | y | y |
+| GENERIC_IRQ_MIGRATION | y | y |
+| GENERIC_IRQ_PROBE | y | y |
+| GENERIC_IRQ_SHOW | y | y |
+| GENERIC_IRQ_SHOW_LEVEL | y | y |
+| GENERIC_LIB_DEVMEM_IS_ALLOWED | y | y |
+| GENERIC_MSI_IRQ | y | y |
+| GENERIC_NET_UTILS | y | y |
+| GENERIC_PCI_IOMAP | y | y |
+| GENERIC_PHY | y | y |
+| GENERIC_PINCONF | y | y |
+| GENERIC_PINCTRL_GROUPS | y | y |
+| GENERIC_PINMUX_FUNCTIONS | y | y |
+| GENERIC_SCHED_CLOCK | y | y |
+| GENERIC_SMP_IDLE_THREAD | y | y |
+| GENERIC_STRNCPY_FROM_USER | y | y |
+| GENERIC_STRNLEN_USER | y | y |
+| GENERIC_TIME_VSYSCALL | y | — |
+| GLOB | y | y |
+| GNSS | y | — |
+| GPIOLIB | y | y |
+| GPIOLIB_IRQCHIP | y | y |
+| GPIOLIB_LEGACY | y | y |
+| GPIO_CDEV | y | y |
+| GPIO_CDEV_V1 | y | — |
+| GPIO_GENERIC | y | y |
+| GPIO_GENERIC_PLATFORM | y | y |
+| GPIO_SHARED | y | y |
+| GPIO_SHARED_PROXY | y | y |
+| GPIO_SYSCON | — | y |
+| GPIO_WCD934X | y | — |
+| GROUP_SCHED_BANDWIDTH | y | y |
+| GROUP_SCHED_WEIGHT | y | y |
+| GRO_CELLS | y | y |
+| GUEST_PERF_EVENTS | y | — |
+| HARDENED_USERCOPY | y | — |
+| HARDENED_USERCOPY_DEFAULT_ON | y | — |
+| HARDIRQS_SW_RESEND | y | y |
+| HAS_DMA | y | y |
+| HAS_IOMEM | y | y |
+| HAS_IOPORT | y | y |
+| HAS_IOPORT_MAP | y | — |
+| HAS_LTO_CLANG | — | y |
+| HAS_SECURITY_AUDIT | y | y |
+| HAS_SEPARATE_PREEMPT_RESCHED_BITS | — | y |
+| HAVE_ALIGNED_STRUCT_PAGE | y | y |
+| HAVE_ARCH_AUDITSYSCALL | y | y |
+| HAVE_ARCH_BITREVERSE | y | y |
+| HAVE_ARCH_COMPILER_H | y | y |
+| HAVE_ARCH_GET_SECUREBOOT | — | y |
+| HAVE_ARCH_HUGE_VMALLOC | y | y |
+| HAVE_ARCH_HUGE_VMAP | y | y |
+| HAVE_ARCH_JUMP_LABEL | y | y |
+| HAVE_ARCH_JUMP_LABEL_RELATIVE | y | y |
+| HAVE_ARCH_KASAN | y | y |
+| HAVE_ARCH_KASAN_HW_TAGS | y | — |
+| HAVE_ARCH_KASAN_SW_TAGS | y | y |
+| HAVE_ARCH_KASAN_VMALLOC | y | y |
+| HAVE_ARCH_KFENCE | y | y |
+| HAVE_ARCH_KGDB | y | y |
+| HAVE_ARCH_KSTACK_ERASE | y | y |
+| HAVE_ARCH_MMAP_RND_BITS | y | y |
+| HAVE_ARCH_MMAP_RND_COMPAT_BITS | y | y |
+| HAVE_ARCH_PREL32_RELOCATIONS | y | y |
+| HAVE_ARCH_RANDOMIZE_KSTACK_OFFSET | y | y |
+| HAVE_ARCH_SECCOMP | y | y |
+| HAVE_ARCH_SECCOMP_FILTER | y | y |
+| HAVE_ARCH_THREAD_STRUCT_WHITELIST | y | y |
+| HAVE_ARCH_TRACEHOOK | y | y |
+| HAVE_ARCH_TRANSPARENT_HUGEPAGE | y | y |
+| HAVE_ARCH_VMAP_STACK | y | y |
+| HAVE_ARM_SMCCC | y | y |
+| HAVE_ARM_SMCCC_DISCOVERY | y | y |
+| HAVE_ASM_MODVERSIONS | y | y |
+| HAVE_BUILDTIME_MCOUNT_SORT | y | y |
+| HAVE_CFI_ICALL_NORMALIZE_INTEGERS | — | y |
+| HAVE_CFI_ICALL_NORMALIZE_INTEGERS_RUSTC | — | y |
+| HAVE_CLK | y | y |
+| HAVE_CLK_PREPARE | y | y |
+| HAVE_CMPXCHG_DOUBLE | y | y |
+| HAVE_CMPXCHG_LOCAL | y | y |
+| HAVE_CONTEXT_TRACKING_USER | y | y |
+| HAVE_C_RECORDMCOUNT | y | y |
+| HAVE_DEBUG_KMEMLEAK | y | y |
+| HAVE_DMA_CONTIGUOUS | y | y |
+| HAVE_DYNAMIC_FTRACE | y | y |
+| HAVE_DYNAMIC_FTRACE_WITH_ARGS | y | y |
+| HAVE_EBPF_JIT | y | y |
+| HAVE_EFFICIENT_UNALIGNED_ACCESS | y | y |
+| HAVE_EXIT_THREAD | — | y |
+| HAVE_EXTRA_IPI_TRACEPOINTS | y | y |
+| HAVE_FTRACE_GRAPH_FUNC | y | y |
+| HAVE_FUNCTION_ARG_ACCESS_API | y | y |
+| HAVE_FUNCTION_ERROR_INJECTION | y | y |
+| HAVE_FUNCTION_GRAPH_FREGS | y | y |
+| HAVE_FUNCTION_GRAPH_TRACER | y | y |
+| HAVE_FUNCTION_TRACER | y | y |
+| HAVE_GCC_PLUGINS | y | y |
+| HAVE_GENERIC_VDSO | y | — |
+| HAVE_GIGANTIC_FOLIOS | y | y |
+| HAVE_GUP_FAST | y | y |
+| HAVE_HARDLOCKUP_DETECTOR_BUDDY | y | y |
+| HAVE_HARDLOCKUP_DETECTOR_PERF | y | — |
+| HAVE_HW_BREAKPOINT | y | y |
+| HAVE_IOREMAP_PROT | y | y |
+| HAVE_IRQ_TIME_ACCOUNTING | y | y |
+| HAVE_KCSAN_COMPILER | y | y |
+| HAVE_KERNEL_GZIP | — | y |
+| HAVE_KERNEL_ZSTD | — | y |
+| HAVE_KPROBES | y | y |
+| HAVE_KRETPROBES | y | y |
+| HAVE_KVM_CPU_RELAX_INTERCEPT | y | — |
+| HAVE_KVM_DIRTY_RING | y | — |
+| HAVE_KVM_DIRTY_RING_ACQ_REL | y | — |
+| HAVE_KVM_IRQCHIP | y | — |
+| HAVE_KVM_IRQ_BYPASS | y | — |
+| HAVE_KVM_IRQ_ROUTING | y | — |
+| HAVE_KVM_MSI | y | — |
+| HAVE_KVM_READONLY_MEM | y | — |
+| HAVE_KVM_VCPU_RUN_PID_CHANGE | y | — |
+| HAVE_LIVEPATCH | y | y |
+| HAVE_MOD_ARCH_SPECIFIC | y | y |
+| HAVE_MOVE_PMD | y | y |
+| HAVE_MOVE_PUD | y | y |
+| HAVE_NMI | y | y |
+| HAVE_PAGE_SIZE_4KB | y | y |
+| HAVE_PCI | y | y |
+| HAVE_PERF_EVENTS | y | y |
+| HAVE_PERF_EVENTS_NMI | y | — |
+| HAVE_PERF_REGS | y | y |
+| HAVE_PERF_USER_STACK_DUMP | y | y |
+| HAVE_POSIX_CPU_TIMERS_TASK_WORK | y | y |
+| HAVE_PREEMPT_DYNAMIC | y | — |
+| HAVE_PREEMPT_DYNAMIC_KEY | y | — |
+| HAVE_PV_STEAL_CLOCK_GEN | y | — |
+| HAVE_PWRCTRL | y | — |
+| HAVE_REGS_AND_STACK_ACCESS_API | y | y |
+| HAVE_RELIABLE_STACKTRACE | y | y |
+| HAVE_RSEQ | y | y |
+| HAVE_RUST | y | y |
+| HAVE_SAMPLE_FTRACE_DIRECT | y | y |
+| HAVE_SAMPLE_FTRACE_DIRECT_MULTI | y | y |
+| HAVE_SCHED_AVG_IRQ | y | y |
+| HAVE_SETUP_PER_CPU_AREA | — | y |
+| HAVE_SHARED_GPIOS | y | y |
+| HAVE_SOFTIRQ_ON_OWN_STACK | y | y |
+| HAVE_STACKPROTECTOR | y | y |
+| HAVE_STATIC_CALL | — | y |
+| HAVE_SYSCALL_TRACEPOINTS | y | y |
+| HAVE_UID16 | y | y |
+| HAVE_VIRT_CPU_ACCOUNTING_GEN | y | y |
+| HDMI | y | y |
+| HID | y | y |
+| HIDRAW | y | y |
+| HID_A4TECH | y | — |
+| HID_APPLE | y | — |
+| HID_BATTERY_STRENGTH | y | y |
+| HID_BELKIN | y | — |
+| HID_CHERRY | y | — |
+| HID_CHICONY | y | — |
+| HID_CYPRESS | y | — |
+| HID_EZKEY | y | — |
+| HID_GENERIC | y | — |
+| HID_ITE | y | — |
+| HID_KENSINGTON | y | — |
+| HID_LOGITECH | y | — |
+| HID_MICROSOFT | y | — |
+| HID_MONTEREY | y | — |
+| HID_MULTITOUCH | y | — |
+| HID_NINTENDO | y | — |
+| HID_PID | — | y |
+| HID_REDRAGON | y | — |
+| HID_RMI | y | — |
+| HID_SENSOR_ACCEL_3D | y | — |
+| HID_SENSOR_ALS | y | — |
+| HID_SENSOR_CUSTOM_INTEL_HINGE | y | — |
+| HID_SENSOR_DEVICE_ROTATION | y | — |
+| HID_SENSOR_GYRO_3D | y | — |
+| HID_SENSOR_HUB | y | — |
+| HID_SENSOR_HUMIDITY | y | — |
+| HID_SENSOR_IIO_COMMON | y | — |
+| HID_SENSOR_IIO_TRIGGER | y | — |
+| HID_SENSOR_INCLINOMETER_3D | y | — |
+| HID_SENSOR_MAGNETOMETER_3D | y | — |
+| HID_SENSOR_PRESS | y | — |
+| HID_SENSOR_PROX | y | — |
+| HID_SENSOR_TEMP | y | — |
+| HID_SONY | y | — |
+| HID_SUPPORT | y | y |
+| HIGH_RES_TIMERS | y | y |
+| HISILICON_ERRATUM_161010101 | y | — |
+| HISILICON_ERRATUM_161600802 | y | — |
+| HISILICON_ERRATUM_162100125 | — | y |
+| HISILICON_ERRATUM_162100801 | y | y |
+| HOTPLUG_CORE_SYNC | y | y |
+| HOTPLUG_CORE_SYNC_DEAD | y | y |
+| HOTPLUG_CPU | y | y |
+| HOTPLUG_PCI | y | — |
+| HOTPLUG_SMT | y | y |
+| HTE | y | y |
+| HUGETLBFS | y | y |
+| HUGETLB_PAGE | y | y |
+| HUGETLB_PMD_PAGE_TABLE_SHARING | y | y |
+| HVC_DRIVER | — | y |
+| HWMON | y | y |
+| HWSPINLOCK | y | y |
+| HWSPINLOCK_QCOM | y | y |
+| HW_PERF_EVENTS | y | y |
+| HW_RANDOM | y | y |
+| HW_RANDOM_ARM_SMCCC_TRNG | y | y |
+| HW_RANDOM_CN10K | y | — |
+| HW_RANDOM_OPTEE | y | y |
+| HW_RANDOM_QCOM | — | y |
+| HW_RANDOM_VIRTIO | — | y |
+| HZ_1000 | y | y |
+| I2C | y | y |
+| I2C_ALGOBIT | y | — |
+| I2C_BOARDINFO | y | y |
+| I2C_CADENCE | y | — |
+| I2C_CHARDEV | y | y |
+| I2C_GPIO | y | — |
+| I2C_HELPER_AUTO | y | y |
+| I2C_HID | y | y |
+| I2C_HID_CORE | y | — |
+| I2C_HID_OF | y | — |
+| I2C_MUX | y | y |
+| I2C_QCOM_CCI | y | — |
+| I2C_QCOM_GENI | y | y |
+| I2C_QUP | y | y |
+| I2C_SLAVE | y | y |
+| I3C_OR_I2C | y | y |
+| IDLE_PAGE_TRACKING | y | — |
+| IIO | y | y |
+| IIO_BUFFER | y | y |
+| IIO_KFIFO_BUF | y | — |
+| IIO_ST_LSM6DSX | y | — |
+| IIO_ST_LSM6DSX_I2C | y | — |
+| IIO_ST_LSM6DSX_SPI | y | — |
+| IIO_ST_MAGN_3AXIS | y | — |
+| IIO_ST_MAGN_I2C_3AXIS | y | — |
+| IIO_ST_MAGN_SPI_3AXIS | y | — |
+| IIO_ST_SENSORS_CORE | y | — |
+| IIO_ST_SENSORS_I2C | y | — |
+| IIO_ST_SENSORS_SPI | y | — |
+| IIO_TRIGGER | y | y |
+| IIO_TRIGGERED_BUFFER | y | — |
+| IKCONFIG | y | — |
+| IKCONFIG_PROC | y | — |
+| IMX_SCMI_BBM_EXT | — | y |
+| INDIRECT_PIO | y | y |
+| INET | y | y |
+| INET_DIAG | y | y |
+| INET_TCP_DIAG | y | y |
+| INET_TUNNEL | y | — |
+| INITRAMFS_PRESERVE_MTIME | y | y |
+| INIT_STACK_ALL_ZERO | y | y |
+| INOTIFY_USER | y | y |
+| INPUT | y | y |
+| INPUT_EVDEV | y | y |
+| INPUT_FF_MEMLESS | y | — |
+| INPUT_JOYDEV | y | — |
+| INPUT_KEYBOARD | y | y |
+| INPUT_LEDS | y | y |
+| INPUT_MATRIXKMAP | y | y |
+| INPUT_MAX77693_HAPTIC | y | — |
+| INPUT_MISC | y | y |
+| INPUT_MOUSE | y | y |
+| INPUT_PM8941_PWRKEY | y | y |
+| INPUT_PM8XXX_VIBRATOR | y | — |
+| INPUT_PWM_BEEPER | y | — |
+| INPUT_PWM_VIBRA | y | — |
+| INPUT_QCOM_SPMI_HAPTICS | y | — |
+| INPUT_TOUCHSCREEN | y | y |
+| INPUT_UINPUT | y | y |
+| INPUT_VIVALDIFMAP | — | y |
+| INTEGRITY | y | y |
+| INTEGRITY_AUDIT | y | y |
+| INTERCONNECT | y | y |
+| INTERCONNECT_CLK | y | y |
+| INTERCONNECT_QCOM | y | y |
+| INTERCONNECT_QCOM_BCM_VOTER | y | y |
+| INTERCONNECT_QCOM_HAWI | — | y |
+| INTERCONNECT_QCOM_MAILI | — | y |
+| INTERCONNECT_QCOM_MSM8916 | y | — |
+| INTERCONNECT_QCOM_NORD | — | y |
+| INTERCONNECT_QCOM_OSM_L3 | y | y |
+| INTERCONNECT_QCOM_RPMH | y | y |
+| INTERCONNECT_QCOM_RPMH_POSSIBLE | y | y |
+| INTERCONNECT_QCOM_SA8775P | y | — |
+| INTERCONNECT_QCOM_SC7280 | y | — |
+| INTERCONNECT_QCOM_SDM845 | y | y |
+| INTERCONNECT_QCOM_SHIKRA | — | y |
+| INTERCONNECT_QCOM_SM8150 | y | — |
+| INTERCONNECT_QCOM_SM8250 | y | — |
+| INTERCONNECT_QCOM_SM8350 | y | — |
+| INTERCONNECT_QCOM_SM8450 | y | — |
+| INTERCONNECT_QCOM_SM8550 | y | — |
+| INTERCONNECT_QCOM_SMD_RPM | y | y |
+| INTERVAL_TREE | y | y |
+| IOMMU_API | y | y |
+| IOMMU_DEFAULT_DMA_STRICT | y | y |
+| IOMMU_DMA | y | y |
+| IOMMU_IOVA | y | y |
+| IOMMU_IO_PGTABLE | y | y |
+| IOMMU_IO_PGTABLE_ARMV7S | y | y |
+| IOMMU_IO_PGTABLE_LPAE | y | y |
+| IOMMU_SUPPORT | y | y |
+| IOSCHED_BFQ | y | y |
+| IO_STRICT_DEVMEM | y | — |
+| IO_URING | y | y |
+| IO_URING_BPF | y | y |
+| IO_URING_ZCRX | y | y |
+| IO_WQ | y | y |
+| IP6_NF_IPTABLES | y | — |
+| IP6_NF_TARGET_REJECT | y | — |
+| IPC_NS | y | y |
+| IPMI_DEVICE_INTERFACE | y | — |
+| IPMI_HANDLER | y | — |
+| IPMI_PLAT_DATA | y | — |
+| IPMI_SI | y | — |
+| IPQ_GCC_6018 | y | — |
+| IPQ_GCC_8074 | y | — |
+| IPQ_GCC_9650 | — | y |
+| IPV6 | y | y |
+| IPV6_MULTIPLE_TABLES | y | y |
+| IPV6_NDISC_NODETYPE | y | — |
+| IPV6_SIT | y | — |
+| IPVLAN | y | — |
+| IPVLAN_L3S | y | — |
+| IP_ADVANCED_ROUTER | y | y |
+| IP_MULTICAST | y | y |
+| IP_MULTIPLE_TABLES | y | y |
+| IP_NF_IPTABLES | y | — |
+| IP_NF_TARGET_REJECT | y | — |
+| IP_PNP | y | y |
+| IP_PNP_BOOTP | y | y |
+| IP_PNP_DHCP | y | y |
+| IP_ROUTE_CLASSID | y | — |
+| IRQCHIP | y | y |
+| IRQ_BYPASS_MANAGER | y | — |
+| IRQ_DOMAIN | y | y |
+| IRQ_DOMAIN_HIERARCHY | y | y |
+| IRQ_FASTEOI_HIERARCHY_HANDLERS | y | y |
+| IRQ_FORCED_THREADING | y | y |
+| IRQ_MSI_IOMMU | y | y |
+| IRQ_MSI_LIB | y | y |
+| IRQ_POLL | y | y |
+| IRQ_TIME_ACCOUNTING | y | y |
+| IRQ_WORK | y | y |
+| ISO9660_FS | y | — |
+| JBD2 | y | — |
+| JUMP_LABEL | y | y |
+| KALLSYMS | y | y |
+| KCMP | y | y |
+| KERNEL_MODE_NEON | y | y |
+| KERNEL_ZSTD | — | y |
+| KERNFS | y | y |
+| KEXEC | y | — |
+| KEXEC_CORE | y | y |
+| KEXEC_FILE | y | y |
+| KEYBOARD_ATKBD | — | y |
+| KEYBOARD_GPIO | y | y |
+| KEYBOARD_IMX_BBM_SCMI | — | y |
+| KEYS | y | y |
+| KEYS_REQUEST_CACHE | y | — |
+| KEY_DH_OPERATIONS | y | y |
+| KSM | y | y |
+| KUSER_HELPERS | y | y |
+| KVFREE_RCU_BATCHED | y | y |
+| KVM | y | — |
+| KVM_COMMON | y | — |
+| KVM_GENERIC_DIRTYLOG_READ_PROTECT | y | — |
+| KVM_GENERIC_HARDWARE_ENABLING | y | — |
+| KVM_GUEST_MEMFD | y | — |
+| KVM_MMIO | y | — |
+| KVM_VFIO | y | — |
+| LDISC_AUTOLOAD | y | y |
+| LD_CAN_USE_KEEP_IN_OVERLAY | y | y |
+| LD_IS_BFD | y | — |
+| LD_IS_LLD | — | y |
+| LD_ORPHAN_WARN | y | y |
+| LEDS_CLASS | y | y |
+| LEDS_CLASS_FLASH | y | y |
+| LEDS_CLASS_MULTICOLOR | y | — |
+| LEDS_GPIO | y | y |
+| LEDS_LM3692X | y | — |
+| LEDS_MAX77705 | y | — |
+| LEDS_PCA9532 | y | — |
+| LEDS_PWM | y | y |
+| LEDS_QCOM_FLASH | — | y |
+| LEDS_QCOM_LPG | y | — |
+| LEDS_SYSCON | y | y |
+| LEDS_TRIGGERS | y | y |
+| LEDS_TRIGGER_ACTIVITY | y | y |
+| LEDS_TRIGGER_BACKLIGHT | y | y |
+| LEDS_TRIGGER_CAMERA | y | — |
+| LEDS_TRIGGER_CPU | y | y |
+| LEDS_TRIGGER_DEFAULT_ON | y | y |
+| LEDS_TRIGGER_HEARTBEAT | y | — |
+| LEDS_TRIGGER_NETDEV | y | — |
+| LEDS_TRIGGER_ONESHOT | y | y |
+| LEDS_TRIGGER_PANIC | y | y |
+| LEDS_TRIGGER_PATTERN | y | — |
+| LEDS_TRIGGER_TIMER | y | — |
+| LEDS_TRIGGER_TRANSIENT | y | — |
+| LEDS_TRIGGER_TTY | y | — |
+| LEGACY_DIRECT_IO | y | y |
+| LEGACY_PTYS | — | y |
+| LEGACY_TIOCSTI | y | y |
+| LIBFDT | y | y |
+| LINEAR_RANGES | y | y |
+| LIST_HARDENED | y | — |
+| LLC | y | — |
+| LOCKDEP_SUPPORT | y | y |
+| LOCK_DEBUGGING_SUPPORT | y | y |
+| LOCK_MM_AND_FIND_VMA | y | y |
+| LOCK_SPIN_ON_OWNER | y | y |
+| LOGO | y | — |
+| LOGO_LINUX_CLUT224 | y | — |
+| LRU_GEN | y | y |
+| LRU_GEN_ENABLED | y | y |
+| LRU_GEN_WALKS_MMU | y | y |
+| LTO_NONE | y | y |
+| LZ4HC_COMPRESS | y | y |
+| LZ4_COMPRESS | y | y |
+| LZ4_DECOMPRESS | y | y |
+| LZO_COMPRESS | y | y |
+| LZO_DECOMPRESS | y | y |
+| MAC80211 | y | — |
+| MAC80211_HAS_RC | y | — |
+| MAC80211_LEDS | y | — |
+| MAC80211_RC_DEFAULT_MINSTREL | y | — |
+| MAC80211_RC_MINSTREL | y | — |
+| MACVLAN | y | — |
+| MACVTAP | y | — |
+| MAGIC_SYSRQ | — | y |
+| MAGIC_SYSRQ_SERIAL | — | y |
+| MAILBOX | y | y |
+| MARVELL_10G_PHY | y | — |
+| MARVELL_PHY | y | — |
+| MD | y | — |
+| MDIO_BCM_UNIMAC | y | y |
+| MDIO_BITBANG | y | y |
+| MDIO_CAVIUM | y | — |
+| MDIO_GPIO | — | y |
+| MDIO_THUNDER | y | — |
+| MEDIA_CAMERA_SUPPORT | y | — |
+| MEDIA_CEC_SUPPORT | — | y |
+| MEDIA_CONTROLLER | y | — |
+| MEDIA_HIDE_ANCILLARY_SUBDRV | y | — |
+| MEDIA_PLATFORM_DRIVERS | y | — |
+| MEDIA_PLATFORM_SUPPORT | y | — |
+| MEDIA_SUBDRV_AUTOSELECT | y | — |
+| MEDIA_SUPPORT | y | — |
+| MEDIA_SUPPORT_FILTER | y | — |
+| MEMBARRIER | y | y |
+| MEMCG | y | y |
+| MEMFD_CREATE | y | y |
+| MEMORY | y | y |
+| MEMORY_FAILURE | — | y |
+| MEMORY_HOTPLUG | — | y |
+| MEMORY_HOTREMOVE | — | y |
+| MEMORY_ISOLATION | y | y |
+| MEMTEST | — | y |
+| MFD_CORE | y | — |
+| MFD_MAX77705 | y | — |
+| MFD_MT6360 | y | — |
+| MFD_QCOM_RPM | y | y |
+| MFD_SIMPLE_MFD_I2C | y | — |
+| MFD_SPMI_PMIC | y | y |
+| MFD_SYSCON | y | y |
+| MFD_VEXPRESS_SYSREG | y | — |
+| MFD_WCD934X | y | — |
+| MFD_WM8994 | y | — |
+| MHI_BUS | y | — |
+| MHI_BUS_PCI_GENERIC | y | — |
+| MHI_NET | y | — |
+| MHI_WWAN_CTRL | y | — |
+| MHI_WWAN_MBIM | y | — |
+| MHP_DEFAULT_ONLINE_TYPE_OFFLINE | — | y |
+| MHP_MEMMAP_ON_MEMORY | — | y |
+| MICROCHIP_PHY | y | — |
+| MIGRATION | y | y |
+| MII | y | y |
+| MISC_FILESYSTEMS | y | y |
+| MITIGATE_SPECTRE_BRANCH_HISTORY | y | y |
+| MMC | y | — |
+| MMC_ARMMMCI | y | — |
+| MMC_BLOCK | y | — |
+| MMC_CQHCI | y | — |
+| MMC_DW | y | — |
+| MMC_DW_PLTFM | y | — |
+| MMC_QCOM_DML | y | — |
+| MMC_SDHCI | y | — |
+| MMC_SDHCI_IO_ACCESSORS | y | — |
+| MMC_SDHCI_MSM | y | — |
+| MMC_SDHCI_PLTFM | y | — |
+| MMC_SPI | y | — |
+| MMC_STM32_SDMMC | y | — |
+| MMU | y | y |
+| MMU_GATHER_RCU_TABLE_FREE | y | — |
+| MMU_GATHER_TABLE_FREE | y | — |
+| MMU_LAZY_TLB_REFCOUNT | y | y |
+| MMU_NOTIFIER | y | — |
+| MM_ID | y | y |
+| MODULES_USE_ELF_RELA | y | y |
+| MOUSE_ELAN_I2C | y | — |
+| MOUSE_ELAN_I2C_I2C | y | — |
+| MOUSE_PS2 | — | y |
+| MOUSE_PS2_ALPS | — | y |
+| MOUSE_PS2_BYD | — | y |
+| MOUSE_PS2_CYPRESS | — | y |
+| MOUSE_PS2_FOCALTECH | — | y |
+| MOUSE_PS2_LOGIPS2PP | — | y |
+| MOUSE_PS2_SMBUS | — | y |
+| MOUSE_PS2_SYNAPTICS | — | y |
+| MOUSE_PS2_SYNAPTICS_SMBUS | — | y |
+| MOUSE_PS2_TRACKPOINT | — | y |
+| MPILIB | y | y |
+| MQ_IOSCHED_DEADLINE | y | y |
+| MQ_IOSCHED_KYBER | y | y |
+| MRP | y | — |
+| MSDOS_PARTITION | y | y |
+| MSM_GCC_8916 | y | — |
+| MSM_GCC_8952 | — | y |
+| MSM_GCC_8994 | y | — |
+| MSM_GCC_8996 | y | — |
+| MSM_GCC_8998 | y | — |
+| MSM_MMCC_8996 | y | — |
+| MT76_CONNAC_LIB | y | — |
+| MT76_CORE | y | — |
+| MT76_LEDS | y | — |
+| MT7921E | y | — |
+| MT7921_COMMON | y | — |
+| MT792x_LIB | y | — |
+| MULTIUSER | y | y |
+| MUTEX_SPIN_ON_OWNER | y | y |
+| MWIFIEX | y | — |
+| MWIFIEX_PCIE | y | — |
+| MWIFIEX_SDIO | y | — |
+| NAMESPACES | y | y |
+| NEED_DMA_MAP_STATE | y | y |
+| NEED_KVM_DIRTY_RING_WITH_BITMAP | y | — |
+| NEED_PER_CPU_EMBED_FIRST_CHUNK | — | y |
+| NEED_PER_CPU_PAGE_FIRST_CHUNK | — | y |
+| NEED_SG_DMA_FLAGS | y | y |
+| NEED_SG_DMA_LENGTH | y | y |
+| NEED_TASKS_RCU | y | — |
+| NET | y | y |
+| NETDEVICES | y | y |
+| NETFILTER | y | — |
+| NETFILTER_ADVANCED | y | — |
+| NETFILTER_BPF_LINK | y | — |
+| NETFILTER_CONNCOUNT | y | — |
+| NETFILTER_EGRESS | y | — |
+| NETFILTER_FAMILY_ARP | y | — |
+| NETFILTER_FAMILY_BRIDGE | y | — |
+| NETFILTER_INGRESS | y | — |
+| NETFILTER_NETLINK | y | — |
+| NETFILTER_NETLINK_ACCT | y | — |
+| NETFILTER_NETLINK_GLUE_CT | y | — |
+| NETFILTER_NETLINK_LOG | y | — |
+| NETFILTER_NETLINK_OSF | y | — |
+| NETFILTER_NETLINK_QUEUE | y | — |
+| NETFILTER_SYNPROXY | y | — |
+| NETFILTER_XTABLES | y | — |
+| NETFILTER_XTABLES_COMPAT | y | — |
+| NETFILTER_XT_CONNMARK | y | — |
+| NETFILTER_XT_MARK | y | — |
+| NETFILTER_XT_MATCH_ADDRTYPE | y | — |
+| NETFILTER_XT_MATCH_BPF | y | — |
+| NETFILTER_XT_MATCH_CGROUP | y | — |
+| NETFILTER_XT_MATCH_CLUSTER | y | — |
+| NETFILTER_XT_MATCH_COMMENT | y | — |
+| NETFILTER_XT_MATCH_CONNBYTES | y | — |
+| NETFILTER_XT_MATCH_CONNLABEL | y | — |
+| NETFILTER_XT_MATCH_CONNLIMIT | y | — |
+| NETFILTER_XT_MATCH_CONNMARK | y | — |
+| NETFILTER_XT_MATCH_CONNTRACK | y | — |
+| NETFILTER_XT_MATCH_CPU | y | — |
+| NETFILTER_XT_MATCH_DCCP | y | — |
+| NETFILTER_XT_MATCH_DEVGROUP | y | — |
+| NETFILTER_XT_MATCH_DSCP | y | — |
+| NETFILTER_XT_MATCH_ECN | y | — |
+| NETFILTER_XT_MATCH_ESP | y | — |
+| NETFILTER_XT_MATCH_HASHLIMIT | y | — |
+| NETFILTER_XT_MATCH_HELPER | y | — |
+| NETFILTER_XT_MATCH_HL | y | — |
+| NETFILTER_XT_MATCH_IPCOMP | y | — |
+| NETFILTER_XT_MATCH_IPRANGE | y | — |
+| NETFILTER_XT_MATCH_L2TP | y | — |
+| NETFILTER_XT_MATCH_LENGTH | y | — |
+| NETFILTER_XT_MATCH_LIMIT | y | — |
+| NETFILTER_XT_MATCH_MAC | y | — |
+| NETFILTER_XT_MATCH_MARK | y | — |
+| NETFILTER_XT_MATCH_MULTIPORT | y | — |
+| NETFILTER_XT_MATCH_NFACCT | y | — |
+| NETFILTER_XT_MATCH_OSF | y | — |
+| NETFILTER_XT_MATCH_OWNER | y | — |
+| NETFILTER_XT_MATCH_PHYSDEV | y | — |
+| NETFILTER_XT_MATCH_PKTTYPE | y | — |
+| NETFILTER_XT_MATCH_POLICY | y | — |
+| NETFILTER_XT_MATCH_QUOTA | y | — |
+| NETFILTER_XT_MATCH_RATEEST | y | — |
+| NETFILTER_XT_MATCH_REALM | y | — |
+| NETFILTER_XT_MATCH_RECENT | y | — |
+| NETFILTER_XT_MATCH_SCTP | y | — |
+| NETFILTER_XT_MATCH_SOCKET | y | — |
+| NETFILTER_XT_MATCH_STATE | y | — |
+| NETFILTER_XT_MATCH_STATISTIC | y | — |
+| NETFILTER_XT_MATCH_STRING | y | — |
+| NETFILTER_XT_MATCH_TCPMSS | y | — |
+| NETFILTER_XT_MATCH_TIME | y | — |
+| NETFILTER_XT_MATCH_U32 | y | — |
+| NETFILTER_XT_NAT | y | — |
+| NETFILTER_XT_TARGET_CHECKSUM | y | — |
+| NETFILTER_XT_TARGET_CT | y | — |
+| NETFILTER_XT_TARGET_LOG | y | — |
+| NETFILTER_XT_TARGET_MASQUERADE | y | — |
+| NETFILTER_XT_TARGET_NFLOG | y | — |
+| NETFILTER_XT_TARGET_RATEEST | y | — |
+| NETFILTER_XT_TARGET_REDIRECT | y | — |
+| NETFILTER_XT_TARGET_TCPMSS | y | — |
+| NETLINK_DIAG | y | — |
+| NETWORK_FILESYSTEMS | y | — |
+| NETWORK_SECMARK | y | — |
+| NET_CLS | y | — |
+| NET_CLS_CGROUP | y | — |
+| NET_CORE | y | y |
+| NET_CRC32C | y | — |
+| NET_DEVMEM | y | y |
+| NET_EGRESS | y | — |
+| NET_FAILOVER | y | y |
+| NET_FLOW_LIMIT | y | y |
+| NET_INGRESS | y | — |
+| NET_IP_TUNNEL | y | y |
+| NET_L3_MASTER_DEV | y | y |
+| NET_NS | y | y |
+| NET_PTP_CLASSIFY | y | y |
+| NET_RX_BUSY_POLL | y | y |
+| NET_SCHED | y | y |
+| NET_SCH_FIFO | y | y |
+| NET_SCH_HTB | y | y |
+| NET_SCH_MULTIQ | y | y |
+| NET_SCH_PRIO | y | y |
+| NET_SELFTESTS | y | y |
+| NET_SOCK_MSG | y | — |
+| NET_SWITCHDEV | y | y |
+| NET_UDP_TUNNEL | y | y |
+| NET_XGRESS | y | — |
+| NEW_LEDS | y | y |
+| NFC | y | — |
+| NFC_NCI | y | — |
+| NFC_S3FWRN5 | y | — |
+| NFC_S3FWRN5_I2C | y | — |
+| NFT_BRIDGE_META | y | — |
+| NFT_BRIDGE_REJECT | y | — |
+| NFT_COMPAT | y | — |
+| NFT_COMPAT_ARP | y | — |
+| NFT_CONNLIMIT | y | — |
+| NFT_CT | y | — |
+| NFT_DUP_NETDEV | y | — |
+| NFT_FIB | y | — |
+| NFT_FIB_IPV4 | y | — |
+| NFT_FIB_IPV6 | y | — |
+| NFT_FWD_NETDEV | y | — |
+| NFT_HASH | y | — |
+| NFT_LIMIT | y | — |
+| NFT_LOG | y | — |
+| NFT_MASQ | y | — |
+| NFT_NAT | y | — |
+| NFT_NUMGEN | y | — |
+| NFT_OSF | y | — |
+| NFT_QUOTA | y | — |
+| NFT_REDIR | y | — |
+| NFT_REJECT | y | — |
+| NFT_REJECT_INET | y | — |
+| NFT_REJECT_IPV4 | y | — |
+| NFT_REJECT_IPV6 | y | — |
+| NFT_REJECT_NETDEV | y | — |
+| NFT_SOCKET | y | — |
+| NFT_SYNPROXY | y | — |
+| NFT_TPROXY | y | — |
+| NFT_TUNNEL | y | — |
+| NF_CONNTRACK | y | — |
+| NF_CONNTRACK_BRIDGE | y | — |
+| NF_CONNTRACK_EVENTS | y | — |
+| NF_CONNTRACK_LABELS | y | — |
+| NF_CONNTRACK_MARK | y | — |
+| NF_CONNTRACK_TIMEOUT | y | — |
+| NF_CONNTRACK_TIMESTAMP | y | — |
+| NF_CONNTRACK_ZONES | y | — |
+| NF_CT_NETLINK | y | — |
+| NF_CT_PROTO_SCTP | y | — |
+| NF_DEFRAG_IPV4 | y | — |
+| NF_DEFRAG_IPV6 | y | — |
+| NF_DUP_NETDEV | y | — |
+| NF_LOG_IPV6 | y | — |
+| NF_LOG_SYSLOG | y | — |
+| NF_NAT | y | — |
+| NF_NAT_MASQUERADE | y | — |
+| NF_NAT_REDIRECT | y | — |
+| NF_REJECT_IPV4 | y | — |
+| NF_REJECT_IPV6 | y | — |
+| NF_SOCKET_IPV4 | y | — |
+| NF_SOCKET_IPV6 | y | — |
+| NF_TABLES | y | — |
+| NF_TABLES_ARP | y | — |
+| NF_TABLES_BRIDGE | y | — |
+| NF_TABLES_INET | y | — |
+| NF_TABLES_IPV4 | y | — |
+| NF_TABLES_IPV6 | y | — |
+| NF_TABLES_NETDEV | y | — |
+| NF_TPROXY_IPV4 | y | — |
+| NF_TPROXY_IPV6 | y | — |
+| NLATTR | y | y |
+| NLS | y | y |
+| NLS_ASCII | — | y |
+| NLS_CODEPAGE_437 | y | y |
+| NLS_ISO8859_1 | y | y |
+| NLS_UTF8 | y | y |
+| NO_HZ_COMMON | y | y |
+| NO_HZ_FULL | y | — |
+| NO_HZ_IDLE | — | y |
+| NO_IOPORT_MAP | — | y |
+| NUMA | — | y |
+| NUMA_BALANCING | — | y |
+| NUMA_BALANCING_DEFAULT_ENABLED | — | y |
+| NUMA_KEEP_MEMINFO | — | y |
+| NUMA_MEMBLKS | — | y |
+| NUMA_MIGRATION | — | y |
+| NVIDIA_CARMEL_CNP_ERRATUM | y | — |
+| NVIDIA_OLYMPUS_1027_ERRATUM | — | y |
+| NVMEM | y | y |
+| NVMEM_LAYOUTS | y | y |
+| NVMEM_QCOM_QFPROM | y | y |
+| NVMEM_SPMI_SDAM | y | — |
+| NVMEM_SYSFS | y | y |
+| NXP_IMX8QM_ERRATUM_ERR050104 | — | y |
+| OF | y | y |
+| OF_ADDRESS | y | y |
+| OF_DYNAMIC | y | y |
+| OF_EARLY_FLATTREE | y | y |
+| OF_FLATTREE | y | y |
+| OF_GPIO | y | y |
+| OF_IOMMU | y | y |
+| OF_IRQ | y | y |
+| OF_KOBJ | y | y |
+| OF_MDIO | y | y |
+| OF_NUMA | — | y |
+| OF_OVERLAY | — | y |
+| OF_RESERVED_MEM | y | y |
+| OF_RESOLVE | — | y |
+| OID_REGISTRY | y | y |
+| OLD_SIGSUSPEND3 | y | y |
+| OPENSSL_SUPPORTS_ML_DSA | y | y |
+| OPTEE | y | y |
+| OPTEE_STATIC_PROTMEM_POOL | y | — |
+| OVERLAY_FS | y | y |
+| OVERLAY_FS_REDIRECT_ALWAYS_FOLLOW | y | y |
+| PACKET | y | y |
+| PACKET_DIAG | y | y |
+| PACKING | y | y |
+| PADATA | y | y |
+| PAGE_COUNTER | y | y |
+| PAGE_IDLE_FLAG | y | — |
+| PAGE_MAPCOUNT | y | y |
+| PAGE_POOL | y | y |
+| PAGE_POOL_STATS | y | y |
+| PAGE_REPORTING | y | y |
+| PAGE_SIZE_4KB | y | y |
+| PAGE_SIZE_LESS_THAN_256KB | y | y |
+| PAGE_SIZE_LESS_THAN_64KB | y | y |
+| PARAVIRT | y | — |
+| PCI | y | — |
+| PCIEASPM | y | — |
+| PCIEASPM_DEFAULT | y | — |
+| PCIEPORTBUS | y | — |
+| PCIE_DW | y | — |
+| PCIE_DW_HOST | y | — |
+| PCIE_PME | y | — |
+| PCIE_QCOM | y | — |
+| PCIE_QCOM_COMMON | y | — |
+| PCI_ATS | y | — |
+| PCI_DOMAINS | y | — |
+| PCI_DOMAINS_GENERIC | y | — |
+| PCI_ECAM | y | — |
+| PCI_ENDPOINT | y | — |
+| PCI_ENDPOINT_CONFIGFS | y | — |
+| PCI_ENDPOINT_TEST | y | — |
+| PCI_EPF_TEST | y | — |
+| PCI_HOST_COMMON | y | — |
+| PCI_HOST_GENERIC | y | — |
+| PCI_IOV | y | — |
+| PCI_MESON | y | — |
+| PCI_MSI | y | — |
+| PCI_PWRCTRL | y | — |
+| PCI_PWRCTRL_GENERIC | y | — |
+| PCI_PWRCTRL_PWRSEQ | y | — |
+| PCI_PWRCTRL_TC9563 | y | — |
+| PCI_QUIRKS | y | — |
+| PCI_SYSCALL | y | — |
+| PCPU_DEV_REFCNT | y | y |
+| PERF_EVENTS | y | y |
+| PERSISTENT_KEYRINGS | y | — |
+| PER_VMA_LOCK | y | — |
+| PGTABLE_HAS_HUGE_LEAVES | y | y |
+| PHYLIB | y | y |
+| PHYLIB_LEDS | y | y |
+| PHYLINK | y | — |
+| PHYS_ADDR_T_64BIT | y | y |
+| PHY_CADENCE_SIERRA | y | — |
+| PHY_CADENCE_TORRENT | y | — |
+| PHY_PACKAGE | y | — |
+| PHY_QCOM_EDP | y | — |
+| PHY_QCOM_PCIE2 | y | — |
+| PHY_QCOM_QMP | y | y |
+| PHY_QCOM_QMP_COMBO | y | y |
+| PHY_QCOM_QMP_PCIE | y | — |
+| PHY_QCOM_QMP_PCIE_8996 | y | — |
+| PHY_QCOM_QMP_UFS | y | — |
+| PHY_QCOM_QMP_USB | y | y |
+| PHY_QCOM_QUSB2 | y | y |
+| PHY_QCOM_USB_HS | y | y |
+| PHY_QCOM_USB_HS_28NM | y | — |
+| PHY_QCOM_USB_SNPS_FEMTO_V2 | y | y |
+| PHY_QCOM_USB_SS | y | y |
+| PID_NS | y | y |
+| PINCONF | y | y |
+| PINCTRL | y | y |
+| PINCTRL_IPQ6018 | y | — |
+| PINCTRL_IPQ8074 | y | — |
+| PINCTRL_IPQ9650 | — | y |
+| PINCTRL_LPASS_LPI | y | — |
+| PINCTRL_MAILI | — | y |
+| PINCTRL_MSM | y | y |
+| PINCTRL_MSM8916 | y | — |
+| PINCTRL_MSM8952 | — | y |
+| PINCTRL_MSM8953 | y | — |
+| PINCTRL_MSM8976 | y | — |
+| PINCTRL_MSM8994 | y | — |
+| PINCTRL_MSM8996 | y | — |
+| PINCTRL_MSM8998 | y | — |
+| PINCTRL_NORD | — | y |
+| PINCTRL_QCM2290 | y | — |
+| PINCTRL_QCOM_SPMI_PMIC | y | y |
+| PINCTRL_QCS404 | y | — |
+| PINCTRL_SA8775P | y | — |
+| PINCTRL_SC7180 | y | — |
+| PINCTRL_SC7280 | y | — |
+| PINCTRL_SDM845 | y | y |
+| PINCTRL_SHIKRA | — | y |
+| PINCTRL_SINGLE | y | y |
+| PINCTRL_SM6115 | y | — |
+| PINCTRL_SM8150 | y | — |
+| PINCTRL_SM8250 | y | — |
+| PINCTRL_SM8250_LPASS_LPI | y | — |
+| PINCTRL_SM8350 | y | — |
+| PINCTRL_SM8450 | y | — |
+| PINCTRL_SM8550 | y | — |
+| PINMUX | y | y |
+| PKCS7_MESSAGE_PARSER | y | y |
+| PKCS8_PRIVATE_KEY_PARSER | y | — |
+| PLATFORM_MHU | y | y |
+| PM | y | y |
+| PM8916_WATCHDOG | y | — |
+| PM_ADVANCED_DEBUG | y | — |
+| PM_AUTOSLEEP | y | y |
+| PM_CLK | y | y |
+| PM_DEBUG | y | — |
+| PM_DEVFREQ | y | y |
+| PM_DEVFREQ_EVENT | y | y |
+| PM_GENERIC_DOMAINS | y | y |
+| PM_GENERIC_DOMAINS_OF | y | y |
+| PM_GENERIC_DOMAINS_SLEEP | y | y |
+| PM_OPP | y | y |
+| PM_SLEEP | y | y |
+| PM_SLEEP_DEBUG | y | — |
+| PM_SLEEP_SMP | y | y |
+| PM_WAKELOCKS | y | y |
+| PM_WAKELOCKS_GC | y | y |
+| POSIX_CPU_TIMERS_TASK_WORK | y | y |
+| POSIX_MQUEUE | y | y |
+| POSIX_MQUEUE_SYSCTL | y | y |
+| POSIX_TIMERS | y | y |
+| POWERCAP | y | — |
+| POWER_RESET | y | y |
+| POWER_RESET_GPIO | — | y |
+| POWER_RESET_GPIO_RESTART | — | y |
+| POWER_RESET_MSM | y | y |
+| POWER_RESET_QCOM_PON | y | y |
+| POWER_RESET_SYSCON_POWEROFF | — | y |
+| POWER_SEQUENCING | y | y |
+| POWER_SEQUENCING_QCOM_WCN | y | — |
+| POWER_SUPPLY | y | y |
+| POWER_SUPPLY_HWMON | y | y |
+| PPS | y | y |
+| PREEMPT | — | y |
+| PREEMPTION | y | y |
+| PREEMPT_BUILD | y | y |
+| PREEMPT_COUNT | y | y |
+| PREEMPT_LAZY | y | — |
+| PREEMPT_NOTIFIERS | y | — |
+| PREEMPT_RCU | — | y |
+| PREVENT_FIRMWARE_BUILD | y | y |
+| PRINTK | y | y |
+| PRINTK_TIME | y | y |
+| PROC_CHILDREN | y | y |
+| PROC_EVENTS | y | — |
+| PROC_FS | y | y |
+| PROC_MEM_FORCE_PTRACE | y | y |
+| PROC_PAGE_MONITOR | y | y |
+| PROC_SYSCTL | y | — |
+| PROC_VMCORE | — | y |
+| PROFILING | — | y |
+| PSI | y | y |
+| PSTORE | y | y |
+| PSTORE_COMPRESS | y | y |
+| PSTORE_CONSOLE | y | y |
+| PSTORE_PMSG | y | y |
+| PSTORE_RAM | y | y |
+| PTDUMP | — | y |
+| PTP_1588_CLOCK | y | y |
+| PTP_1588_CLOCK_KVM | y | — |
+| PTP_1588_CLOCK_OPTIONAL | y | y |
+| PTP_1588_CLOCK_VMCLOCK | y | — |
+| PT_RECLAIM | y | y |
+| PWM | y | y |
+| PWM_CLK | y | — |
+| PWRSEQ_EMMC | y | — |
+| PWRSEQ_SIMPLE | y | — |
+| QCOM_A53PLL | y | — |
+| QCOM_AOSS_QMP | y | y |
+| QCOM_APCS_IPC | y | y |
+| QCOM_APR | y | y |
+| QCOM_BAM_DMA | y | y |
+| QCOM_CLK_APCC_MSM8996 | y | — |
+| QCOM_CLK_APCS_MSM8916 | y | — |
+| QCOM_CLK_RPMH | y | y |
+| QCOM_CLK_SMD_RPM | y | y |
+| QCOM_COINCELL | y | — |
+| QCOM_COMMAND_DB | y | y |
+| QCOM_CPR | y | y |
+| QCOM_EBI2 | y | y |
+| QCOM_FALKOR_ERRATUM_1003 | y | y |
+| QCOM_FALKOR_ERRATUM_1009 | y | y |
+| QCOM_FALKOR_ERRATUM_E1041 | y | y |
+| QCOM_FASTRPC | y | — |
+| QCOM_GDSC | y | y |
+| QCOM_GENI_SE | y | y |
+| QCOM_GPI_DMA | y | y |
+| QCOM_GSBI | y | — |
+| QCOM_HFPLL | y | y |
+| QCOM_HIDMA | y | y |
+| QCOM_HIDMA_MGMT | y | y |
+| QCOM_ICC_BWMON | y | — |
+| QCOM_IOMMU | y | y |
+| QCOM_IPA | y | — |
+| QCOM_IPCC | y | y |
+| QCOM_KRYO_L2_ACCESSORS | y | — |
+| QCOM_LLCC | y | y |
+| QCOM_LMH | y | — |
+| QCOM_MDT_LOADER | y | y |
+| QCOM_MPM | — | y |
+| QCOM_NET_PHYLIB | y | — |
+| QCOM_OCMEM | y | y |
+| QCOM_PAS | — | y |
+| QCOM_PDC | y | y |
+| QCOM_PDR_HELPERS | y | y |
+| QCOM_PDR_MSG | y | y |
+| QCOM_PD_MAPPER | — | y |
+| QCOM_PIL_INFO | y | y |
+| QCOM_PMIC_GLINK | y | — |
+| QCOM_Q6V5_ADSP | y | y |
+| QCOM_Q6V5_COMMON | y | y |
+| QCOM_Q6V5_MSS | y | y |
+| QCOM_Q6V5_PAS | y | y |
+| QCOM_QDF2400_ERRATUM_0065 | y | y |
+| QCOM_QMI_HELPERS | y | y |
+| QCOM_QMI_TMD | — | y |
+| QCOM_QSEECOM | — | y |
+| QCOM_QSEECOM_UEFISECAPP | — | y |
+| QCOM_RMTFS_MEM | y | y |
+| QCOM_RPMH | y | y |
+| QCOM_RPMHPD | y | y |
+| QCOM_RPMPD | y | y |
+| QCOM_RPROC_COMMON | y | y |
+| QCOM_SCM | y | y |
+| QCOM_SMD_RPM | y | y |
+| QCOM_SMEM | y | y |
+| QCOM_SMEM_STATE | y | y |
+| QCOM_SMP2P | y | y |
+| QCOM_SMSM | y | y |
+| QCOM_SOC | — | y |
+| QCOM_SOCINFO | y | y |
+| QCOM_SPM | y | — |
+| QCOM_SPMI_ADC5 | y | y |
+| QCOM_SPMI_ADC_TM5 | y | y |
+| QCOM_SPMI_RRADC | y | y |
+| QCOM_SPMI_TEMP_ALARM | y | y |
+| QCOM_SPMI_VADC | y | y |
+| QCOM_STATS | y | — |
+| QCOM_SYSMON | y | y |
+| QCOM_TSENS | y | y |
+| QCOM_TZMEM | y | y |
+| QCOM_TZMEM_MODE_GENERIC | y | — |
+| QCOM_TZMEM_MODE_SHMBRIDGE | — | y |
+| QCOM_UBWC_CONFIG | y | y |
+| QCOM_VADC_COMMON | y | y |
+| QCOM_WCNSS_CTRL | y | — |
+| QCOM_WCNSS_PIL | y | — |
+| QCOM_WDT | y | y |
+| QCS_GCC_404 | y | — |
+| QFMT_V2 | y | y |
+| QRTR | y | y |
+| QRTR_MHI | y | — |
+| QRTR_SMD | y | y |
+| QRTR_TUN | y | — |
+| QUEUED_RWLOCKS | y | y |
+| QUEUED_SPINLOCKS | y | y |
+| QUOTA | y | y |
+| QUOTACTL | y | y |
+| QUOTA_TREE | y | y |
+| RAID6_PQ | y | — |
+| RAID_ATTRS | y | — |
+| RANDOMIZE_BASE | y | y |
+| RANDOMIZE_KSTACK_OFFSET | y | y |
+| RANDOMIZE_MODULE_REGION_FULL | y | y |
+| RANDSTRUCT_NONE | y | y |
+| RAS | — | y |
+| RATIONAL | y | y |
+| RCU_DEFER | — | y |
+| RCU_LAZY | y | — |
+| RCU_NEED_SEGCBLIST | y | y |
+| RCU_NOCB_CPU | y | — |
+| RCU_STALL_COMMON | y | y |
+| RCU_TRACE | y | — |
+| RD_BZIP2 | y | y |
+| RD_GZIP | y | y |
+| RD_LZ4 | y | y |
+| RD_LZMA | y | y |
+| RD_LZO | y | y |
+| RD_XZ | y | y |
+| RD_ZSTD | y | y |
+| REALTEK_PHY | y | — |
+| REBOOT_MODE | y | y |
+| REED_SOLOMON | y | y |
+| REED_SOLOMON_DEC8 | y | y |
+| REED_SOLOMON_ENC8 | y | y |
+| REGMAP | y | y |
+| REGMAP_I2C | y | y |
+| REGMAP_IRQ | y | — |
+| REGMAP_MMIO | y | y |
+| REGMAP_SLIMBUS | y | — |
+| REGMAP_SOUNDWIRE | y | — |
+| REGMAP_SPI | y | — |
+| REGMAP_SPMI | y | y |
+| REGULATOR | y | y |
+| REGULATOR_ARM_SCMI | — | y |
+| REGULATOR_FIXED_VOLTAGE | y | y |
+| REGULATOR_GPIO | y | y |
+| REGULATOR_MT6315 | y | — |
+| REGULATOR_MT6360 | y | — |
+| REGULATOR_PWM | y | y |
+| REGULATOR_QCOM_LABIBB | y | y |
+| REGULATOR_QCOM_REFGEN | y | y |
+| REGULATOR_QCOM_RPMH | y | y |
+| REGULATOR_QCOM_SMD_RPM | y | y |
+| REGULATOR_QCOM_SPMI | y | y |
+| REGULATOR_QCOM_USB_VBUS | — | y |
+| RELAY | y | y |
+| RELOCATABLE | y | y |
+| RELR | y | y |
+| REMOTEPROC | y | y |
+| REMOTEPROC_CDEV | y | y |
+| RENESAS_ERRATUM_GEN4GICITS1 | — | y |
+| RESET_CONTROLLER | y | y |
+| RESET_QCOM_AOSS | y | y |
+| RESET_QCOM_PDC | y | — |
+| RESET_SCMI | y | y |
+| RFKILL | y | y |
+| RFKILL_INPUT | y | y |
+| RFKILL_LEDS | y | y |
+| RFS_ACCEL | y | y |
+| RMI4_2D_SENSOR | y | y |
+| RMI4_CORE | y | y |
+| RMI4_F03 | y | y |
+| RMI4_F03_SERIO | y | y |
+| RMI4_F11 | y | y |
+| RMI4_F12 | y | y |
+| RMI4_F30 | y | y |
+| RMI4_F3A | y | y |
+| RMI4_F55 | y | — |
+| RMI4_I2C | y | y |
+| ROCKCHIP_ERRATUM_3568002 | y | — |
+| ROCKCHIP_ERRATUM_3588001 | y | — |
+| ROCKCHIP_PHY | y | — |
+| RPMSG | y | y |
+| RPMSG_CHAR | y | — |
+| RPMSG_CTRL | y | — |
+| RPMSG_NS | — | y |
+| RPMSG_QCOM_GLINK | y | y |
+| RPMSG_QCOM_GLINK_RPM | y | y |
+| RPMSG_QCOM_GLINK_SMEM | y | y |
+| RPMSG_QCOM_SMD | y | y |
+| RPS | y | y |
+| RSEQ | y | y |
+| RTC_CLASS | y | y |
+| RTC_DRV_PCF85063 | y | — |
+| RTC_DRV_PM8XXX | y | y |
+| RTC_HCTOSYS | y | y |
+| RTC_I2C_AND_SPI | y | y |
+| RTC_INTF_DEV | y | y |
+| RTC_INTF_PROC | y | y |
+| RTC_INTF_SYSFS | y | y |
+| RTC_LIB | y | y |
+| RTC_NVMEM | y | y |
+| RTC_SYSTOHC | y | y |
+| RTL_CARDS | y | — |
+| RT_MUTEXES | y | y |
+| RUNTIME_TESTING_MENU | — | y |
+| RUSTC_HAS_FILE_AS_C_STR | — | y |
+| RUSTC_HAS_FILE_WITH_NUL | — | y |
+| RUSTC_HAS_SUSPICIOUS_RUNTIME_SYMBOL_DEFINITIONS | — | y |
+| RUSTC_HAS_UNNECESSARY_TRANSMUTES | — | y |
+| RUSTC_SUPPORTS_ARM64 | y | — |
+| RWSEM_SPIN_ON_OWNER | y | y |
+| SA_GCC_8775P | y | — |
+| SBITMAP | y | y |
+| SCHED_AUTOGROUP | y | y |
+| SCHED_CACHE | — | y |
+| SCHED_CLUSTER | y | y |
+| SCHED_CORE | y | — |
+| SCHED_HRTICK | y | y |
+| SCHED_HW_PRESSURE | y | y |
+| SCHED_INFO | y | — |
+| SCHED_MC | y | y |
+| SCHED_MM_CID | y | y |
+| SCHED_SMT | y | — |
+| SCREEN_INFO | — | y |
+| SCSI | y | — |
+| SCSI_COMMON | y | — |
+| SCSI_DMA | y | — |
+| SCSI_LOWLEVEL | y | — |
+| SCSI_MOD | y | y |
+| SCSI_SAS_ATTRS | y | — |
+| SCSI_SAS_HOST_SMP | y | — |
+| SCSI_SAS_LIBSAS | y | — |
+| SCSI_SCAN_ASYNC | y | — |
+| SCSI_UFSHCD | y | — |
+| SCSI_UFSHCD_PLATFORM | y | — |
+| SCSI_UFS_BSG | y | — |
+| SCSI_UFS_QCOM | y | — |
+| SC_DISPCC_8280XP | y | — |
+| SC_GCC_7180 | y | y |
+| SC_GCC_7280 | y | — |
+| SC_GCC_8280XP | y | — |
+| SC_GPUCC_7180 | — | y |
+| SDM_CAMCC_845 | y | — |
+| SDM_DISPCC_845 | y | y |
+| SDM_GCC_845 | y | y |
+| SDM_GPUCC_845 | y | y |
+| SDM_LPASSCC_845 | y | — |
+| SDM_VIDEOCC_845 | y | — |
+| SECCOMP | y | y |
+| SECCOMP_FILTER | y | y |
+| SECRETMEM | y | y |
+| SECTION_MISMATCH_WARN_ONLY | y | y |
+| SECURITY | y | y |
+| SECURITYFS | y | y |
+| SECURITY_APPARMOR | y | y |
+| SECURITY_APPARMOR_COMPRESSED_POLICY | — | y |
+| SECURITY_APPARMOR_EXPORT_BINARY | y | y |
+| SECURITY_APPARMOR_HASH | y | y |
+| SECURITY_APPARMOR_HASH_DEFAULT | y | y |
+| SECURITY_APPARMOR_INTROSPECT_POLICY | y | y |
+| SECURITY_APPARMOR_PARANOID_LOAD | y | y |
+| SECURITY_DMESG_RESTRICT | — | y |
+| SECURITY_LANDLOCK | y | y |
+| SECURITY_LANDLOCK_LOG | — | y |
+| SECURITY_NETWORK | y | y |
+| SECURITY_PATH | y | y |
+| SECURITY_SELINUX | y | — |
+| SECURITY_SELINUX_AVC_STATS | y | — |
+| SECURITY_SELINUX_BOOTPARAM | y | — |
+| SECURITY_SELINUX_DEVELOP | y | — |
+| SECURITY_YAMA | y | y |
+| SENSORS_ARM_SCMI | y | y |
+| SENSORS_JC42 | y | — |
+| SENSORS_LM75 | y | — |
+| SERIAL_8250 | y | y |
+| SERIAL_8250_16550A_VARIANTS | y | y |
+| SERIAL_8250_CONSOLE | y | y |
+| SERIAL_8250_DMA | y | y |
+| SERIAL_8250_DW | y | y |
+| SERIAL_8250_DWLIB | y | y |
+| SERIAL_8250_EXAR | y | — |
+| SERIAL_8250_EXTENDED | y | y |
+| SERIAL_8250_FSL | y | y |
+| SERIAL_8250_PCI | y | — |
+| SERIAL_8250_PCILIB | y | — |
+| SERIAL_8250_PERICOM | y | — |
+| SERIAL_8250_SHARE_IRQ | y | y |
+| SERIAL_AMBA_PL011 | y | y |
+| SERIAL_AMBA_PL011_CONSOLE | y | y |
+| SERIAL_CORE | y | y |
+| SERIAL_CORE_CONSOLE | y | y |
+| SERIAL_DEV_BUS | y | y |
+| SERIAL_DEV_CTRL_TTYPORT | y | y |
+| SERIAL_EARLYCON | y | y |
+| SERIAL_MCTRL_GPIO | y | y |
+| SERIAL_MSM | y | y |
+| SERIAL_MSM_CONSOLE | y | y |
+| SERIAL_OF_PLATFORM | y | y |
+| SERIAL_QCOM_GENI | y | y |
+| SERIAL_QCOM_GENI_CONSOLE | y | y |
+| SERIO | y | y |
+| SERIO_AMBAKMI | y | y |
+| SERIO_LIBPS2 | y | y |
+| SGL_ALLOC | y | y |
+| SG_POOL | y | y |
+| SHADOW_CALL_STACK | — | y |
+| SHMEM | y | y |
+| SIGNALFD | y | y |
+| SKB_EXTENSIONS | y | — |
+| SLAB_BUCKETS | y | — |
+| SLAB_FREELIST_HARDENED | y | — |
+| SLAB_FREELIST_RANDOM | y | — |
+| SLAB_MERGE_DEFAULT | y | y |
+| SLAB_OBJ_EXT | y | y |
+| SLIMBUS | y | y |
+| SLIM_QCOM_NGD_CTRL | y | y |
+| SLUB | y | y |
+| SLUB_DEBUG | y | y |
+| SMP | y | y |
+| SMSC_PHY | y | — |
+| SM_CAMCC_7150 | — | y |
+| SM_CAMCC_8250 | y | — |
+| SM_DISPCC_7150 | — | y |
+| SM_DISPCC_8250 | y | — |
+| SM_DISPCC_8450 | y | — |
+| SM_DISPCC_8550 | y | — |
+| SM_GCC_6115 | y | — |
+| SM_GCC_7150 | — | y |
+| SM_GCC_8150 | y | — |
+| SM_GCC_8250 | y | — |
+| SM_GCC_8350 | y | — |
+| SM_GCC_8450 | y | — |
+| SM_GCC_8550 | y | — |
+| SM_GPUCC_8150 | y | — |
+| SM_GPUCC_8250 | y | — |
+| SM_TCSRCC_8550 | y | — |
+| SM_VIDEOCC_7150 | — | y |
+| SM_VIDEOCC_8250 | y | — |
+| SND | y | — |
+| SND_ALOOP | y | — |
+| SND_AUDIO_GRAPH_CARD2 | y | — |
+| SND_COMPRESS_OFFLOAD | y | — |
+| SND_CTL_FAST_LOOKUP | y | — |
+| SND_DRIVERS | y | — |
+| SND_DYNAMIC_MINORS | y | — |
+| SND_JACK | y | — |
+| SND_JACK_INPUT_DEV | y | — |
+| SND_PCI | y | — |
+| SND_PCM | y | — |
+| SND_PCM_ELD | y | — |
+| SND_PCM_IEC958 | y | — |
+| SND_PCM_TIMER | y | — |
+| SND_PROC_FS | y | — |
+| SND_SIMPLE_CARD_UTILS | y | — |
+| SND_SOC | y | — |
+| SND_SOC_APQ8016_SBC | y | — |
+| SND_SOC_BT_SCO | y | — |
+| SND_SOC_COMPRESS | y | — |
+| SND_SOC_CS35L36 | y | — |
+| SND_SOC_DMIC | y | — |
+| SND_SOC_FSL_ESAI | y | — |
+| SND_SOC_FSL_SSI | y | — |
+| SND_SOC_HDMI_CODEC | y | — |
+| SND_SOC_I2C_AND_SPI | y | — |
+| SND_SOC_IMX_AUDMUX | y | — |
+| SND_SOC_LPASS_APQ8016 | y | — |
+| SND_SOC_LPASS_CPU | y | — |
+| SND_SOC_LPASS_MACRO_COMMON | y | — |
+| SND_SOC_LPASS_PLATFORM | y | — |
+| SND_SOC_LPASS_RX_MACRO | y | — |
+| SND_SOC_LPASS_TX_MACRO | y | — |
+| SND_SOC_LPASS_VA_MACRO | y | — |
+| SND_SOC_LPASS_WSA_MACRO | y | — |
+| SND_SOC_MAX98512 | y | — |
+| SND_SOC_MAX98927 | y | — |
+| SND_SOC_MSM8916_WCD_ANALOG | y | — |
+| SND_SOC_MSM8916_WCD_DIGITAL | y | — |
+| SND_SOC_MSM8996 | y | — |
+| SND_SOC_MT6358 | y | — |
+| SND_SOC_NAU8822 | y | — |
+| SND_SOC_QCOM | y | — |
+| SND_SOC_QCOM_COMMON | y | — |
+| SND_SOC_QCOM_SDW | y | — |
+| SND_SOC_QDSP6 | y | — |
+| SND_SOC_QDSP6_ADM | y | — |
+| SND_SOC_QDSP6_AFE | y | — |
+| SND_SOC_QDSP6_AFE_CLOCKS | y | — |
+| SND_SOC_QDSP6_AFE_DAI | y | — |
+| SND_SOC_QDSP6_APM | y | — |
+| SND_SOC_QDSP6_APM_DAI | y | — |
+| SND_SOC_QDSP6_APM_LPASS_DAI | y | — |
+| SND_SOC_QDSP6_ASM | y | — |
+| SND_SOC_QDSP6_ASM_DAI | y | — |
+| SND_SOC_QDSP6_COMMON | y | — |
+| SND_SOC_QDSP6_CORE | y | — |
+| SND_SOC_QDSP6_PRM | y | — |
+| SND_SOC_QDSP6_PRM_LPASS_CLOCKS | y | — |
+| SND_SOC_QDSP6_Q6VOICE | y | — |
+| SND_SOC_QDSP6_Q6VOICE_DAI | y | — |
+| SND_SOC_QDSP6_ROUTING | y | — |
+| SND_SOC_RL6231 | y | — |
+| SND_SOC_RT5640 | y | — |
+| SND_SOC_RT5663 | y | — |
+| SND_SOC_SDCA_OPTIONAL | y | — |
+| SND_SOC_SDM845 | y | — |
+| SND_SOC_SGTL5000 | y | — |
+| SND_SOC_SIMPLE_MUX | y | — |
+| SND_SOC_SM8250 | y | — |
+| SND_SOC_SPDIF | y | — |
+| SND_SOC_TAS2552 | y | — |
+| SND_SOC_TAS2557 | y | — |
+| SND_SOC_TAS2559 | y | — |
+| SND_SOC_TFA989X | y | — |
+| SND_SOC_TFA98XX | y | — |
+| SND_SOC_TLV320AIC31XX | y | — |
+| SND_SOC_TLV320AIC32X4 | y | — |
+| SND_SOC_TLV320AIC32X4_I2C | y | — |
+| SND_SOC_TOPOLOGY | y | — |
+| SND_SOC_TS3A227E | y | — |
+| SND_SOC_WCD9335 | y | — |
+| SND_SOC_WCD934X | y | — |
+| SND_SOC_WCD_CLASSH | y | — |
+| SND_SOC_WCD_COMMON | y | — |
+| SND_SOC_WCD_MBHC | y | — |
+| SND_SOC_WM8524 | y | — |
+| SND_SOC_WM8978 | y | — |
+| SND_SOC_WSA881X | y | — |
+| SND_SPI | y | — |
+| SND_SUPPORT_OLD_API | y | — |
+| SND_TIMER | y | — |
+| SND_USB | y | — |
+| SND_VERBOSE_PROCFS | y | — |
+| SOCK_CGROUP_DATA | y | y |
+| SOCK_RX_QUEUE_MAPPING | y | y |
+| SOC_BUS | y | y |
+| SOC_TI | y | y |
+| SOFTIRQ_ON_OWN_STACK | y | y |
+| SONY_FF | y | — |
+| SOUND | y | — |
+| SOUNDWIRE | y | — |
+| SOUNDWIRE_QCOM | y | — |
+| SPARSEMEM | y | y |
+| SPARSEMEM_EXTREME | y | y |
+| SPARSEMEM_VMEMMAP | y | y |
+| SPARSEMEM_VMEMMAP_ENABLE | y | y |
+| SPARSE_IRQ | y | y |
+| SPI | y | y |
+| SPI_DYNAMIC | y | y |
+| SPI_MASTER | y | y |
+| SPI_MEM | y | y |
+| SPI_QCOM_GENI | y | y |
+| SPI_QCOM_QSPI | y | — |
+| SPI_QUP | y | y |
+| SPI_SPIDEV | y | — |
+| SPLIT_PMD_PTLOCKS | y | y |
+| SPLIT_PTE_PTLOCKS | y | y |
+| SPMI | y | y |
+| SPMI_MSM_PMIC_ARB | y | y |
+| SQUASHFS | y | — |
+| SQUASHFS_COMPILE_DECOMP_SINGLE | y | — |
+| SQUASHFS_DECOMP_SINGLE | y | — |
+| SQUASHFS_FILE_DIRECT | y | — |
+| SQUASHFS_LZ4 | y | — |
+| SQUASHFS_LZO | y | — |
+| SQUASHFS_XATTR | y | — |
+| SQUASHFS_XZ | y | — |
+| SQUASHFS_ZLIB | y | — |
+| SQUASHFS_ZSTD | y | — |
+| SSB_POSSIBLE | y | y |
+| STACKDEPOT | y | y |
+| STACKPROTECTOR | y | y |
+| STACKPROTECTOR_PER_TASK | y | y |
+| STACKPROTECTOR_STRONG | y | y |
+| STACKTRACE | y | y |
+| STACKTRACE_SUPPORT | y | y |
+| STAGING | y | — |
+| STAGING_MEDIA | y | — |
+| STANDALONE | — | y |
+| STM | y | — |
+| STP | y | — |
+| STRICT_DEVMEM | y | y |
+| STRICT_KERNEL_RWX | y | y |
+| STRIP_ASM_SYMS | y | — |
+| SUSPEND | y | y |
+| SUSPEND_FREEZER | y | y |
+| SWAP | y | y |
+| SWIOTLB | y | y |
+| SWPHY | y | y |
+| SYMBOLIC_ERRNAME | y | y |
+| SYNC_FILE | y | y |
+| SYN_COOKIES | y | y |
+| SYSCON_REBOOT_MODE | y | y |
+| SYSCTL | y | y |
+| SYSCTL_EXCEPTION_TRACE | y | y |
+| SYSFB | — | y |
+| SYSFB_SIMPLEFB | — | y |
+| SYSFS | y | y |
+| SYSFS_SYSCALL | y | — |
+| SYSTEM_DATA_VERIFICATION | y | — |
+| SYSTEM_TRUSTED_KEYRING | y | y |
+| SYSVIPC | y | y |
+| SYSVIPC_COMPAT | y | y |
+| SYSVIPC_SYSCTL | y | y |
+| TAP | y | — |
+| TASKSTATS | y | y |
+| TASKS_RCU | y | — |
+| TASKS_RCU_GENERIC | y | — |
+| TASKS_TRACE_RCU | y | — |
+| TASK_DELAY_ACCT | y | — |
+| TASK_IO_ACCOUNTING | y | y |
+| TASK_XACCT | y | y |
+| TCP_CONG_ADVANCED | y | y |
+| TCP_CONG_BIC | y | — |
+| TCP_CONG_CUBIC | y | y |
+| TCP_CONG_HTCP | y | — |
+| TCP_CONG_WESTWOOD | y | y |
+| TEE | y | y |
+| TEE_DMABUF_HEAPS | y | — |
+| TEXTSEARCH | y | — |
+| TEXTSEARCH_BM | y | — |
+| TEXTSEARCH_FSM | y | — |
+| TEXTSEARCH_KMP | y | — |
+| THERMAL | y | y |
+| THERMAL_DEFAULT_GOV_STEP_WISE | y | y |
+| THERMAL_EMULATION | y | y |
+| THERMAL_GOV_POWER_ALLOCATOR | y | y |
+| THERMAL_GOV_STEP_WISE | y | y |
+| THERMAL_HWMON | y | y |
+| THERMAL_OF | y | y |
+| THP_SWAP | y | y |
+| THREAD_INFO_IN_TASK | y | y |
+| THUMB2_COMPAT_VDSO | — | y |
+| TICK_CPU_ACCOUNTING | — | y |
+| TICK_ONESHOT | y | y |
+| TIMERFD | y | y |
+| TIMER_OF | y | y |
+| TIMER_PROBE | y | y |
+| TIME_NS | y | y |
+| TIME_NS_VDSO | y | y |
+| TI_ADS1015 | y | — |
+| TMPFS | y | y |
+| TMPFS_POSIX_ACL | y | y |
+| TMPFS_XATTR | y | y |
+| TOOLS_SUPPORT_RELR | y | y |
+| TOUCHSCREEN_EDT_FT5X06 | y | — |
+| TOUCHSCREEN_ELAN | y | — |
+| TOUCHSCREEN_GOODIX | y | — |
+| TOUCHSCREEN_NOVATEK_NVT_TS | y | — |
+| TOUCHSCREEN_S6SY761 | y | — |
+| TOUCHSCREEN_SW49410 | y | — |
+| TRACE_CLOCK | y | — |
+| TRACE_GPU_MEM | y | y |
+| TRACE_IRQFLAGS_NMI_SUPPORT | y | y |
+| TRACE_IRQFLAGS_SUPPORT | y | y |
+| TRACING_SUPPORT | y | y |
+| TRANSPARENT_HUGEPAGE | y | y |
+| TRANSPARENT_HUGEPAGE_ALWAYS | — | y |
+| TRANSPARENT_HUGEPAGE_MADVISE | y | — |
+| TRANSPARENT_HUGEPAGE_SHMEM_HUGE_NEVER | y | y |
+| TRANSPARENT_HUGEPAGE_TMPFS_HUGE_NEVER | y | y |
+| TRANS_TABLE | y | y |
+| TREE_RCU | y | y |
+| TREE_SRCU | y | y |
+| TTY | y | y |
+| TUN | y | y |
+| TYPEC | y | y |
+| TYPEC_MUX_FSA4480 | — | y |
+| TYPEC_MUX_GPIO_SBU | y | — |
+| TYPEC_QCOM_PMIC | — | y |
+| TYPEC_TCPCI | y | y |
+| TYPEC_TCPM | y | y |
+| TYPEC_TPS6598X | y | — |
+| TYPEC_UCSI | y | — |
+| UCLAMP_TASK | — | y |
+| UCLAMP_TASK_GROUP | — | y |
+| UCS2_STRING | — | y |
+| UCSI_CCG | y | — |
+| UDF_FS | y | — |
+| UDMABUF | y | y |
+| UEVENT_HELPER | — | y |
+| UHID | y | y |
+| UID16 | y | y |
+| UNICODE | y | — |
+| UNINLINE_SPIN_UNLOCK | y | y |
+| UNION_FIND | y | y |
+| UNIX | y | y |
+| UNIX98_PTYS | y | y |
+| UNIX_DIAG | y | y |
+| UNMAP_KERNEL_AT_EL0 | y | y |
+| USB | y | y |
+| USB_ACM | y | — |
+| USB_ANNOUNCE_NEW_DEVICES | y | y |
+| USB_ARCH_HAS_HCD | y | y |
+| USB_ARMLINUX | y | — |
+| USB_BDC_UDC | y | y |
+| USB_BELKIN | y | — |
+| USB_CDNS3 | y | — |
+| USB_CDNS3_GADGET | y | — |
+| USB_CDNS3_HOST | y | — |
+| USB_CDNS_HOST | y | — |
+| USB_CDNS_SUPPORT | y | — |
+| USB_COMMON | y | y |
+| USB_CONFIGFS | y | y |
+| USB_CONFIGFS_ACM | — | y |
+| USB_CONFIGFS_ECM | y | y |
+| USB_CONFIGFS_ECM_SUBSET | — | y |
+| USB_CONFIGFS_EEM | y | y |
+| USB_CONFIGFS_F_FS | y | y |
+| USB_CONFIGFS_F_HID | y | y |
+| USB_CONFIGFS_F_UAC2 | y | — |
+| USB_CONFIGFS_F_UVC | y | — |
+| USB_CONFIGFS_MASS_STORAGE | y | — |
+| USB_CONFIGFS_NCM | y | y |
+| USB_CONFIGFS_OBEX | — | y |
+| USB_CONFIGFS_RNDIS | y | y |
+| USB_CONFIGFS_SERIAL | y | y |
+| USB_DEFAULT_PERSIST | y | y |
+| USB_DWC3 | y | y |
+| USB_DWC3_DUAL_ROLE | y | y |
+| USB_DWC3_GENERIC_PLAT | y | y |
+| USB_DWC3_HAPS | y | — |
+| USB_DWC3_OF_SIMPLE | y | y |
+| USB_DWC3_QCOM | y | y |
+| USB_DWC3_ULPI | y | y |
+| USB_EHCI_HCD | y | y |
+| USB_EHCI_HCD_PLATFORM | y | y |
+| USB_EHCI_PCI | y | — |
+| USB_EHCI_ROOT_HUB_TT | y | y |
+| USB_EHCI_TT_NEWSCHED | y | y |
+| USB_F_ACM | — | y |
+| USB_F_ECM | y | y |
+| USB_F_EEM | y | y |
+| USB_F_FS | y | y |
+| USB_F_HID | y | y |
+| USB_F_MASS_STORAGE | y | — |
+| USB_F_NCM | y | y |
+| USB_F_OBEX | — | y |
+| USB_F_RNDIS | y | y |
+| USB_F_SERIAL | y | y |
+| USB_F_SUBSET | — | y |
+| USB_F_UAC2 | y | — |
+| USB_F_UVC | y | — |
+| USB_GADGET | y | y |
+| USB_HID | y | — |
+| USB_HIDDEV | y | — |
+| USB_LAN78XX | y | — |
+| USB_LEDS_TRIGGER_USBPORT | y | — |
+| USB_LIBCOMPOSITE | y | y |
+| USB_NET_AX88179_178A | y | — |
+| USB_NET_AX8817X | y | — |
+| USB_NET_CDCETHER | y | — |
+| USB_NET_CDC_NCM | y | — |
+| USB_NET_CDC_SUBSET | y | — |
+| USB_NET_CDC_SUBSET_ENABLE | y | — |
+| USB_NET_DM9601 | y | — |
+| USB_NET_DRIVERS | y | y |
+| USB_NET_MCS7830 | y | — |
+| USB_NET_NET1080 | y | — |
+| USB_NET_SMSC75XX | y | — |
+| USB_NET_SMSC95XX | y | — |
+| USB_NET_SR9800 | y | — |
+| USB_NET_ZAURUS | y | — |
+| USB_OHCI_HCD | y | y |
+| USB_OHCI_HCD_PCI | y | — |
+| USB_OHCI_HCD_PLATFORM | y | y |
+| USB_OHCI_LITTLE_ENDIAN | y | y |
+| USB_OTG | y | y |
+| USB_PCI | y | — |
+| USB_PEGASUS | y | — |
+| USB_QCOM_EUD | y | — |
+| USB_ROLE_SWITCH | y | y |
+| USB_RTL8150 | y | — |
+| USB_RTL8152 | y | — |
+| USB_RTL8153_ECM | y | — |
+| USB_SERIAL | y | — |
+| USB_SERIAL_CP210X | y | — |
+| USB_SERIAL_FTDI_SIO | y | — |
+| USB_SERIAL_OPTION | y | — |
+| USB_SERIAL_WWAN | y | — |
+| USB_SNP_CORE | y | y |
+| USB_SNP_UDC_PLAT | y | y |
+| USB_STORAGE | y | — |
+| USB_SUPPORT | y | y |
+| USB_ULPI | y | y |
+| USB_ULPI_BUS | y | y |
+| USB_ULPI_VIEWPORT | y | y |
+| USB_USBNET | y | y |
+| USB_U_AUDIO | y | — |
+| USB_U_ETHER | y | y |
+| USB_U_SERIAL | y | y |
+| USB_XHCI_HCD | y | y |
+| USB_XHCI_PCI | y | — |
+| USB_XHCI_PLATFORM | y | y |
+| USB_XHCI_SIDEBAND | — | y |
+| USER_NS | y | y |
+| USER_STACKTRACE_SUPPORT | y | y |
+| USE_PERCPU_NUMA_NODE_ID | — | y |
+| UTS_NS | y | y |
+| UVC_COMMON | y | — |
+| U_SERIAL_CONSOLE | y | — |
+| V4L2_ASYNC | y | — |
+| V4L2_CCI | y | — |
+| V4L2_CCI_I2C | y | — |
+| V4L2_FWNODE | y | — |
+| V4L2_MEM2MEM_DEV | y | — |
+| V4L_MEM2MEM_DRIVERS | y | — |
+| V4L_PLATFORM_DRIVERS | y | — |
+| VCNL4000 | y | — |
+| VDSO_DATASTORE | — | y |
+| VDSO_GETRANDOM | y | y |
+| VETH | y | — |
+| VEXPRESS_CONFIG | y | — |
+| VFAT_FS | y | y |
+| VFIO | — | y |
+| VFIO_CONTAINER | — | y |
+| VFIO_GROUP | — | y |
+| VFIO_IOMMU_TYPE1 | — | y |
+| VGA_ARB | y | — |
+| VIDEO | y | y |
+| VIDEOBUF2_CORE | y | — |
+| VIDEOBUF2_DMA_CONTIG | y | — |
+| VIDEOBUF2_DMA_SG | y | — |
+| VIDEOBUF2_MEMOPS | y | — |
+| VIDEOBUF2_V4L2 | y | — |
+| VIDEOBUF2_VMALLOC | y | — |
+| VIDEOMODE_HELPERS | y | — |
+| VIDEO_BU64748 | y | — |
+| VIDEO_CAMERA_LENS | y | — |
+| VIDEO_CAMERA_SENSOR | y | — |
+| VIDEO_DEV | y | — |
+| VIDEO_DW9714 | y | — |
+| VIDEO_IMX355 | y | — |
+| VIDEO_IMX363 | y | — |
+| VIDEO_IMX371 | y | — |
+| VIDEO_IMX376 | y | — |
+| VIDEO_IMX412 | y | — |
+| VIDEO_IMX519 | y | — |
+| VIDEO_LC898217XC | y | — |
+| VIDEO_MAX96712 | y | — |
+| VIDEO_OV5640 | y | — |
+| VIDEO_QCOM_CAMSS | y | — |
+| VIDEO_QCOM_VENUS | y | — |
+| VIDEO_V4L2_I2C | y | — |
+| VIDEO_V4L2_SUBDEV_API | y | — |
+| VIRTIO | y | y |
+| VIRTIO_ANCHOR | y | y |
+| VIRTIO_BLK | — | y |
+| VIRTIO_CONSOLE | — | y |
+| VIRTIO_NET | — | y |
+| VIRTUALIZATION | y | — |
+| VIRT_CPU_ACCOUNTING | y | — |
+| VIRT_CPU_ACCOUNTING_GEN | y | — |
+| VIRT_XFER_TO_GUEST_WORK | y | — |
+| VLAN_8021Q | y | — |
+| VLAN_8021Q_GVRP | y | — |
+| VLAN_8021Q_MVRP | y | — |
+| VMAP_STACK | y | y |
+| VMCORE_INFO | — | y |
+| VM_EVENT_COUNTERS | y | y |
+| VT | y | y |
+| VT_CONSOLE | y | y |
+| VT_CONSOLE_SLEEP | y | y |
+| VT_HW_CONSOLE_BINDING | y | y |
+| VXLAN | y | — |
+| WANT_DEV_COREDUMP | y | y |
+| WATCHDOG | y | y |
+| WATCHDOG_CORE | y | y |
+| WATCHDOG_HANDLE_BOOT_ENABLED | y | y |
+| WCN36XX | y | — |
+| WEXT_CORE | y | — |
+| WEXT_PROC | y | — |
+| WIREGUARD | y | y |
+| WIRELESS | y | — |
+| WLAN | y | — |
+| WLAN_VENDOR_ADMTEK | y | — |
+| WLAN_VENDOR_ATH | y | — |
+| WLAN_VENDOR_ATMEL | y | — |
+| WLAN_VENDOR_BROADCOM | y | — |
+| WLAN_VENDOR_INTEL | y | — |
+| WLAN_VENDOR_INTERSIL | y | — |
+| WLAN_VENDOR_MARVELL | y | — |
+| WLAN_VENDOR_MEDIATEK | y | — |
+| WLAN_VENDOR_MICROCHIP | y | — |
+| WLAN_VENDOR_PURELIFI | y | — |
+| WLAN_VENDOR_QUANTENNA | y | — |
+| WLAN_VENDOR_RALINK | y | — |
+| WLAN_VENDOR_REALTEK | y | — |
+| WLAN_VENDOR_RSI | y | — |
+| WLAN_VENDOR_SILABS | y | — |
+| WLAN_VENDOR_ST | y | — |
+| WLAN_VENDOR_TI | y | — |
+| WLAN_VENDOR_ZYDAS | y | — |
+| WQ_POWER_EFFICIENT_DEFAULT | y | y |
+| WWAN | y | — |
+| WWAN_DEBUGFS | y | — |
+| X509_CERTIFICATE_PARSER | y | y |
+| XARRAY_MULTI | y | y |
+| XFRM | y | — |
+| XFRM_ALGO | y | — |
+| XFRM_USER | y | — |
+| XOR_BLOCKS | y | — |
+| XOR_BLOCKS_ARCH | y | — |
+| XPS | y | y |
+| XXHASH | y | y |
+| XZ_DEC | y | y |
+| XZ_DEC_ARM | y | y |
+| XZ_DEC_ARM64 | y | y |
+| XZ_DEC_ARMTHUMB | y | y |
+| XZ_DEC_BCJ | y | y |
+| XZ_DEC_MICROLZMA | — | y |
+| XZ_DEC_POWERPC | y | y |
+| XZ_DEC_RISCV | y | y |
+| XZ_DEC_SPARC | y | y |
+| XZ_DEC_X86 | y | y |
+| ZLIB_DEFLATE | y | y |
+| ZLIB_INFLATE | y | y |
+| ZONE_DMA | y | y |
+| ZONE_DMA32 | y | y |
+| ZRAM | y | y |
+| ZRAM_BACKEND_842 | — | y |
+| ZRAM_BACKEND_DEFLATE | — | y |
+| ZRAM_BACKEND_LZ4 | — | y |
+| ZRAM_BACKEND_LZ4HC | — | y |
+| ZRAM_BACKEND_LZO | — | y |
+| ZRAM_BACKEND_ZSTD | y | y |
+| ZRAM_DEF_COMP_ZSTD | y | y |
+| ZRAM_MEMORY_TRACKING | y | y |
+| ZRAM_MULTI_COMP | — | y |
+| ZRAM_TRACK_ENTRY_ACTIME | y | y |
+| ZRAM_WRITEBACK | y | — |
+| ZSMALLOC | y | y |
+| ZSMALLOC_STAT | y | y |
+| ZSTD_COMMON | y | y |
+| ZSTD_COMPRESS | y | y |
+| ZSTD_DECOMPRESS | y | y |

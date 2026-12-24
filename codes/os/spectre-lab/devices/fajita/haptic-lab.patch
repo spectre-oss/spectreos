@@ -1,0 +1,386 @@
+--- a/qcom-spmi-haptics.c
++++ b/qcom-spmi-haptics.c
+@@ -118,8 +118,7 @@
+ 
+ 
+ #define HAP_VMAX_MIN_MV			116
+-#define HAP_VMAX_MAX_MV			3596
+-#define HAP_VMAX_MAX_MV_STRONG		3596
++#define HAP_VMAX_MAX_MV			2088
+ 
+ #define HAP_WAVE_PLAY_RATE_MIN_US	0
+ #define HAP_WAVE_PLAY_RATE_MAX_US	20475
+@@ -151,7 +150,7 @@
+  * @input_dev: The input device used to receive events.
+  * @work: Work struct to play effects.
+  * @base: Base address of the regmap.
+- * @active: Atomic value used to track if haptics are currently playing.
++ * @target_mv: Requested voltage in mV or zero for stop.
+  * @play_irq: Fired to load the next wave pattern.
+  * @sc_irq: Short circuit irq.
+  * @last_sc_time: Time since the short circuit IRQ last fired.
+@@ -159,7 +158,6 @@
+  * @actuator_type: The type of actuator in use.
+  * @wave_shape: The shape of the waves to use (sine or square).
+  * @play_mode: The play mode to use (direct, buffer, pwm, audio).
+- * @magnitude: The strength we should be playing at.
+  * @vmax: Max voltage to use when playing.
+  * @current_limit: The current limit for this hardware (400mA or 800mA).
+  * @play_wave_rate: The wave rate to use for this hardware.
+@@ -174,7 +172,7 @@
+ 	struct work_struct work;
+ 	u32 base;
+ 
+-	atomic_t active;
++	atomic_t target_mv;
+ 
+ 	int play_irq;
+ 	int sc_irq;
+@@ -184,7 +182,6 @@
+ 	u8 actuator_type;
+ 	u8 wave_shape;
+ 	u8 play_mode;
+-	int magnitude;
+ 	u32 vmax;
+ 	u32 current_limit;
+ 	u32 play_wave_rate;
+@@ -312,7 +309,7 @@
+ 	// TODO: pm660 can enable overdrive here
+ 
+ 	return spmi_haptics_write_masked(haptics, haptics->base + HAP_VMAX_CFG_REG,
+-					 HAP_VMAX_MASK | HAP_WF_OVD_BIT, val);
++					 HAP_VMAX_MASK | HAP_VMAX_OVD_BIT, val);
+ }
+ 
+ static int spmi_haptics_write_current_limit(struct spmi_haptics *haptics)
+@@ -540,6 +537,9 @@
+ 	ret = spmi_haptics_write_masked(haptics, haptics->base + HAP_LRA_AUTO_RES_REG,
+ 			mask, val);
+ 
++	if (ret < 0)
++		return ret;
++
+ 	/* Configure the PLAY MODE register */
+ 	ret = spmi_haptics_write_play_mode(haptics);
+ 	if (ret < 0)
+@@ -630,7 +630,7 @@
+  * @enable: state to set
+  * Returns: 0 on success, < 0 on failure
+  */
+-static int spmi_haptics_enable(struct spmi_haptics *haptics)
++static int spmi_haptics_enable(struct spmi_haptics *haptics, u32 mv)
+ {
+ 	int ret;
+ 
+@@ -640,6 +640,11 @@
+ 		ret = -1;
+ 		goto out;
+ 	}
++	haptics->vmax = mv;
++	ret = spmi_haptics_write_vmax(haptics);
++	if (ret < 0)
++		goto out;
++
+ 	ret = spmi_haptics_set_auto_res(haptics, false);
+ 	if (ret < 0) {
+ 		dev_err(haptics->dev, "Error disabling auto_res, ret=%d\n", ret);
+@@ -677,25 +682,15 @@
+  */
+ static int spmi_haptics_disable(struct spmi_haptics *haptics)
+ {
+-	int ret;
++	int stop, disable;
+ 
+ 	mutex_lock(&haptics->play_lock);
+-
+-	ret = spmi_haptics_write_play_control(haptics, HAP_STOP);
+-	if (ret < 0) {
+-		dev_err(haptics->dev, "Error disabling play, ret=%d\n", ret);
+-		goto out;
+-	}
+-
+-	ret = spmi_haptics_module_enable(haptics, false);
+-	if (ret < 0) {
+-		dev_err(haptics->dev, "Error disabling module, ret=%d\n", ret);
+-		goto out;
+-	}
+-
+-out:
++	stop = spmi_haptics_write_play_control(haptics, HAP_STOP);
++	/* A failed stop must not prevent the independent disable attempt. */
++	disable = spmi_haptics_module_enable(haptics, false);
+ 	mutex_unlock(&haptics->play_lock);
+-	return ret;
++
++	return stop < 0 ? stop : disable;
+ }
+ 
+ /*
+@@ -706,17 +701,24 @@
+ 	struct spmi_haptics *haptics = container_of(work, struct spmi_haptics, work);
+ 
+ 	int ret;
+-	bool enable;
+-
+-	enable = atomic_read(&haptics->active);
+-	dev_dbg(haptics->dev, "%s: state: %d\n", __func__, enable);
+-
+-	if (enable)
+-		ret = spmi_haptics_enable(haptics);
+-	else
+-		ret = spmi_haptics_disable(haptics);
+-	if (ret < 0)
+-		dev_err(haptics->dev, "Error setting haptics, ret=%d", ret);
++	u32 mv = atomic_read(&haptics->target_mv);
++
++	if (mv) {
++		ret = spmi_haptics_enable(haptics, mv);
++		if (ret >= 0)
++			return;
++		dev_err(haptics->dev, "Haptic start failed: %d\n", ret);
++	}
++	ret = spmi_haptics_disable(haptics);
++	if (ret < 0)
++		dev_err(haptics->dev, "Haptic stop failed: %d\n", ret);
++}
++
++static int fajita_stop(struct spmi_haptics *haptics)
++{
++	atomic_set(&haptics->target_mv, 0);
++	cancel_work_sync(&haptics->work);
++	return spmi_haptics_disable(haptics);
+ }
+ 
+ /**
+@@ -729,11 +731,16 @@
+ {
+ 	struct spmi_haptics *haptics = input_get_drvdata(dev);
+ 
+-	cancel_work_sync(&haptics->work);
+-	if (atomic_read(&haptics->active)) {
+-		atomic_set(&haptics->active, 0);
+-		schedule_work(&haptics->work);
+-	}
++	fajita_stop(haptics);
++}
++
++/* Scale the full FF range to 18 discrete steps. Weak-only has quarter scale. */
++static u32 fajita_voltage(u16 strong, u16 weak)
++{
++	u32 magnitude = max_t(u32, strong, weak / 4);
++	u32 steps = HAP_VMAX_MAX_MV / HAP_VMAX_MIN_MV;
++
++	return DIV_ROUND_CLOSEST(magnitude * steps, 65535U) * HAP_VMAX_MIN_MV;
+ }
+ 
+ /**
+@@ -747,31 +754,45 @@
+ {
+ 	struct spmi_haptics *haptics = input_get_drvdata(dev);
+ 
+-	dev_dbg(haptics->dev, "%s: Rumbling with strong: %d and weak: %d", __func__,
+-		effect->u.rumble.strong_magnitude, effect->u.rumble.weak_magnitude);
+-
+-	haptics->magnitude = effect->u.rumble.strong_magnitude >> 8;
+-	if (!haptics->magnitude)
+-		haptics->magnitude = effect->u.rumble.weak_magnitude >> 10;
+-
+-	if (!haptics->magnitude) {
+-		atomic_set(&haptics->active, 0);
+-		goto end;
+-	}
+-
+-	atomic_set(&haptics->active, 1);
+-
+-	haptics->vmax = ((HAP_VMAX_MAX_MV - HAP_VMAX_MIN_MV) * haptics->magnitude) / 100 +
+-					HAP_VMAX_MIN_MV;
+-
+-	dev_dbg(haptics->dev, "%s: magnitude: %d, vmax: %d", __func__,
+-		haptics->magnitude, haptics->vmax);
+-
+-	spmi_haptics_write_vmax(haptics);
+-
+-end:
++	/* The FF callback may run with the input event lock held. */
++	atomic_set(&haptics->target_mv,
++		   fajita_voltage(effect->u.rumble.strong_magnitude,
++				  effect->u.rumble.weak_magnitude));
+ 	schedule_work(&haptics->work);
+-
++	return 0;
++}
++
++static int fajita_tuning(struct device_node *node, struct spmi_haptics *haptics)
++{
++	u32 cells[HAP_BRAKE_PAT_LEN], val;
++	int i;
++
++	if (of_property_match_string(node, "qcom,wave-shape", "sine") != 0 ||
++	    of_property_match_string(node, "qcom,play-mode", "buffer") != 0 ||
++	    of_property_match_string(node, "qcom,lra-auto-res-mode", "zxd-eop") != 0 ||
++	    of_property_read_u32(node, "qcom,lra-res-cal-period", &val) || val != 32)
++		return -EINVAL;
++	if (of_property_count_u32_elems(node, "qcom,vmax-mv") != 1 ||
++	    of_property_read_u32(node, "qcom,vmax-mv", &val) ||
++	    val != HAP_VMAX_MAX_MV)
++		return -EINVAL;
++	if (of_property_count_u32_elems(node, "qcom,wave-play-rate-us") != 1 ||
++	    of_property_read_u32(node, "qcom,wave-play-rate-us", &val) ||
++	    val != 4255)
++		return -EINVAL;
++	if (of_property_count_u32_elems(node, "qcom,brake-pattern") != HAP_BRAKE_PAT_LEN ||
++	    of_property_read_u32_array(node, "qcom,brake-pattern", cells, HAP_BRAKE_PAT_LEN))
++		return -EINVAL;
++	for (i = 0; i < HAP_BRAKE_PAT_LEN; i++) {
++		if (cells[i] > HAP_BRAKE_PAT_MASK)
++			return -EINVAL;
++		haptics->brake_pat[i] = cells[i];
++	}
++	haptics->play_wave_rate = val;
++	haptics->vmax = HAP_VMAX_MIN_MV;
++	haptics->wave_shape = HAP_WAVE_SINE;
++	haptics->play_mode = HAP_PLAY_BUFFER;
++	haptics->actuator_type = HAP_TYPE_LRA;
+ 	return 0;
+ }
+ 
+@@ -781,7 +802,6 @@
+ 	struct device_node *node;
+ 	struct input_dev *input_dev;
+ 	int ret;
+-	u32 val;
+ 	int i;
+ 
+ 	haptics = devm_kzalloc(&pdev->dev, sizeof(*haptics), GFP_KERNEL);
+@@ -803,6 +823,10 @@
+ 		return ret;
+ 	}
+ 
++	if (!of_machine_is_compatible("oneplus,fajita"))
++		return -ENODEV;
++	mutex_init(&haptics->play_lock);
++	INIT_WORK(&haptics->work, spmi_haptics_work);
+ 	haptics->play_irq = platform_get_irq_byname(pdev, "play");
+ 	if (haptics->play_irq < 0) {
+ 		dev_err(&pdev->dev, "Unable to get play irq\n");
+@@ -817,63 +841,9 @@
+ 		goto register_fail;
+ 	}
+ 
+-	// We only support LRAs for now
+-	haptics->actuator_type = HAP_TYPE_LRA;
+-	ret = of_property_read_u32(node, "qcom,actuator-type", &val);
+-	if (!ret) {
+-		if (val != HAP_TYPE_LRA) {
+-			dev_err(&pdev->dev, "qcom,actuator-type (%d) isn't supported\n", val);
+-			ret = -EINVAL;
+-			goto register_fail;
+-		}
+-		haptics->actuator_type = val;
+-	}
+-
+-	// Only buffer mode is currently supported
+-	haptics->play_mode = HAP_PLAY_BUFFER;
+-	ret = of_property_read_u32(node, "qcom,play-mode", &val);
+-	if (!ret) {
+-		if (val != HAP_PLAY_BUFFER) {
+-			dev_err(&pdev->dev, "qcom,play-mode (%d) isn't supported\n", val);
+-			ret = -EINVAL;
+-			goto register_fail;
+-		}
+-		haptics->play_mode = val;
+-	}
+-
+-	ret = of_property_read_u32(node, "qcom,wave-play-rate-us", &val);
+-	if (!ret) {
+-		haptics->play_wave_rate = val;
+-	} else if (ret != -EINVAL) {
+-		dev_err(haptics->dev, "Unable to read play rate ret=%d\n", ret);
++	ret = fajita_tuning(node, haptics);
++	if (ret)
+ 		goto register_fail;
+-	}
+-
+-	haptics->play_wave_rate =
+-		clamp_t(u32, haptics->play_wave_rate,
+-			HAP_WAVE_PLAY_RATE_MIN_US, HAP_WAVE_PLAY_RATE_MAX_US);
+-
+-	haptics->wave_shape = HAP_WAVE_SINE;
+-	ret = of_property_read_u32(node, "qcom,wave-shape", &val);
+-	if (!ret) {
+-		if (val != HAP_WAVE_SINE && val != HAP_WAVE_SQUARE) {
+-			dev_err(&pdev->dev, "qcom,wave-shape is invalid: %d\n", val);
+-			ret = -EINVAL;
+-			goto register_fail;
+-		}
+-		haptics->wave_shape = val;
+-	}
+-
+-	haptics->brake_pat[0] = 0x3;
+-	haptics->brake_pat[1] = 0x3;
+-	haptics->brake_pat[2] = 0x2;
+-	haptics->brake_pat[3] = 0x1;
+-
+-	ret = of_property_read_u8_array(node, "qcom,brake-pattern", haptics->brake_pat, 4);
+-	if (ret < 0 && ret != -EINVAL) {
+-		dev_err(&pdev->dev, "qcom,brake-pattern is invalid, ret = %d\n", ret);
+-		goto register_fail;
+-	}
+ 
+ 	haptics->current_limit = HAP_ILIM_400_MA;
+ 
+@@ -890,10 +860,11 @@
+ 	platform_set_drvdata(pdev, haptics);
+ 
+ 	input_dev = devm_input_allocate_device(&pdev->dev);
+-	if (!input_dev)
+-		return -ENOMEM;
+-
+-	INIT_WORK(&haptics->work, spmi_haptics_work);
++	if (!input_dev) {
++		ret = -ENOMEM;
++		goto register_fail;
++	}
++
+ 	haptics->haptics_input_dev = input_dev;
+ 
+ 	input_dev->name = "spmi_haptics";
+@@ -930,10 +901,7 @@
+ {
+ 	struct spmi_haptics *haptics = dev_get_drvdata(dev);
+ 
+-	cancel_work_sync(&haptics->work);
+-	spmi_haptics_disable(haptics);
+-
+-	return 0;
++	return fajita_stop(haptics);
+ }
+ 
+ static SIMPLE_DEV_PM_OPS(spmi_haptics_pm_ops, spmi_haptics_suspend, NULL);
+@@ -942,22 +910,20 @@
+ {
+ 	struct spmi_haptics *haptics = dev_get_drvdata(&pdev->dev);
+ 
+-	cancel_work_sync(&haptics->work);
++	input_unregister_device(haptics->haptics_input_dev);
++	fajita_stop(haptics);
+ 	mutex_destroy(&haptics->play_lock);
+-	input_unregister_device(haptics->haptics_input_dev);
+ }
+ 
+ static void spmi_haptics_shutdown(struct platform_device *pdev)
+ {
+ 	struct spmi_haptics *haptics = dev_get_drvdata(&pdev->dev);
+ 
+-	cancel_work_sync(&haptics->work);
+-
+-	spmi_haptics_disable(haptics);
++	fajita_stop(haptics);
+ }
+ 
+ static const struct of_device_id spmi_haptics_match_table[] = {
+-	{ .compatible = "qcom,spmi-haptics" },
++	{ .compatible = "spectre,fajita-haptics-lab" },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, spmi_haptics_match_table);

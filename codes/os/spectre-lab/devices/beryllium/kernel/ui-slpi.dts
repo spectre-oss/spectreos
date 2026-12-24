@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0
+#include "sdm845-xiaomi-beryllium-tianma.dts"
+
+/* Interactive UI Lab profile with SLPI sensor hub enabled in RAM only.
+ * Internal storage, cellular modem, IPA, ADSP, CDSP, and Venus stay disabled. */
+&ufs_mem_hc { status = "disabled"; };
+&ufs_mem_phy { status = "disabled"; };
+&sdhc_2 { status = "disabled"; };
+
+&mss_pil { status = "disabled"; };
+&ipa { status = "disabled"; };
+&adsp_pas { status = "disabled"; };
+&cdsp_pas { status = "disabled"; };
+&venus { status = "disabled"; };
+
+/* RAM-only sensor DSP for proximity & ambient light via FastRPC + QRTR 400 */
+&slpi_pas { status = "okay"; };
+
+&usb_1_dwc3 { snps,usb2-gadget-lpm-disable; };

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0
+#include "sdm845-oneplus-fajita.dts"
+
+/* Temporary Lab profile. Keep internal storage offline. */
+&ufs_mem_hc { status = "disabled"; };
+&ufs_mem_phy { status = "disabled"; };
+&sdhc_2 { status = "disabled"; };
+
+/* The first inventory needs no modem, DSP, IPA or video firmware. */
+&adsp_pas { status = "disabled"; };
+&cdsp_pas { status = "disabled"; };
+&mss_pil { status = "disabled"; };
+&slpi_pas { status = "disabled"; };
+&ipa { status = "disabled"; };
+&venus { status = "disabled"; };
+
+/* Inventory gadget uses USB 2 only. Do not advertise link power management. */
+&usb_1_dwc3 { snps,usb2-gadget-lpm-disable; };

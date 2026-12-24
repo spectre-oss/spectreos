@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// OnePlus 6T Lab. Use only one CCI client and keep CAMSS disabled.
+#include "lab.dts"
+#include <dt-bindings/clock/qcom,camcc-sdm845.h>
+#include <dt-bindings/media/video-interfaces.h>
+
+/ {
+	front_analog: front-analog-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "front_cam_vana";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&tlmm 104 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_bob>;
+	};
+
+	front_digital: front-digital-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "front_cam_vdig";
+		regulator-min-microvolt = <1050000>;
+		regulator-max-microvolt = <1050000>;
+		gpio = <&tlmm 117 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_s3a_1p35>;
+	};
+};
+
+&apps_rsc {
+	regulators-0 {
+		front_io: lvs1 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+	};
+};
+
+&tlmm {
+	front_reset: front-reset-state {
+		pins = "gpio9";
+		function = "gpio";
+		bias-disable;
+		drive-strength = <2>;
+	};
+};
+
+&cci_i2c0 {
+	camera@10 {
+		compatible = "sony,imx371";
+		spectre,identity-only;
+		reg = <0x10>;
+		reset-gpios = <&tlmm 9 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk1_default &front_reset>;
+		pinctrl-1 = <&cam_mclk1_sleep &front_reset>;
+		clocks = <&clock_camcc CAM_CC_MCLK1_CLK>;
+		clock-names = "xclk";
+		clock-frequency = <24000000>;
+		power-domains = <&clock_camcc TITAN_TOP_GDSC>;
+		vana-supply = <&front_analog>;
+		vcore-supply = <&front_digital>;
+		vio-supply = <&front_io>;
+		orientation = <0>;
+		rotation = <90>;
+
+		port {
+			front_out: endpoint {
+				remote-endpoint = <&front_in>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <654000000>;
+			};
+		};
+	};
+};
+
+&camss {
+	status = "disabled";
+	ports {
+		port@2 {
+			front_in: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&front_out>;
+			};
+		};
+	};
+};

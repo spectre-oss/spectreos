@@ -1,0 +1,16 @@
+d1193f9c2596d45039d0ea694b362da6bddd04473583d4fa50ed2d080c9c41de  0117-media-i2c-Add-imx376-image-sensor-driver.patch
+cb724f11418d7be87a7c2f7b4d6ccfbececb8b641835077fd684c95cd74dd451  0118-media-i2c-Add-imx519-image-sensor-driver.patch
+46c1f0006cb245f64bd607d32b5555a26da8f99772375d18857ea108acc09e21  0119-arm64-dts-qcom-sdm845-oneplus-camera-bringup.patch
+ed6913fd7830814625730ce083338ad878c79716d1aac149d076e42c15667b8b  0126-fixup-media-i2c-Add-imx376-image-sensor-driver.patch
+a38dd588c1226c1033cbb3e2a9735b0314aab57fd4bb016694c75e09967be3bc  0127-fixup-media-i2c-Add-imx519-image-sensor-driver.patch
+3b70e1d3a58f2417b61ad4cb402962909031f0e00c63fecc4fb861a7db5e6f9f  0128-fixup-media-i2c-Add-imx376-image-sensor-driver.patch
+931827f99d5d51927d980eee2ab9be511cda74255fcf5b7dc2d53deba907c587  0188-media-qcom-camss-csiphy-Introduce-PHY-configuration.patch
+26b1c2cf6c507352334003ec44220c5d18487fe583be4261ca5fb640edb3d698  0189-media-qcom-camss-csiphy-3ph-Use-odd-bits-for-configu.patch
+bc8831a8600171ff459edca24e04a112ea25e4a4a09ab00691256376b08043a3  0190-media-qcom-camss-Prepare-CSID-for-C-PHY-support.patch
+608f1d452b42767b1178de6c1645f88c20a71392b4089edc3487ca1195de84c9  0191-media-qcom-camss-Initialize-lanes-after-lane-configu.patch
+790ac5c6382c9e43cc21465ca2fa4e5d39fe45f5554e97bd711b955e6d6c8ad9  0192-media-qcom-camss-csiphy-3ph-Add-Gen2-v1.1-MIPI-CSI-2.patch
+29d9a0bfd96cc6e30462915f5cec40e8a4041a40842edebd545cd0928ed2c801  0193-media-qcom-camss-csiphy-3ph-Update-Gen2-v1.1-MIPI-CS.patch
+6fd2fd636f950a70f9ea9d1a7ce4926547f3f8e1a5a0366d5f753c6ecbb5bd44  0194-media-qcom-camss-csiphy-3ph-Add-Gen2-v1.2.1-MIPI-CSI.patch
+ccf95038dc23e5724621a4707c8079f985ae361058d6d4ed33fd0a4343cd7e82  0195-media-qcom-camss-csiphy-3ph-C-PHY-needs-own-lane-con.patch
+8594e5d56f3d3673d19f4b5f9a223da49d23d89e24c480098f7412beea0997ff  0196-media-qcom-camss-Account-for-C-PHY-when-calculating-.patch
+6ce76325e6a662e2080753149ca1c84b08d3b23ef7c9a8af69aae49e327f353c  0197-stalled-arm64-dts-qcom-sdm845-oneplus-camera-bringup.patch

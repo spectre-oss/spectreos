@@ -1,0 +1,19 @@
+SUNFISH_DISPLAY_BEGIN
+7.4.0-rc4-sunfish-lab+
+google,sunfish
+qcom,sm7150
+ufshc@1d84000=disabled
+mmc@7c4000=disabled
+mmc@8804000=disabled
+drm_dsi=2,6,1
+drm_mode_count=1
+drm_available=1080x2340,60Hz,181441kHz
+drm_encoder=7
+drm_crtc=12
+drm_configured=1080x2340,60Hz,181441kHz
+drm_active=1
+input=stmfts fixture
+input=gpio-keys
+input=Power button
+SPECTRE_LAB_INVENTORY_END
+SUNFISH_DISPLAY_END

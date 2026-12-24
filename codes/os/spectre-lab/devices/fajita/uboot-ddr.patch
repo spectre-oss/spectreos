@@ -1,0 +1,19 @@
+diff --git a/arch/arm/mach-snapdragon/board.c b/arch/arm/mach-snapdragon/board.c
+index 5fb3240a..59117e60 100644
+--- a/arch/arm/mach-snapdragon/board.c
++++ b/arch/arm/mach-snapdragon/board.c
+@@ -65,11 +65,12 @@ static int ddr_bank_cmp(const void *v1, const void *v2)
+ 	} *res1 = v1, *res2 = v2;
+ 
+ 	if (!res1->size)
+-		return 1;
++		return res2->size ? 1 : 0;
+ 	if (!res2->size)
+ 		return -1;
+ 
+-	return (res1->start >> 24) - (res2->start >> 24);
++	/* Distinct banks may start within the same 16 MiB region. */
++	return (res1->start > res2->start) - (res1->start < res2->start);
+ }
+ 
+ /* This has to be done post-relocation since gd->bd isn't preserved */

@@ -1,0 +1,7 @@
+/init drm || echo drm_probe=failed
+for path in /sys/class/input/input*/name; do
+    if [ -r "$path" ]; then
+        printf 'input=%s\n' "$(cat "$path")"
+    fi
+done
+echo SPECTRE_LAB_INVENTORY_END

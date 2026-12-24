@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+umask 077
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+if [ ! -x /bin/serial ]; then
+    test "$(cat /sys/class/net/usb0/address)" = 02:53:55:4e:01:01
+    ip addr add 172.16.42.1/30 dev usb0
+    ip link set usb0 up
+fi
+dropbearkey -t ed25519 -f /run/hostkey >/run/key-info
+while read -r kind key comment; do
+    if [ "$kind" = ssh-ed25519 ]; then
+        echo "lab_host_key=$kind $key" >/run/host.pub
+    fi
+done </run/key-info
+test -s /run/host.pub
+if [ -x /bin/serial ]; then exec /bin/serial; fi
+exec dropbear -F -E -l usb0 -p 172.16.42.1:2222 -P /run/dropbear.pid -r /run/hostkey -I 90
