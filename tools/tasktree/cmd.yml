@@ -1,0 +1,175 @@
+version: 1
+program: tasktree
+description: Keep a task tree and resume from the selected task.
+state: ~/.local/share/tasktree/projects/ by default. Existing plans in older locations can still be opened.
+groups:
+  - name: Projects
+    commands:
+      - usage: tasktree
+        summary: Point to the manual and list saved project trees.
+      - usage: tasktree [<project-id>] list
+        summary: Show full task trees for all saved plans or one named project.
+      - usage: tasktree list-projects
+        summary: List saved project IDs.
+      - usage: tasktree <project-id> [tree]
+        summary: Show a named project with its progress, note previews, dependencies, and file paths. IDs start with a letter or digit and use letters, digits, hyphens, or underscores.
+      - usage: tasktree <project-id> <task-id>
+        summary: Show task details, attachments, and the full nested subtask tree without changing the selection.
+  - name: Git storage
+    commands:
+      - usage: tasktree <project-id> git init [<url>]
+        summary: Create local main history for an existing project. Optionally configure a dedicated private remote.
+      - usage: tasktree <project-id> git remote [<url>]
+        summary: Show or set origin using an SSH URL, HTTPS URL or local repository path.
+      - usage: tasktree <project-id> git [status]
+        summary: Show the history location, pending edits and ahead or behind counts against the last known origin/main.
+      - usage: tasktree <project-id> git commit [<message>]
+        summary: Record changed plan data locally. Sigma settings and referenced file contents stay local.
+      - usage: tasktree <project-id> git log
+        summary: Show the latest 20 snapshots on main.
+      - usage: tasktree <project-id> git push
+        summary: Commit pending edits and push main to origin without forcing.
+      - usage: tasktree <project-id> git fetch
+        summary: Check origin/main and report status without changing the working plan.
+      - usage: tasktree <project-id> git pull
+        summary: Fast-forward a clean project from origin/main while retaining local notification settings.
+      - usage: tasktree <new-project-id> git clone <url>
+        summary: Import a dedicated Tasktree repository into an unused local project ID.
+  - name: Project handoff and guides
+    commands:
+      - usage: tasktree <project-id> details
+        summary: Read the full description, state, progress, selected task, ready work, blockers, guides, project notes and attachment paths.
+      - usage: tasktree <project-id> guide [list]
+        summary: List guide names in creation order. Names are unique within each project ignoring case.
+      - usage: tasktree <project-id> guide add "<name>" <text | --file path | --stdin>
+        summary: Save a named guide. Imported text is copied into the plan and included in shared webxdc snapshots.
+      - usage: tasktree <project-id> guide "<name>"
+        summary: Read a guide in full.
+      - usage: tasktree <project-id> guide "<name>" update <text | --file path | --stdin>
+        summary: Replace the saved text of a guide.
+      - usage: tasktree <project-id> guide "<name>" delete
+        summary: Remove the guide from this project, preserving the original file.
+  - name: Plan and navigation
+    commands:
+      - usage: tasktree <project-id> init <title> [-drive-path <directory>] [--sigma-bin <path> --sigma-responsible-alias <alias>]
+        summary: Create a plan with one root task. Provide both Sigma flags to enable state-change notifications.
+      - usage: tasktree init <project-id> [-drive-path <directory>] [--sigma-bin <path> --sigma-responsible-alias <alias>]
+        summary: Create a project using its ID as the root title.
+      - usage: tasktree [tree]
+        summary: Show the task tree. The > marker indicates the selected task.
+      - usage: tasktree [<project-id>] new-task -title <title> [-parent <task-id>] [-description <text>] [-state <state>] [-priority <priority>]
+        summary: Create a child. Defaults are the selected parent, an empty description, pending state, and normal priority.
+      - usage: tasktree [<project-id>] add <title> [--subtask <title>]...
+        summary: Add a child under the selected task. Repeat --subtask to add children to the new task.
+      - usage: tasktree <project-id> <task-id> list
+        summary: Show the task and its descendants with note previews, dependencies, and file paths.
+      - usage: tasktree <project-id> <task-id> --help
+        summary: Show task commands and an attachment example using the given project and task ID.
+      - usage: tasktree <project-id> <task-id> new-task -title <title> [-description <text>] [-state <state>] [-priority <priority>]
+        summary: Create a child under the given task ID. State defaults to pending.
+      - usage: tasktree <project-id> <task-id> state [<state>]
+        summary: "Print the current state as state : <value>, or save a new one and show the updated task. Tasks without a saved state default to pending."
+      - usage: tasktree <project-id> <task-id> attach <file> [<file> ...]
+        summary: Save absolute paths to existing files as attachments and show the task details.
+      - usage: tasktree <project-id> <task-id> related [<file> ...]
+        summary: Track related file paths separately from attachments. Omit the paths to list them.
+      - usage: tasktree [<project-id>] attach <task-id> <file> [<file> ...]
+        summary: Alternate syntax for saving a file path and showing the task details.
+      - usage: tasktree [<project-id>] switch <id>
+        summary: Select a task by its numeric ID and save the selection.
+  - name: Reference
+    commands:
+      - usage: tasktree skill-install-codex [<workspace-path> | --global]
+        summary: Install the embedded Tasktree workflow skill for Codex in a workspace or in the user skills directory.
+      - usage: tasktree man
+        summary: Read the offline manual, including how to plan all work with subtasks, track progress, and hand off to the next session.
+      - usage: tasktree <project-id> --help
+        summary: Show project commands, options, storage details, and examples for that project.
+      - usage: tasktree --help
+        summary: Show usage. Every command accepts --help and -h.
+      - usage: tasktree render <blueprint.yml>
+        summary: Render a command blueprint to standard output.
+      - usage: tasktree bash-completion
+        summary: Print the Bash completion script.
+      - usage: tasktree bash-completion-install
+        summary: Enable Tasktree completion for future Bash sessions by adding a loader to ~/.bashrc.
+  - name: Handoff and planning
+    commands:
+      - usage: tasktree <project-id> resume
+        summary: Show guide names, the selected task, latest handoff note, and tasks blocked by state or dependency alongside ready work.
+      - usage: tasktree <project-id> next
+        summary: Show ready tasks in priority order, followed by blocked tasks and unfinished dependencies.
+      - usage: tasktree <project-id> <task-id> note <text>
+        summary: Save a handoff note. Task details and resume show the latest note.
+      - usage: tasktree <project-id> <task-id> note --file <path>
+        summary: Read and save the full note from a text file.
+      - usage: tasktree <project-id> <task-id> note --stdin
+        summary: Read and save a multiline note from standard input. A lone hyphen is an alias.
+      - usage: tasktree <project-id> <task-id> note [list]
+        summary: List note IDs and first-line previews for the task.
+      - usage: tasktree <project-id> <task-id> note view <note-id>
+        summary: Print the full saved note by its task-local ID.
+      - usage: tasktree <project-id> <task-id> note update <note-id> <text | --file path | --stdin>
+        summary: Replace the text of an existing note and keep its ID.
+      - usage: tasktree <project-id> <task-id> note remove <note-id>
+        summary: Remove a note. Other note IDs remain unchanged and removed IDs are never reused.
+      - usage: tasktree <project-id> <task-id> blockers [<task-id> ... | --clear]
+        summary: Show or replace dependencies. A dependency is satisfied when its state is done.
+      - usage: tasktree <project-id> <task-id> edit [-title <title>] [-description <text>]
+        summary: Update the title or description while preserving the task ID.
+      - usage: tasktree <project-id> <task-id> delete [--recursive]
+        summary: Delete a task or an explicitly requested branch while preserving the other task IDs.
+      - usage: tasktree <project-id> <task-id> priority [low | normal | high | urgent]
+        summary: Show or set task priority. New tasks and existing tasks without a saved value default to normal.
+      - usage: tasktree <project-id> <task-id> objective [list]
+        summary: List objectives with their task-local IDs and states.
+      - usage: tasktree <project-id> <task-id> objective add <text>
+        summary: Create an objective in the pending state.
+      - usage: tasktree <project-id> <task-id> objective <objective-id>
+        summary: Show one objective and its current state.
+      - usage: tasktree <project-id> <task-id> objective <objective-id> <state>
+        summary: Set the objective state, such as pending, in_progress, blocked, or done.
+      - usage: tasktree <project-id> <task-id> objective <objective-id> delete
+        summary: Delete one objective while preserving the other objectives and their IDs.
+      - usage: tasktree <project-id> <task-id> move <parent-id>
+        summary: Move the task and its children under another parent while preserving their IDs.
+  - name: Notifications
+    commands:
+      - usage: tasktree <project-id> notification [on | off | true | false]
+        summary: Show or toggle compact ASCII Sigma notifications without changing the saved binary path or alias.
+  - name: Project details
+    commands:
+      - usage: tasktree <project-id> state [<state>]
+        summary: Show or change the project state independently of task states. The default is pending.
+      - usage: tasktree <project-id> description [<text> | --file path | --stdin]
+        summary: Show or replace the project description. Pass an empty string to clear it.
+      - usage: tasktree <project-id> description append <text | --file path | --stdin>
+        summary: Append text to the project description while preserving the original.
+      - usage: tasktree <project-id> <task-id> description [<text>]
+        summary: Show or replace a task description. Pass an empty string to clear it.
+      - usage: tasktree <project-id> <task-id> description append <text>
+        summary: Append text to the task description while preserving the original.
+      - usage: tasktree <project-id> edit -description <text>
+        summary: Replace the project description.
+  - name: Project notes and attachments
+    commands:
+      - usage: tasktree <project-id> note <text | --file path | --stdin>
+        summary: Save a project-wide note with its own ID.
+      - usage: tasktree <project-id> note [list | view <note-id> | update <note-id> <input> | remove <note-id>]
+        summary: List, read, update, or remove project notes independently of task notes.
+      - usage: tasktree <project-id> attach [<file> ...]
+        summary: Add or list project-wide attachment paths.
+      - usage: tasktree <project-id> notification configure [--sigma-bin <path>] [--sigma-responsible-alias <alias>]
+        summary: Show or update Sigma settings. The recipient can be a Sigma alias or numeric contact ID.
+  - name: Webxdc project viewer
+    commands:
+      - usage: tasktree <project-id> notification webxdc
+        summary: Show the linked Sigma webxdc instance.
+      - usage: tasktree <project-id> notification webxdc start
+        summary: Share the compact outline with branch controls, a dismissible desktop backdrop, and durable Sigma updates.
+      - usage: tasktree <project-id> notification webxdc sync
+        summary: Publish a fresh project snapshot to the linked app.
+      - usage: tasktree <project-id> notification webxdc stop
+        summary: Stop the Sigma worker and unlink the viewer from future updates.
+      - usage: tasktree webxdc-pack <output.xdc>
+        summary: Export the bundled viewer without sending project data.

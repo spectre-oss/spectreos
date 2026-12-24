@@ -57,6 +57,7 @@ Developer, build, asset-generation, and verification tooling for the SpectreOS m
 - [`test-bhoo-comparison.mjs`](test-bhoo-comparison.mjs) — Bhoo vs. Angular Material visual comparison check.
 - [`test-bhoo-app-tests.mjs`](test-bhoo-app-tests.mjs) — Android XML app-test WebXDC verification.
 - [`bhoo-png-diff.mjs`](bhoo-png-diff.mjs) — Pixel-wise PNG diff helper.
+- [`bhoo-parity/`](bhoo-parity/README.md) — Video & website frame-by-frame animation sprite extractor (`video-sprite`, `web-sprite`), background headless WebGL2 1:1 frame & interaction parity comparator (`compare`, `suite`), and live file-watch verifier (`watch`).
 - [`bhoo-review.py`](bhoo-review.py), [`bhoo-review-hook.py`](bhoo-review-hook.py), [`bhoo_review/`](bhoo_review/), [`test_bhoo_review.py`](test_bhoo_review.py) — Human-in-the-loop WebXDC component review packaging and ledger workflow (see [`codes/libs/libbhoo/docs/review-loop.md`](../codes/libs/libbhoo/docs/review-loop.md)).
 
 ---

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tasktree</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="webxdc.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <main>
+    <header class="project-header">
+      <h1 id="title">Tasktree</h1>
+      <p id="status" role="status">Waiting for the first project update.</p>
+      <div id="progress" class="metrics" hidden></div>
+    </header>
+    <details id="project" class="project-details" hidden>
+      <summary id="project-title">Project details</summary>
+      <div id="project-details" class="task-body"></div>
+    </details>
+    <section id="work" hidden aria-labelledby="tasks-title">
+      <div class="toolbar">
+        <h2 id="tasks-title">Tasks</h2>
+        <span id="results"></span>
+        <label class="sr-only" for="search">Search tasks</label>
+        <input id="search" type="search" placeholder="Search tasks">
+      </div>
+      <div class="tree-toolbar">
+      <nav class="filters" aria-label="Filter tasks">
+        <button type="button" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" data-filter="ready" aria-pressed="false">Ready</button>
+        <button type="button" data-filter="blocked" aria-pressed="false">Blocked</button>
+        <button type="button" data-filter="done" aria-pressed="false">Done</button>
+      </nav>
+      <div class="tree-actions" role="group" aria-label="Tree branches">
+        <button id="collapse-all" type="button">Collapse all</button>
+        <button id="open-all" type="button">Open all</button>
+      </div>
+      </div>
+      <div class="columns" aria-hidden="true"><span>Task</span><span>State</span></div>
+      <div id="tasks"></div>
+    </section>
+  </main>
+  <dialog id="task-panel" aria-labelledby="panel-title">
+    <div id="panel-body" class="task-body"></div>
+    <footer id="panel-footer" class="panel-footer">
+      <button id="panel-close" class="back-button" type="button" autofocus>Back</button>
+      <h2 id="panel-title"></h2>
+    </footer>
+  </dialog>
+  <div id="toast" class="toast" hidden>
+    <span id="toast-message" role="status"></span>
+    <button id="toast-task" type="button" hidden>Open</button>
+    <button id="toast-dismiss" type="button" aria-label="Dismiss update">×</button>
+  </div>
+</body>
+</html>

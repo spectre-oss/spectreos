@@ -1,0 +1,174 @@
+tasktree
+
+Keep a task tree and resume from the selected task.
+State file: ~/.local/share/tasktree/projects/ by default. Existing plans in older locations can still be opened.
+
+# Projects
+tasktree
+  Point to the manual and list saved project trees.
+tasktree [<project-id>] list
+  Show full task trees for all saved plans or one named project.
+tasktree list-projects
+  List saved project IDs.
+tasktree <project-id> [tree]
+  Show a named project with its progress, note previews, dependencies, and file paths. IDs start with a letter or digit and use letters, digits, hyphens, or underscores.
+tasktree <project-id> <task-id>
+  Show task details, attachments, and the full nested subtask tree without changing the selection.
+
+# Git storage
+tasktree <project-id> git init [<url>]
+  Create local main history for an existing project. Optionally configure a dedicated private remote.
+tasktree <project-id> git remote [<url>]
+  Show or set origin using an SSH URL, HTTPS URL or local repository path.
+tasktree <project-id> git [status]
+  Show the history location, pending edits and ahead or behind counts against the last known origin/main.
+tasktree <project-id> git commit [<message>]
+  Record changed plan data locally. Sigma settings and referenced file contents stay local.
+tasktree <project-id> git log
+  Show the latest 20 snapshots on main.
+tasktree <project-id> git push
+  Commit pending edits and push main to origin without forcing.
+tasktree <project-id> git fetch
+  Check origin/main and report status without changing the working plan.
+tasktree <project-id> git pull
+  Fast-forward a clean project from origin/main while retaining local notification settings.
+tasktree <new-project-id> git clone <url>
+  Import a dedicated Tasktree repository into an unused local project ID.
+
+# Project handoff and guides
+tasktree <project-id> details
+  Read the full description, state, progress, selected task, ready work, blockers, guides, project notes and attachment paths.
+tasktree <project-id> guide [list]
+  List guide names in creation order. Names are unique within each project ignoring case.
+tasktree <project-id> guide add "<name>" <text | --file path | --stdin>
+  Save a named guide. Imported text is copied into the plan and included in shared webxdc snapshots.
+tasktree <project-id> guide "<name>"
+  Read a guide in full.
+tasktree <project-id> guide "<name>" update <text | --file path | --stdin>
+  Replace the saved text of a guide.
+tasktree <project-id> guide "<name>" delete
+  Remove the guide from this project, preserving the original file.
+
+# Plan and navigation
+tasktree <project-id> init <title> [-drive-path <directory>] [--sigma-bin <path> --sigma-responsible-alias <alias>]
+  Create a plan with one root task. Provide both Sigma flags to enable state-change notifications.
+tasktree init <project-id> [-drive-path <directory>] [--sigma-bin <path> --sigma-responsible-alias <alias>]
+  Create a project using its ID as the root title.
+tasktree [tree]
+  Show the task tree. The > marker indicates the selected task.
+tasktree [<project-id>] new-task -title <title> [-parent <task-id>] [-description <text>] [-state <state>] [-priority <priority>]
+  Create a child. Defaults are the selected parent, an empty description, pending state, and normal priority.
+tasktree [<project-id>] add <title> [--subtask <title>]...
+  Add a child under the selected task. Repeat --subtask to add children to the new task.
+tasktree <project-id> <task-id> list
+  Show the task and its descendants with note previews, dependencies, and file paths.
+tasktree <project-id> <task-id> --help
+  Show task commands and an attachment example using the given project and task ID.
+tasktree <project-id> <task-id> new-task -title <title> [-description <text>] [-state <state>] [-priority <priority>]
+  Create a child under the given task ID. State defaults to pending.
+tasktree <project-id> <task-id> state [<state>]
+  Print the current state as state : <value>, or save a new one and show the updated task. Tasks without a saved state default to pending.
+tasktree <project-id> <task-id> attach <file> [<file> ...]
+  Save absolute paths to existing files as attachments and show the task details.
+tasktree <project-id> <task-id> related [<file> ...]
+  Track related file paths separately from attachments. Omit the paths to list them.
+tasktree [<project-id>] attach <task-id> <file> [<file> ...]
+  Alternate syntax for saving a file path and showing the task details.
+tasktree [<project-id>] switch <id>
+  Select a task by its numeric ID and save the selection.
+
+# Reference
+tasktree skill-install-codex [<workspace-path> | --global]
+  Install the embedded Tasktree workflow skill for Codex in a workspace or in the user skills directory.
+tasktree man
+  Read the offline manual, including how to plan all work with subtasks, track progress, and hand off to the next session.
+tasktree <project-id> --help
+  Show project commands, options, storage details, and examples for that project.
+tasktree --help
+  Show usage. Every command accepts --help and -h.
+tasktree render <blueprint.yml>
+  Render a command blueprint to standard output.
+tasktree bash-completion
+  Print the Bash completion script.
+tasktree bash-completion-install
+  Enable Tasktree completion for future Bash sessions by adding a loader to ~/.bashrc.
+
+# Handoff and planning
+tasktree <project-id> resume
+  Show guide names, the selected task, latest handoff note, and tasks blocked by state or dependency alongside ready work.
+tasktree <project-id> next
+  Show ready tasks in priority order, followed by blocked tasks and unfinished dependencies.
+tasktree <project-id> <task-id> note <text>
+  Save a handoff note. Task details and resume show the latest note.
+tasktree <project-id> <task-id> note --file <path>
+  Read and save the full note from a text file.
+tasktree <project-id> <task-id> note --stdin
+  Read and save a multiline note from standard input. A lone hyphen is an alias.
+tasktree <project-id> <task-id> note [list]
+  List note IDs and first-line previews for the task.
+tasktree <project-id> <task-id> note view <note-id>
+  Print the full saved note by its task-local ID.
+tasktree <project-id> <task-id> note update <note-id> <text | --file path | --stdin>
+  Replace the text of an existing note and keep its ID.
+tasktree <project-id> <task-id> note remove <note-id>
+  Remove a note. Other note IDs remain unchanged and removed IDs are never reused.
+tasktree <project-id> <task-id> blockers [<task-id> ... | --clear]
+  Show or replace dependencies. A dependency is satisfied when its state is done.
+tasktree <project-id> <task-id> edit [-title <title>] [-description <text>]
+  Update the title or description while preserving the task ID.
+tasktree <project-id> <task-id> delete [--recursive]
+  Delete a task or an explicitly requested branch while preserving the other task IDs.
+tasktree <project-id> <task-id> priority [low | normal | high | urgent]
+  Show or set task priority. New tasks and existing tasks without a saved value default to normal.
+tasktree <project-id> <task-id> objective [list]
+  List objectives with their task-local IDs and states.
+tasktree <project-id> <task-id> objective add <text>
+  Create an objective in the pending state.
+tasktree <project-id> <task-id> objective <objective-id>
+  Show one objective and its current state.
+tasktree <project-id> <task-id> objective <objective-id> <state>
+  Set the objective state, such as pending, in_progress, blocked, or done.
+tasktree <project-id> <task-id> objective <objective-id> delete
+  Delete one objective while preserving the other objectives and their IDs.
+tasktree <project-id> <task-id> move <parent-id>
+  Move the task and its children under another parent while preserving their IDs.
+
+# Notifications
+tasktree <project-id> notification [on | off | true | false]
+  Show or toggle compact ASCII Sigma notifications without changing the saved binary path or alias.
+
+# Project details
+tasktree <project-id> state [<state>]
+  Show or change the project state independently of task states. The default is pending.
+tasktree <project-id> description [<text> | --file path | --stdin]
+  Show or replace the project description. Pass an empty string to clear it.
+tasktree <project-id> description append <text | --file path | --stdin>
+  Append text to the project description while preserving the original.
+tasktree <project-id> <task-id> description [<text>]
+  Show or replace a task description. Pass an empty string to clear it.
+tasktree <project-id> <task-id> description append <text>
+  Append text to the task description while preserving the original.
+tasktree <project-id> edit -description <text>
+  Replace the project description.
+
+# Project notes and attachments
+tasktree <project-id> note <text | --file path | --stdin>
+  Save a project-wide note with its own ID.
+tasktree <project-id> note [list | view <note-id> | update <note-id> <input> | remove <note-id>]
+  List, read, update, or remove project notes independently of task notes.
+tasktree <project-id> attach [<file> ...]
+  Add or list project-wide attachment paths.
+tasktree <project-id> notification configure [--sigma-bin <path>] [--sigma-responsible-alias <alias>]
+  Show or update Sigma settings. The recipient can be a Sigma alias or numeric contact ID.
+
+# Webxdc project viewer
+tasktree <project-id> notification webxdc
+  Show the linked Sigma webxdc instance.
+tasktree <project-id> notification webxdc start
+  Share the compact outline with branch controls, a dismissible desktop backdrop, and durable Sigma updates.
+tasktree <project-id> notification webxdc sync
+  Publish a fresh project snapshot to the linked app.
+tasktree <project-id> notification webxdc stop
+  Stop the Sigma worker and unlink the viewer from future updates.
+tasktree webxdc-pack <output.xdc>
+  Export the bundled viewer without sending project data.

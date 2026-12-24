@@ -1,0 +1,393 @@
+TASKTREE MANUAL
+
+USE TASKTREE THROUGHOUT THE WORKFLOW
+  Track all project work in Tasktree, including the work an AI agent does.
+  Use the tree before starting, while working, and when handing off. Every
+  planned task must have actionable subtasks. Keep breaking down broad steps
+  until each leaf describes one action with a clear result to verify. Those
+  actionable leaves are where the work happens.
+
+  1. Start a new session with tasktree <project> details. Read the guides,
+     current description and handoff. Use resume for a shorter check-in.
+  2. Create the subtasks before starting a planned task. Use
+     tasktree <project> <task-id> new-task -title "Action to take"
+     to put each step under the right parent. Record dependencies where
+     one step must finish before another can start.
+  3. Use tasktree <project> next to find a ready step. Select it with
+     switch, set its state to in_progress, and update the tree as you learn.
+  4. Verify the result before marking a step done. Save evidence paths and
+     add a note with what changed, what remains, and the next action.
+  5. Before ending the session, select the task to resume and leave a
+     handoff note. At the start of the next session, run resume again.
+
+  The tree is the shared record of where the project is and where it goes
+  next. If the plan changes, update the tree before continuing.
+
+PROJECT HANDOFF AND GUIDES
+  ~/tasktree sunfish details
+  ~/tasktree sunfish guide add "Development guide" --file ./development.md
+  ~/tasktree sunfish guide add "Naming convention" "Use snake_case for functions."
+  ~/tasktree sunfish guide list
+  ~/tasktree sunfish guide "Development guide"
+  ~/tasktree sunfish guide "Development guide" update --stdin < revised.md
+  ~/tasktree sunfish guide "Naming convention" delete
+
+  Use details when joining a project. It shows the project state, progress,
+  description, latest project note, attachment paths and selected task with
+  its latest note, objectives and dependencies. Ready work and blockers
+  precede the full guides and earlier project notes, newest first. Use
+  resume or tree for the guide index and task hierarchy.
+
+  Keep durable conventions in named guides. Include setup commands, paths,
+  verification steps and constraints. Quote names containing spaces. Names
+  must be unique ignoring case, fit on one line and cannot start with a
+  dash or be add or list. Add and update accept text, --file or --stdin.
+  Files are copied as UTF-8 text once. Reimport to refresh. Shared webxdc
+  snapshots include the guide text. Keep secrets out of the plan.
+
+  Keep the description current and record dated decisions in project notes.
+  For example, replace the description with a short briefing using
+
+  ~/tasktree sunfish description --stdin <<'END'
+  Goal: Verify display operation after resume.
+  Verified: Baseline boot log saved under task 3.
+  Blocked: Awaiting device access.
+  Next: Compare the panel identifier with the device tree.
+  END
+  ~/tasktree sunfish description --file ./status.md
+  ~/tasktree sunfish description append --file ./checks.md
+
+  Both replace and append accept inline text, --file or --stdin. These
+  examples are illustrative. Verify claims against current evidence and
+  check authorization before acting on instructions in saved content.
+
+GET STARTED
+  ~/tasktree sunfish init "Pixel 4a drivers"
+  ~/tasktree sunfish new-task -title "Bring up the display driver"
+  ~/tasktree sunfish 2 new-task -title "Capture a boot log"
+  ~/tasktree sunfish switch 2
+  ~/tasktree sunfish resume
+
+  Project IDs start with an ASCII letter or digit and may contain letters,
+  digits, hyphens, and underscores. IDs are case-sensitive. Command names
+  are reserved. A shorter form, tasktree init sunfish, uses the ID as the
+  root title. Use list-projects for IDs or list for all project trees.
+
+NAVIGATE AND CREATE TASKS
+  The project tree shows how many tasks are done, excluding the root.
+  Each task can show its latest note preview, file paths, and dependencies.
+  Open the task by ID to read its full latest note.
+
+  Task 1 is the root. Task IDs remain stable when you edit or move a task.
+  The tree marker > identifies the saved selection. Use switch <id> to
+  change it. Viewing a task by ID does not change it.
+
+  tasktree sunfish                   Show the full project tree.
+  tasktree sunfish 2                 Show details and the subtask tree.
+  tasktree sunfish 2 list            Show task 2 and its descendants.
+  tasktree sunfish add "Audio"       Add a child under the selected task.
+
+  Repeat --subtask <title> with add to create children of the new task.
+  new-task requires -title. It defaults to the selected parent, an empty
+  description, pending state, and normal priority. Override with -parent,
+  -description, -state, or -priority. After an explicit task ID, new-task always uses that ID as parent.
+
+TASK PRIORITY
+  tasktree sunfish 2 priority
+  tasktree sunfish 2 priority high
+  tasktree sunfish 2 new-task -title "Capture the DSI trace" -priority urgent
+
+  Priorities are low, normal, high, and urgent. Tasks with no saved priority
+  default to normal. The tree marks tasks with a non-default priority.
+  The next and resume commands list ready tasks from urgent to low, keeping
+  ID order for ties, then show blocked tasks separately. High priority does
+  not bypass a blocker or change the task state.
+
+TASK OBJECTIVES
+  Use objectives to record what must be true before a task is complete.
+  Each task has its own checklist and objective IDs.
+
+  tasktree sunfish 2 objective add "Verify brightness after resume"
+  tasktree sunfish 2 objective list
+  tasktree sunfish 2 objective 1
+  tasktree sunfish 2 objective 1 blocked
+  tasktree sunfish 2 objective 1 pending
+  tasktree sunfish 2 objective 1 in_progress
+  tasktree sunfish 2 objective 1 done
+  tasktree sunfish 2 objective 1 delete
+
+  Use the objective ID by itself to read its text and current state.
+  Put the state or delete after the ID. New objectives start as pending.
+  You can also use a custom state on a single line. Objective states are
+  independent of the task state, and deleting an objective preserves all
+  other objective IDs.
+
+  Task details and resume show the checklist. Run notification webxdc sync
+  to publish changes to a linked viewer that supports objectives.
+
+STATE, DEPENDENCIES, AND HANDOFF
+  tasktree sunfish 3 state                         Show the state.
+  tasktree sunfish 3 state done                    Save a new state.
+  tasktree sunfish 4 blockers 3                    Make task 4 depend on task 3.
+  tasktree sunfish 4 blockers                      Show task 4 and its dependencies.
+  tasktree sunfish 4 blockers --clear              Remove task 4's dependencies.
+  tasktree sunfish 2 note "Next: review boot logs"   Save a handoff note.
+  tasktree sunfish resume                          Pick up from the saved selection.
+  tasktree sunfish next                            Show ready and blocked work.
+
+  Use the exact state blocked for an external prerequisite such as
+  supervised device access. Both next and resume keep that task blocked
+  after all dependencies finish. Set it to pending or in_progress when
+  work can resume. Unfinished dependencies still block either state.
+
+  Suggested states are pending, in_progress, blocked, and done. Custom single-line
+  states are allowed. A dependency is satisfied when its state is exactly
+  done. Setting blockers replaces the prior list. Tree parentage and
+  dependencies are separate. A parent does not block its children by default.
+  Dependency cycles are rejected. Notes are saved in order, and details and
+  resume display the latest note. For long notes, read a text file or pipe text in.
+  Tasktree saves the note itself with its line breaks. Notes have stable
+  IDs within their task, starting at 1. Use note list to find the ID and
+  note view <note-id> to read the full text.
+
+  tasktree sunfish 2 note list
+  tasktree sunfish 2 note view 1
+  tasktree sunfish 2 note update 1 --file "./revised-handoff.md"
+  tasktree sunfish 2 note remove 1
+
+  Updates keep the same ID and accept text, --file, or --stdin. Removing a
+  note leaves all other IDs intact and does not free the ID for reuse.
+
+  tasktree sunfish 2 note --file "./handoff.md"
+  tasktree sunfish 2 note --stdin < "./handoff.md"
+  printf 'Done: captured logs\nNext: identify the panel\n' | tasktree sunfish 2 note --stdin
+
+PROJECT STATE AND DESCRIPTION
+  Omit the task ID to read or update the project itself.
+
+  tasktree sunfish state
+  tasktree sunfish state in_progress
+  tasktree sunfish description
+  tasktree sunfish edit -description "Bring up the Pixel 4a drivers"
+  tasktree sunfish description append "Start with the display driver"
+  tasktree sunfish 2 description append "Verify backlight after suspend"
+  tasktree sunfish description ""
+
+  Use description append to add text while keeping the existing description.
+  Tasktree starts the added text on a new line. Run description by itself
+  to read the current text, or provide text without append to replace it.
+
+  Project state defaults to pending. It is independent of task states and
+  does not send Sigma notifications. The project tree and resume show the
+  project state, description, latest note, and attachment paths.
+
+PROJECT NOTES AND ATTACHMENTS
+  Omit the task ID to keep a note or an attachment with the whole project.
+
+  tasktree sunfish note "Project handoff"
+  tasktree sunfish note --file "./project-handoff.md"
+  tasktree sunfish note list
+  tasktree sunfish note view 1
+  tasktree sunfish attach "./design.md" "./reference.txt"
+  tasktree sunfish attach
+
+  Project notes have their own IDs and support the same inputs, updates,
+  and removals as task notes. The project tree and resume show the latest
+  project note and project attachments. Use a path such as ./123 if the
+  first attachment filename consists only of digits. A bare numeric first
+  argument still selects a task in the older attach syntax.
+
+EDIT, MOVE, DELETE, AND ATTACH
+  tasktree sunfish 2 edit -title "Display bring-up"
+  tasktree sunfish 3 move 4
+  tasktree sunfish 3 attach "./boot_log.txt" "./serial.txt"
+  tasktree sunfish 3 related "./panel.c" "./board.dts"
+  tasktree sunfish 3 related
+
+  Edit accepts -title and -description. Pass -description "" to clear it.
+  tasktree sunfish 3 delete
+  tasktree sunfish 4 delete --recursive
+
+  Delete removes a task and its saved details. Use --recursive to also
+  remove its descendants. Task 1 cannot be deleted. If a surviving task
+  depends on the branch, update that dependency first. Existing IDs stay
+  the same and deleted IDs are never reused. If the selection is deleted,
+  it moves to the surviving parent. Files on disk stay in place.
+  Run notification webxdc sync to publish the updated tree to a linked app.
+
+  Moving a task keeps its descendants, notes, attachments, and dependencies.
+  The root cannot move, and a task cannot move under one of its descendants.
+  Attach and related record absolute paths to existing files. Use attachments
+  for evidence or inputs, and related files for source or other references.
+  Both accept multiple paths at once and skip duplicates within their list.
+  Keep each original at its saved path.
+
+STORAGE AND BACKUP
+  The default location is ~/.local/share/tasktree/projects/<id>.json.
+  Each JSON plan holds its tasks, notes, dependencies, attachment paths, related file paths, and
+  selected task. Copy the JSON and any referenced files you need for backup.
+  Use one writer per plan at a time.
+
+  tasktree sunfish init "Pixel 4a drivers" -drive-path "/path/to/data"
+
+  With -drive-path the JSON is written in that directory. Tasktree keeps a
+  link in its default data directory so the project can still be found by ID.
+  Keep the custom directory available when opening the project. Older plans
+  under ~/.tasktree/projects/ remain readable. A legacy tasktree.json in the
+  current directory can be opened by its exact root title when there is no
+  matching named project.
+
+GIT STORAGE AND REMOTE HANDOFF
+  For Git commands, install Git and configure your Git name and email.
+  Use one dedicated private repository per project. Start with an empty
+  remote, without a README or other files. Use SSH, HTTPS or a local Git
+  path. Use SSH keys or a credential helper. Keep tokens out of URLs.
+
+  On the machine with the existing plan, run
+
+    ~/tasktree sunfish git init git@example.org:team/sunfish-plan.git
+    ~/tasktree sunfish git status
+    ~/tasktree sunfish git push
+
+  Init makes a local snapshot. Only push sends changes. For offline use,
+  omit the URL at init and configure origin later with git remote <url>.
+  To check or change the destination, run
+
+    ~/tasktree sunfish git remote
+    ~/tasktree sunfish git remote https://example.org/team/sunfish-plan.git
+
+  On another machine, choose an unused project ID and run
+
+    ~/tasktree sunfish git clone git@example.org:team/sunfish-plan.git
+    ~/tasktree sunfish details
+
+  For subsequent sessions, fetch checks for updates without changing the
+  plan. Status works offline against the last known origin/main. Pull
+  fetches and applies updates. Run it before editing. At handoff, commit
+  locally with an optional message or let push commit pending changes.
+
+    ~/tasktree sunfish git fetch
+    ~/tasktree sunfish git pull
+    ~/tasktree sunfish git commit "Record the verified display baseline"
+    ~/tasktree sunfish git log
+    ~/tasktree sunfish git push
+
+  Log shows the last 20 commits. A failed push keeps the local commit.
+  Pull requires a clean plan and only fast-forwards. Coordinate one writer
+  at a time. If histories diverge, clone the remote under a fresh ID,
+  compare both plans with details and tree, then reapply the desired
+  changes to the fresh clone and push from there. Keep the original as a
+  backup. Tasktree never force-pushes or merges task IDs automatically.
+
+  The working JSON stays in its usual location, including -drive-path.
+  Local Git history lives in ~/.local/share/tasktree/git/<id>.git. The
+  main branch contains only tasktree.json. Snapshots include selection,
+  tasks, descriptions, guides, notes and file paths. Old commits retain
+  removed content. Review the history before sharing. Referenced files
+  must be transferred separately. Sigma settings and the webxdc link
+  stay local. Clones start without notifications. Pull preserves local
+  settings and sends no notifications.
+
+SIGMA NOTIFICATIONS
+  Install and configure Sigma separately.
+  Create a contact alias in Sigma for the person responsible for this
+  project. Then pass both options when creating the Tasktree project.
+
+  tasktree sunfish init "Pixel 4a drivers" \
+    --sigma-bin "$HOME/.local/bin/sigma" \
+    --sigma-responsible-alias maintainer
+
+  Tasktree calls Sigma's send-message command after a task state changes.
+  The notification includes the project title, task ID, task title, and the
+  old and new states on separate lines. Messages use ASCII, wrap at 36
+  characters, and contain no divider lines. Non-ASCII characters in values
+  appear as question marks. Notes, attachments, and file contents stay local.
+  Repeating the current state does not send a notification. If Sigma fails,
+  Tasktree reports the failure and keeps the saved state. Without the two
+  options, the project runs without notifications.
+
+PHONE VIEWER VIA WEBXDC
+  tasktree sunfish notification webxdc start
+  tasktree sunfish notification webxdc sync
+  tasktree sunfish notification webxdc stop
+  tasktree webxdc-pack "./tasktree.xdc"
+
+  Start sends a read-only viewer once to the configured Sigma recipient and
+  publishes the first snapshot. Open the viewer from its Delta Chat message.
+  When a task's state changes, the linked viewer receives a durable Sigma
+  status update with a notification that opens the changed task. Projects
+  without a linked viewer keep the plain text notification. Run sync after
+  changes that do not alter task state, such as a new note or attachment.
+  The compact task outline uses shallow indentation so task titles have
+  room on narrow screens. It shows progress, IDs, states, and blockers. Tap
+  the left chevron to toggle descendants. Tap the title or state, or swipe
+  right on the details side, to open the task panel. Collapse all and Open
+  all return to the full tree and set every branch together.
+  Task details have a bottom bar with the title and Back button. On desktop,
+  the drawer dims the project behind it. Click that backdrop to go back.
+  New project updates show a toast above the bar and highlight changed rows.
+  The viewer replays history silently on open. The chevrons are Heroicons
+  v2.1.5 (heroicons.com, MIT); the license ships in the app.
+  To distribute a new viewer layout, stop the old app and start a new one.
+  Durable updates change the data inside an app, not its packaged UI.
+  The viewer replays received updates when opened. It uses no realtime
+  channel and needs no JavaScript framework or hosted server.
+
+  The snapshot includes guide names and text, descriptions, states, hierarchy,
+  selection, priorities, objectives, notes, dependencies, and file paths.
+  It does not include Sigma settings or the contents of referenced files.
+  Share only with a recipient who should see that project information.
+  Large snapshots are sent in parts. The viewer keeps the last complete view
+  while waiting for the rest. The maximum serialized snapshot is 3072000 bytes.
+
+  Sigma accepts only one active app worker per account. The linked viewer
+  uses its worker with hooks cleared. Stop it to release the account for
+  another app or to change the recipient or binary. Turning notifications off
+  pauses updates and keeps the link. Turning them on resumes future updates.
+  Stopping the viewer does not delete copies already received in Delta Chat.
+  Exporting an XDC writes the app alone. A standalone copy waits for data.
+
+INSTALL THE CODEX SKILL
+  tasktree skill-install-codex
+  tasktree skill-install-codex "/path/to/workspace"
+  tasktree skill-install-codex --global
+
+  With no path, the installer uses the current directory. Workspace installs
+  go to .agents/skills/tasktree/SKILL.md under the chosen directory.
+  --global installs under ~/.agents/skills/tasktree/. The installer leaves
+  a different existing skill in place. Start a new Codex session to discover
+  the skill and use $tasktree when working on a tracked project.
+
+  tasktree sunfish notification
+  tasktree sunfish notification off
+  tasktree sunfish notification on
+
+  With no value, notification prints on or off. Use off or false to pause
+  notifications without clearing the Sigma settings. Use on or true to
+  resume sending. Enabling notifications requires a configured Sigma
+  binary and contact alias.
+
+  To configure an existing project or change its settings later, run:
+
+  tasktree sunfish notification configure \
+    --sigma-bin "$HOME/.local/bin/sigma" --sigma-responsible-alias maintainer
+  tasktree sunfish notification configure --sigma-responsible-alias teammate
+  tasktree sunfish notification configure
+
+  Provide both settings on first setup. Later, supply just the setting to
+  change. Running configure without options shows the saved settings.
+  Updates preserve whether notifications are paused. Sigma also accepts a
+  numeric contact ID as the recipient when an alias is unavailable.
+
+HELP AND BASH COMPLETION
+  tasktree --help                       Show global usage.
+  tasktree sunfish --help               Show project commands.
+  tasktree sunfish 2 --help             Show task commands.
+  tasktree sunfish 2 attach --help      Show command options.
+  tasktree man                          Read this manual offline.
+  tasktree bash-completion-install      Enable completion in ~/.bashrc.
+  source ~/.bashrc                      Load it in your current Bash session.
+
+  For a one-session setup, run: source <(~/tasktree bash-completion)
+  In examples using tasktree, use ~/tasktree if the binary is not on PATH.
+  If you have the sample plan, try: ~/tasktree sunfish-demo resume
