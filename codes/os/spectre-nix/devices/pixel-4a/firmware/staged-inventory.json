@@ -1,0 +1,54 @@
+{
+  "gpu_executable": [
+    "qcom/a630_gmu.bin",
+    "qcom/a630_sqe.fw",
+    "qcom/sm7150/google/sunfish/a615_zap.mbn"
+  ],
+  "wireless_executable": [
+    "ath10k/WCN3990/hw1.0/firmware-5.bin",
+    "qca/crbtfw01.tlv",
+    "qca/crbtfw21.tlv",
+    "qca/crbtfw32.tlv",
+    "qcom/sm7150/google/sunfish/wlanmdsp.mbn"
+  ],
+  "wireless_device_data": [
+    "ath10k/WCN3990/hw1.0/board-2.bin",
+    "qca/crnv01.bin",
+    "qca/crnv21.bin",
+    "qca/crnv32.bin",
+    "qca/crnv32u.bin"
+  ],
+  "remote_processor_executable": [
+    "qcom/sm7150/google/sunfish/adsp.mbn",
+    "qcom/sm7150/google/sunfish/cdsp.mbn",
+    "qcom/sm7150/google/sunfish/ipa_fws.mbn",
+    "qcom/sm7150/google/sunfish/modem.mbn",
+    "qcom/sm7150/google/sunfish/venus.mbn"
+  ],
+  "remote_processor_configuration": [
+    "qcom/sm7150/google/sunfish/adspr.jsn",
+    "qcom/sm7150/google/sunfish/adsps.jsn",
+    "qcom/sm7150/google/sunfish/adspua.jsn",
+    "qcom/sm7150/google/sunfish/cdspr.jsn",
+    "qcom/sm7150/google/sunfish/modemr.jsn",
+    "qcom/sm7150/google/sunfish/modemuw.jsn"
+  ],
+  "fingerprint_secure_app": [
+    "qcom/sunfish/fpctzappfingerprint.mdt",
+    "qcom/sunfish/fpctzappfingerprint.b00",
+    "qcom/sunfish/fpctzappfingerprint.b01",
+    "qcom/sunfish/fpctzappfingerprint.b02",
+    "qcom/sunfish/fpctzappfingerprint.b03",
+    "qcom/sunfish/fpctzappfingerprint.b04",
+    "qcom/sunfish/fpctzappfingerprint.b05",
+    "qcom/sunfish/fpctzappfingerprint.b06",
+    "qcom/sunfish/fpctzappfingerprint.b07"
+  ],
+  "haptics_waveform": [
+    "drv2624.bin"
+  ],
+  "regulatory_data": [
+    "regulatory.db",
+    "regulatory.db.p7s"
+  ]
+}

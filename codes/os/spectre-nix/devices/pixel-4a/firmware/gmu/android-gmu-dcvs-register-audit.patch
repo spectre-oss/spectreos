@@ -1,0 +1,47 @@
+--- a/drivers/gpu/msm/adreno_a6xx_gmu.c
++++ b/drivers/gpu/msm/adreno_a6xx_gmu.c
+@@ -27,6 +27,9 @@
+ #include "adreno_a6xx.h"
+ #include "adreno_snapshot.h"
+ #include "adreno_trace.h"
++
++/* Temporary Sunfish audit: bounded readout, no extra register writes. */
++static atomic_t sunfish_dcvs_reg_samples = ATOMIC_INIT(0);
+ 
+ static const unsigned int a6xx_gmu_gx_registers[] = {
+ 	/* GMU GX */
+@@ -858,6 +861,9 @@
+ 		unsigned int perf_idx, unsigned int bw_idx)
+ {
+ 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
++	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
++	u32 ack_option, perf_setting, bw_setting, dcvs_return;
++	bool sample = atomic_inc_return(&sunfish_dcvs_reg_samples) <= 24;
+ 	int ret;
+ 
+ 	gmu_core_regwrite(device, A6XX_GMU_DCVS_ACK_OPTION, DCVS_ACK_NONBLOCK);
+@@ -866,12 +872,24 @@
+ 			FREQ_VOTE(perf_idx, CLKSET_OPTION_ATLEAST));
+ 
+ 	gmu_core_regwrite(device, A6XX_GMU_DCVS_BW_SETTING, BW_VOTE(bw_idx));
++	if (sample) {
++		gmu_core_regread(device, A6XX_GMU_DCVS_ACK_OPTION, &ack_option);
++		gmu_core_regread(device, A6XX_GMU_DCVS_PERF_SETTING, &perf_setting);
++		gmu_core_regread(device, A6XX_GMU_DCVS_BW_SETTING, &bw_setting);
++	}
+ 
+ 	ret = a6xx_gmu_oob_set(adreno_dev, oob_dcvs);
+ 	if (ret == 0)
+ 		gmu_core_regread(device, A6XX_GMU_DCVS_RETURN, &ret);
+ 
+ 	a6xx_gmu_oob_clear(adreno_dev, oob_dcvs);
++	if (sample) {
++		gmu_core_regread(device, A6XX_GMU_DCVS_RETURN, &dcvs_return);
++		dev_notice(&gmu->pdev->dev,
++			"sunfish-dcvs-reg: idx=%u/%u ack=%08x perf=%08x bw=%08x return=%08x ret=%d\n",
++			perf_idx, bw_idx, ack_option, perf_setting, bw_setting,
++			dcvs_return, ret);
++	}
+ 
+ 	return ret;
+ }

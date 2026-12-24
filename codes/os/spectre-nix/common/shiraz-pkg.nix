@@ -147,7 +147,8 @@ in stdenv.mkDerivation {
     "$CXX" -std=c++17 -O2 -Wall -Wextra \
       -Iinclude -I"$jni_inc" -I"$jni_inc/linux" \
       -fPIC -shared -Wl,-z,defs \
-      native/power.cpp -o built-jni/libshiraz-power.so -ldl
+      native/power.cpp native/backends/common/resource_lease.cpp \
+      -o built-jni/libshiraz-power.so -ldl -pthread
 
     "$CXX" -std=c++17 -O2 -Wall -Wextra \
       -Iinclude -I"$jni_inc" -I"$jni_inc/linux" \

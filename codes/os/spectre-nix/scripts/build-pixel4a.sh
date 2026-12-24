@@ -29,7 +29,15 @@ if [[ -z "$store" && ! -d /nix/store ]]; then
 fi
 
 firmware_args=()
-if [[ "${SUNFISH_LOCAL_FIRMWARE:-0}" == 1 ]]; then
+if [[ "${SUNFISH_BLOB_FREE_EXPERIMENT:-0}" == 1 ]]; then
+  [[ "${SUNFISH_LOCAL_FIRMWARE:-0}" != 1 ]] || {
+    echo "Blob-free experiment cannot use local device firmware" >&2
+    exit 2
+  }
+  firmware=""
+  firmware_args=(--arg blobFreeExperiment true)
+  touch "$run/blob-free-experiment"
+elif [[ "${SUNFISH_LOCAL_FIRMWARE:-0}" == 1 ]]; then
   firmware=""
   firmware_args=(--arg localSunfishFirmware true)
   touch "$run/local-firmware"
@@ -104,13 +112,21 @@ if [[ -n "${PREBUILT_KERNEL:-}" ]]; then
   args+=(--argstr prebuiltKernelPath "$(realpath "$PREBUILT_KERNEL")")
 fi
 
+eval_flags=()
+[[ -n "$store" ]] && eval_flags=(--store "$store" --option build-users-group "")
 cd "$port"
+if [[ "${SUNFISH_BLOB_FREE_EXPERIMENT:-0}" == 1 ]]; then
+  toplevel_drv=$(nix-instantiate "${eval_flags[@]}" . "${args[@]}" \
+    -A config.system.build.toplevel --add-root "$run/blob-free-toplevel.drv")
+  audit_args=()
+  [[ -n "$store" ]] && audit_args=(--store "$store")
+  python3 "$port/devices/pixel-4a/firmware/audit-derivation-firmware.py" \
+    "${audit_args[@]}" "$toplevel_drv"
+fi
 nix-build "${nix_flags[@]}" . "${args[@]}" -A config.mobile.boot.stage-1.kernel.package -o "$run/kernel-result"
 nix-build "${nix_flags[@]}" . "${args[@]}" -A config.system.build.initialRamdisk -o "$run/initrd-result"
 nix-build "${nix_flags[@]}" . "${args[@]}" -A config.system.build.toplevel -o "$run/toplevel-result"
 
-eval_flags=()
-[[ -n "$store" ]] && eval_flags=(--store "$store" --option build-users-group "")
 if [[ "${SUNFISH_CACHE_INPUTS_ONLY:-0}" == 1 ]]; then
   nix-instantiate "${eval_flags[@]}" . "${args[@]}" -A config.mobile.generatedFilesystems.rootfs.output \
     --add-root "$run/rootfs-recipe" >/dev/null
@@ -133,11 +149,31 @@ resolve_out() {
 
 kernel_out=$(resolve_out "$run/kernel-result")
 initrd_out=$(resolve_out "$run/initrd-result")
+if [[ "${SUNFISH_BLOB_FREE_EXPERIMENT:-0}" == 1 ]]; then
+  python3 "$port/devices/pixel-4a/firmware/audit-initrd-firmware.py" \
+    "$initrd_out/initrd"
+  toplevel_out=$(resolve_out "$run/toplevel-result")
+  audit_args=()
+  if [[ -n "$store" ]]; then
+    audit_args=(--store "$store")
+    toplevel_out=${toplevel_out#"$store"}
+  fi
+  python3 "$port/devices/pixel-4a/firmware/audit-closure-firmware.py" \
+    "${audit_args[@]}" "$toplevel_out"
+fi
 
 # Staged app/rescue source trees have already been imported into the Nix store.
 rm -rf "$run/src" "$run/rescue-src"
 
-mkdir -p "$run/boot/spectreos" "$run/boot/loader/entries"
+mkdir -p "$run/boot/spectreos" "$run/boot/loader/entries" "$run/boot/EFI/BOOT"
+toplevel_out=$(resolve_out "$run/toplevel-result")
+systemd_out=$(resolve_out "$toplevel_out/systemd")
+efi_loader="$systemd_out/lib/systemd/boot/efi/systemd-bootaa64.efi"
+[[ -s "$efi_loader" ]] || {
+  echo "Missing ARM64 systemd-boot in the Nix system closure: $efi_loader" >&2
+  exit 1
+}
+install -m 0644 "$efi_loader" "$run/boot/EFI/BOOT/BOOTAA64.EFI"
 cp --reflink=auto "$initrd_out/initrd" "$run/boot/spectreos/initrd"
 if [[ -f "$kernel_out/vmlinuz.efi" ]]; then
   cp "$kernel_out/vmlinuz.efi" "$run/boot/spectreos/vmlinuz"

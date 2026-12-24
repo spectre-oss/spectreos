@@ -1,0 +1,62 @@
+diff --git a/drivers/gpu/msm/kgsl_hfi.c b/drivers/gpu/msm/kgsl_hfi.c
+index 64fa16389..db6b35b8d 100644
+--- a/drivers/gpu/msm/kgsl_hfi.c
++++ b/drivers/gpu/msm/kgsl_hfi.c
+@@ -12,6 +12,7 @@
+  */
+ 
+ #include "kgsl_device.h"
++#include <linux/moduleparam.h>
+ #include "kgsl_hfi.h"
+ #include "kgsl_gmu.h"
+ #include "adreno.h"
+@@ -283,6 +284,14 @@ static void receive_ack_cmd(struct gmu_device *gmu, void *rcvd,
+ #define MSG_HDR_SET_SEQNUM(hdr, num) \
+ 	(((hdr) & 0xFFFFF) | ((num) << 20))
+ 
++static bool sunfish_hfi_audit;
++module_param(sunfish_hfi_audit, bool, 0400);
++static atomic_t sunfish_hfi_audit_count = ATOMIC_INIT(0);
++static bool sunfish_hfi_vote_audit;
++module_param(sunfish_hfi_vote_audit, bool, 0400);
++static atomic_t sunfish_hfi_perf_dumped = ATOMIC_INIT(0);
++static atomic_t sunfish_hfi_bw_dumped = ATOMIC_INIT(0);
++
+ static int poll_adreno_gmu_reg(struct adreno_device *adreno_dev,
+ 	enum adreno_regs offset_name, unsigned int expected_val,
+ 	unsigned int mask, unsigned int timeout_ms)
+@@ -315,6 +324,34 @@ static int hfi_send_cmd(struct gmu_device *gmu, uint32_t queue_idx,
+ 	struct adreno_device *adreno_dev = ADRENO_DEVICE(hfi->kgsldev);
+ 
+ 	*cmd = MSG_HDR_SET_SEQNUM(*cmd, seqnum);
++	if (sunfish_hfi_audit && atomic_inc_return(&sunfish_hfi_audit_count) <= 16) {
++		u32 id = MSG_HDR_GET_ID(*cmd);
++		u32 words = MSG_HDR_GET_SIZE(*cmd);
++
++		if (id == H2F_MSG_INIT || id == H2F_MSG_FW_VER ||
++		    id == H2F_MSG_PERF_TBL || id == H2F_MSG_BW_VOTE_TBL ||
++		    id == H2F_MSG_TEST)
++			dev_notice(&gmu->pdev->dev,
++				   "sunfish-hfi-audit: id=%u words=%u seq=%u arg1=%08x arg2=%08x\n",
++				   id, words, seqnum, words > 1 ? cmd[1] : 0,
++				   words > 2 ? cmd[2] : 0);
++	}
++	if (sunfish_hfi_vote_audit) {
++		u32 id = MSG_HDR_GET_ID(*cmd);
++		u32 words = MSG_HDR_GET_SIZE(*cmd);
++		atomic_t *seen = NULL;
++		u32 i;
++
++		if (id == H2F_MSG_PERF_TBL && words == 43)
++			seen = &sunfish_hfi_perf_dumped;
++		else if (id == H2F_MSG_BW_VOTE_TBL && words == 160)
++			seen = &sunfish_hfi_bw_dumped;
++		if (seen && atomic_cmpxchg(seen, 0, 1) == 0)
++			for (i = 0; i < words; i++)
++				dev_notice(&gmu->pdev->dev,
++					   "sunfish-hfi-vote: id=%u word=%u value=%08x\n",
++					   id, i, cmd[i]);
++	}
+ 	if (ret_cmd == NULL)
+ 		return hfi_queue_write(gmu, queue_idx, cmd);
+ 

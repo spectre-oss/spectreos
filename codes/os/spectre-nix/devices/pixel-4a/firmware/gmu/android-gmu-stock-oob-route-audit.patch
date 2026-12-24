@@ -1,0 +1,40 @@
+--- a/drivers/gpu/msm/adreno_a6xx_gmu.c
++++ b/drivers/gpu/msm/adreno_a6xx_gmu.c
+@@ -996,7 +996,9 @@
+ 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
+ 	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
+ 	u32 ack_option, perf_setting, bw_setting, dcvs_return;
++	u32 enabled[4] = { 0 }, routed[4] = { 0 };
+ 	bool sample = atomic_inc_return(&sunfish_dcvs_reg_samples) <= 24;
++	unsigned int i;
+ 	int ret;
+ 
+ 	gmu_core_regwrite(device, A6XX_GMU_DCVS_ACK_OPTION, DCVS_ACK_NONBLOCK);
+@@ -1009,9 +1011,16 @@
+ 		gmu_core_regread(device, A6XX_GMU_DCVS_ACK_OPTION, &ack_option);
+ 		gmu_core_regread(device, A6XX_GMU_DCVS_PERF_SETTING, &perf_setting);
+ 		gmu_core_regread(device, A6XX_GMU_DCVS_BW_SETTING, &bw_setting);
++		for (i = 0; i < ARRAY_SIZE(enabled); i++)
++			gmu_core_regread(device, A6XX_GMU_HOST2GMU_INTR_EN_0 + i,
++					&enabled[i]);
+ 	}
+ 
+ 	ret = a6xx_gmu_oob_set(adreno_dev, oob_dcvs);
++	if (sample)
++		for (i = 0; i < ARRAY_SIZE(routed); i++)
++			gmu_core_regread(device, A6XX_GMU_HOST2GMU_INTR_INFO_0 + i,
++					&routed[i]);
+ 	if (ret == 0)
+ 		gmu_core_regread(device, A6XX_GMU_DCVS_RETURN, &ret);
+ 
+@@ -1022,6 +1031,10 @@
+ 			"sunfish-dcvs-reg: idx=%u/%u ack=%08x perf=%08x bw=%08x return=%08x ret=%d\n",
+ 			perf_idx, bw_idx, ack_option, perf_setting, bw_setting,
+ 			dcvs_return, ret);
++		dev_notice(&gmu->pdev->dev,
++			"sunfish-stock-oob-route: idx=%u en=%08x/%08x/%08x/%08x info=%08x/%08x/%08x/%08x ret=%d\n",
++			perf_idx, enabled[0], enabled[1], enabled[2], enabled[3],
++			routed[0], routed[1], routed[2], routed[3], ret);
+ 	}
+ 
+ 	return ret;

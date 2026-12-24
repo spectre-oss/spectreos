@@ -1,0 +1,67 @@
+SUNFISH INDEPENDENT SQE LOADER GATES
+============================================================
+Checked: 2026-12-06
+
+============================================================
+Evidence from the current public kernel source
+============================================================
+codes/kernel/drivers/gpu/drm/msm/adreno/adreno_gpu.c:
+  adreno_fw_create_bo() copies firmware bytes starting at offset 4 into
+  GPU-readable memory. The first file word is a container word, not SQE
+  instruction zero.
+
+codes/kernel/drivers/gpu/drm/msm/adreno/a6xx_catalog.c:
+  The qcom,sm7150 / Adreno 618 entry requests a630_sqe.fw and
+  a630_gmu.bin, with a615_zap.mbn as its ZAP image.
+
+codes/kernel/drivers/gpu/drm/msm/adreno/a6xx_gpu.c:
+  a6xx_ucode_check_version() examines loaded instruction word zero for
+  a630_sqe.fw. It accepts a recognized patched-version tag or a version
+  at least 0x190, and sets has_whereami on acceptance. Failure returns
+  -EPERM from a6xx_ucode_load().
+
+The loader now rejects a firmware file of at most four bytes before
+subtracting its container word to create a GPU buffer. The A6xx SQE
+version check also requires the container word plus three instruction
+words before reading the patched-version field. This length check uses
+the firmware file size, not the page-rounded GEM object size. The A7xx
+early-accept path now releases its temporary buffer mapping as well.
+The full Pixel LLVM/CFI kernel rebuilt on 2026-12-06 (Image SHA-256
+5bb5b1d50de6511a0e6267b4ce8592304c92a6df6aa10c7c44e5bfdc11924ac0);
+all 824 staged file hashes verified. These are malformed-image guards,
+not approval of an independent SQE program or a phone execution test.
+
+The independent packet and register-list lab images have file word zero
+0x00000000 and loaded
+instruction word zero 0x016ee001. Its low 12 bits are 0x001, below 0x190;
+its low nibble is 0x1, not the recognized patched tag 0xa. The kernel's
+current A630 check therefore rejects these images before SQE execution.
+The host calculation was repeated against the checked-in lab images.
+
+Do not change the independent version word merely to imitate a vendor
+security-fix version. That would make the gate pass without proving the
+other fixes that gate represents. A future independent image needs its own
+explicit driver identity and review of the security properties covered by
+the gate, followed by physical validation.
+
+============================================================
+Separate ZAP path
+============================================================
+The Sunfish device tree sets zap-shader firmware-name to
+qcom/sm7150/google/sunfish/a615_zap.mbn. adreno_zap_shader_load() calls
+qcom_mdt_load() and qcom_pas_auth_and_reset(). This is a separate secure
+world authorization path, not covered by SQE emulation. The driver's
+SECVID_TRUST_CNTL fallback is selected only when the ZAP load call returns
+-ENODEV; it has not been shown safe or functional on this Pixel.
+No independent ZAP image has been authorized on the phone.
+
+============================================================
+Current test boundary
+============================================================
+The SQE packet and register-list lab images passed host Mesa QRisc
+emulator tests. The earlier
+physical Pixel test executed only the small arithmetic boot probe through
+a temporary diagnostic patch, then restored the original SQE program.
+None of these lab images is installed in the normal firmware search path or
+loaded by the physical Pixel. GMU, ZAP, and the rest of the SQE packet
+stream remain required for production GPU functionality.

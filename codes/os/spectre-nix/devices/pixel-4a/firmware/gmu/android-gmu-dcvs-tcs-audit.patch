@@ -1,0 +1,78 @@
+--- a/drivers/gpu/msm/kgsl_gmu.c
++++ b/drivers/gpu/msm/kgsl_gmu.c
+@@ -30,6 +30,8 @@
+ 
+ static bool sunfish_tcs_audit;
+ module_param(sunfish_tcs_audit, bool, 0400);
++static bool sunfish_tcs_dcvs_audit;
++module_param(sunfish_tcs_dcvs_audit, bool, 0400);
+ 
+ #undef MODULE_PARAM_PREFIX
+ #define MODULE_PARAM_PREFIX "kgsl."
+@@ -120,6 +122,26 @@
+ 	}
+ }
+ 
++struct sunfish_dcvs_tcs_state {
++	u32 status, enabled, gfx_addr, gfx_data, mx_addr, mx_data;
++	u32 gx_vote_idx, mx_vote_idx;
++};
++
++static void sunfish_dcvs_tcs_read(struct kgsl_device *device,
++		struct sunfish_dcvs_tcs_state *state)
++{
++	const unsigned int base = A6XX_RSCC_TCS3_DRV0_STATUS;
++
++	gmu_core_regread(device, base, &state->status);
++	gmu_core_regread(device, base + 1, &state->enabled);
++	gmu_core_regread(device, base + 7 + 5 * 6, &state->gfx_addr);
++	gmu_core_regread(device, base + 8 + 5 * 6, &state->gfx_data);
++	gmu_core_regread(device, base + 7 + 5 * 7, &state->mx_addr);
++	gmu_core_regread(device, base + 8 + 5 * 7, &state->mx_data);
++	gmu_core_regread(device, A6XX_GMU_GX_VOTE_IDX, &state->gx_vote_idx);
++	gmu_core_regread(device, A6XX_GMU_MX_VOTE_IDX, &state->mx_vote_idx);
++}
++
+ unsigned int gmu_get_memtype_base(struct gmu_device *gmu,
+ 		enum gmu_mem_type type)
+ {
+@@ -566,6 +588,9 @@
+ static int gmu_dcvs_set(struct kgsl_device *device,
+ 		unsigned int gpu_pwrlevel, unsigned int bus_level)
+ {
++	static atomic_t sunfish_dcvs_samples = ATOMIC_INIT(0);
++	struct sunfish_dcvs_tcs_state before, after;
++	bool sample = false;
+ 	int ret = 0;
+ 	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
+ 	struct adreno_device *adreno_dev = ADRENO_DEVICE(device);
+@@ -601,12 +626,29 @@
+ 		clear_bit(GMU_DCVS_REPLAY, &device->gmu_core.flags);
+ 		return 0;
+ 	}
++	if (sunfish_tcs_dcvs_audit &&
++	    atomic_inc_return(&sunfish_dcvs_samples) <= 24) {
++		sunfish_dcvs_tcs_read(device, &before);
++		sample = true;
++	}
+ 
+ 	if (ADRENO_QUIRK(adreno_dev, ADRENO_QUIRK_HFI_USE_REG))
+ 		ret = gmu_dev_ops->rpmh_gpu_pwrctrl(adreno_dev,
+ 			GMU_DCVS_NOHFI, req.freq, req.bw);
+ 	else if (test_bit(GMU_HFI_ON, &device->gmu_core.flags))
+ 		ret = hfi_send_req(gmu, H2F_MSG_GX_BW_PERF_VOTE, &req);
++	if (sample) {
++		sunfish_dcvs_tcs_read(device, &after);
++		dev_notice(&gmu->pdev->dev,
++			"sunfish-dcvs: freq=%u bw=%u ret=%d before=%08x/%08x/%08x/%08x/%08x/%08x after=%08x/%08x/%08x/%08x/%08x/%08x vote=%08x/%08x->%08x/%08x\n",
++			req.freq, req.bw, ret,
++			before.status, before.enabled, before.gfx_addr,
++			before.gfx_data, before.mx_addr, before.mx_data,
++			after.status, after.enabled, after.gfx_addr,
++			after.gfx_data, after.mx_addr, after.mx_data,
++			before.gx_vote_idx, before.mx_vote_idx,
++			after.gx_vote_idx, after.mx_vote_idx);
++	}
+ 
+ 	if (ret) {
+ 		dev_err_ratelimited(&gmu->pdev->dev,

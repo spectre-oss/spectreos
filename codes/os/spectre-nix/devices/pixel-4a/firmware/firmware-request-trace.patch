@@ -1,0 +1,108 @@
+diff --git a/drivers/base/firmware_loader/main.c b/drivers/base/firmware_loader/main.c
+index 24213a0ea..d3070243e 100644
+--- a/drivers/base/firmware_loader/main.c
++++ b/drivers/base/firmware_loader/main.c
+@@ -40,6 +40,9 @@
+ 
+ #include <generated/utsrelease.h>
+ 
++#define CREATE_TRACE_POINTS
++#include <trace/events/firmware_request.h>
++
+ #include "../base.h"
+ #include "firmware.h"
+ #include "fallback.h"
+@@ -586,6 +589,7 @@ fw_get_filesystem_firmware(struct device *device, struct fw_priv *fw_priv,
+ 			fw_priv->size = size;
+ 		}
+ 		fw_state_done(fw_priv);
++		trace_filesystem(fw_priv->fw_name, path);
+ 		break;
+ 	}
+ 	__putname(path);
+@@ -756,6 +760,7 @@ _request_firmware_prepare(struct firmware **firmware_p, const char *name,
+ 
+ 	if (firmware_request_builtin_buf(firmware, name, dbuf, size)) {
+ 		dev_dbg(device, "using built-in %s\n", name);
++		trace_source(name, "built-in");
+ 		return 0; /* assigned */
+ 	}
+ 
+@@ -772,6 +777,7 @@ _request_firmware_prepare(struct firmware **firmware_p, const char *name,
+ 		ret = fw_state_wait(fw_priv);
+ 		if (!ret) {
+ 			fw_set_page_data(fw_priv, firmware);
++			trace_source(name, "shared");
+ 			return 0; /* assigned */
+ 		}
+ 	}
+@@ -903,6 +909,7 @@ _request_firmware(const struct firmware **firmware_p, const char *name,
+ 	}
+ 
+ out:
++	trace_result(name ? name : "", ret);
+ 	if (ret < 0) {
+ 		fw_abort_batch_reqs(fw);
+ 		release_firmware(fw);
+diff --git a/include/trace/events/firmware_request.h b/include/trace/events/firmware_request.h
+new file mode 100644
+index 000000000..71ed232f0
+--- /dev/null
++++ b/include/trace/events/firmware_request.h
+@@ -0,0 +1,56 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM firmware_request
++
++#if !defined(_TRACE_FIRMWARE_REQUEST_H) || defined(TRACE_HEADER_MULTI_READ)
++#define _TRACE_FIRMWARE_REQUEST_H
++
++#include <linux/tracepoint.h>
++
++TRACE_EVENT(result,
++	TP_PROTO(const char *name, int status),
++	TP_ARGS(name, status),
++	TP_STRUCT__entry(
++		__string(name, name)
++		__field(int, status)
++	),
++	TP_fast_assign(
++		__assign_str(name);
++		__entry->status = status;
++	),
++	TP_printk("name=%s status=%d", __get_str(name), __entry->status)
++);
++
++/* A successful filesystem load; the path is copied before __putname(). */
++TRACE_EVENT(filesystem,
++	TP_PROTO(const char *name, const char *path),
++	TP_ARGS(name, path),
++	TP_STRUCT__entry(
++		__string(name, name)
++		__string(path, path)
++	),
++	TP_fast_assign(
++		__assign_str(name);
++		__assign_str(path);
++	),
++	TP_printk("name=%s path=%s", __get_str(name), __get_str(path))
++);
++
++/* A built-in image, or an already-loading/loaded shared cache entry. */
++TRACE_EVENT(source,
++	TP_PROTO(const char *name, const char *kind),
++	TP_ARGS(name, kind),
++	TP_STRUCT__entry(
++		__string(name, name)
++		__string(kind, kind)
++	),
++	TP_fast_assign(
++		__assign_str(name);
++		__assign_str(kind);
++	),
++	TP_printk("name=%s kind=%s", __get_str(name), __get_str(kind))
++);
++
++#endif
++
++#include <trace/define_trace.h>

@@ -1,0 +1,42 @@
+--- a/drivers/gpu/msm/kgsl_pwrctrl.c
++++ b/drivers/gpu/msm/kgsl_pwrctrl.c
+@@ -22,6 +22,7 @@
+ #include <linux/msm_adreno_devfreq.h>
+ #include <linux/of_device.h>
+ #include <linux/thermal.h>
++#include <linux/moduleparam.h>
+ 
+ #include "kgsl.h"
+ #include "kgsl_pwrscale.h"
+@@ -30,6 +31,10 @@
+ #include "kgsl_gmu_core.h"
+ #include "kgsl_trace_power.h"
+ 
++static bool sunfish_bus_audit;
++module_param(sunfish_bus_audit, bool, 0400);
++static atomic_t sunfish_bus_samples = ATOMIC_INIT(0);
++
+ #define KGSL_PWRFLAGS_POWER_ON 0
+ #define KGSL_PWRFLAGS_CLK_ON   1
+ #define KGSL_PWRFLAGS_AXI_ON   2
+@@ -231,14 +236,19 @@
+ 		unsigned int buslevel)
+ {
+ 	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
++	bool gmu_scales = gmu_core_scales_bandwidth(device);
+ 	int ret = 0;
+ 
+ 	/* GMU scales BW */
+-	if (gmu_core_scales_bandwidth(device))
++	if (gmu_scales)
+ 		ret = gmu_core_dcvs_set(device, INVALID_DCVS_IDX, buslevel);
+ 	else if (pwr->pcl)
+ 		/* Linux bus driver scales BW */
+ 		ret = msm_bus_scale_client_update_request(pwr->pcl, buslevel);
++	if (sunfish_bus_audit &&
++	    atomic_inc_return(&sunfish_bus_samples) <= 32)
++		pr_notice("sunfish-bus: level=%u gmu=%u client=%u ret=%d\n",
++			buslevel, gmu_scales, !!pwr->pcl, ret);
+ 
+ 	if (ret)
+ 		KGSL_PWR_ERR(device, "GPU BW scaling failure: %d\n", ret);

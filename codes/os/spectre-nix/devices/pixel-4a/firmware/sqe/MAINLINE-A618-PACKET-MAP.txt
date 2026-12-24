@@ -1,0 +1,176 @@
+PIXEL 4A MAINLINE A618 SQE PACKET MAP
+============================================================
+Checked: 2026-12-06
+Purpose: Track the packet behavior needed by the actual DRM/MSM path.
+This is source evidence and host-lab coverage, not a phone validation.
+
+============================================================
+Source path selected for Sunfish
+============================================================
+codes/kernel/drivers/gpu/drm/msm/adreno/a6xx_catalog.c:
+  The qcom,sm7150 Adreno 618 entry uses a6xx_gpu_funcs, a630_sqe.fw,
+  a630_gmu.bin and a615_zap.mbn. It does not set the PREEMPTION quirk.
+codes/kernel/drivers/gpu/drm/msm/adreno/a6xx_gpu.c:
+  a6xx_gpu_funcs.submit is a6xx_submit(). With the default preemption
+  setting, a6xx_gpu_init() chooses one ring for this catalog entry.
+  The paths below are still conditional on driver state and submissions.
+
+============================================================
+Initialization sequence
+============================================================
+CP_ME_INIT, 8 dwords:
+  a6xx_cp_init() emits the fixed A6xx init shape. The independent
+  mainline-packet-probe.asm validates all eight words in Mesa's emulator.
+CP_WHERE_AM_I, 2 dwords:
+  a6xx_flush() may emit this when has_whereami is true and hw_apriv is
+  false. The lab probe writes the synthetic read pointer to the supplied
+  64-bit shadow address. Live read-pointer meaning is unverified.
+CP_SET_SECURE_MODE, 1 dword:
+  Emitted after successful ZAP load. The lab probe does not handle it.
+  The ZAP authorization path and secure-mode effect remain unresolved.
+
+============================================================
+Submission and context-change packets
+============================================================
+CP_SET_PROTECTED_MODE, 1 dword; type-4 SRAM-init register write;
+CP_SMMU_TABLE_UPDATE, 4 dwords; CP_WAIT_REG_MEM, 6 dwords:
+  These appear in a6xx_set_pagetable() on a context change.
+  CP_SMMU_TABLE_UPDATE is unconditional once a new page table is found;
+  protected-mode, SRAM-init and wait packets depend on sysprof and the
+  A6xx branch. No Pixel result proves their effects.
+  The lab dispatcher now handles only the exact A6xx CP_WAIT_REG_MEM
+  form for RBBM_PERFCTR_SRAM_INIT_STATUS (register 0x50f): WRITE_EQ,
+  reference/mask 1, high address 0 and zero delay. It checks all six
+  words, reads at most 64 times, and rejects on timeout. Mesa's QRisc
+  emulator passed immediate-ready, delayed-ready, timeout, pre-init and
+  six changed-word cases without GPU writes. The emulator does not model
+  SRAM initialization or change the SMMU. The Pixel status register's
+  behavior is not established by this synthetic test.
+  The preceding type-4 write to RBBM_PERFCTR_SRAM_INIT_CMD (0x50e) is
+  now accepted only for one dword with value 1. The emulator checked the
+  register write, rejected wrong register/count/value and pre-init use,
+  and passed a command-then-wait sequence whose status bit became ready
+  after two unsuccessful polls. The emulator does not model actual SRAM
+  initialization or its delay.
+CP_MEM_WRITE, 5 dwords:
+  a6xx_set_pagetable() records TTBR0 and sequence state. The lab probe
+  checks three consecutive synthetic GPU-memory writes only.
+CP_EVENT_WRITE, 1 dword:
+  a6xx_set_pagetable() requests CACHE_INVALIDATE. a6xx_submit() also
+  requests depth/color CCU invalidation. The emulator does not model
+  the cache effects; the lab probe leaves these packets unsupported.
+  The host test confirms each emitted 1-dword event (0x18, 0x19,
+  0x31) is rejected without a GPU memory or register write. This is a
+  safe boundary, not cache support.
+  The public PM4 register description identifies the A6xx opcode as
+  0x46, with an 8-bit event in bits 7:0. The submission events are
+  PC_CCU_INVALIDATE_DEPTH=0x18 and PC_CCU_INVALIDATE_COLOR=0x19.
+CP_REG_TO_MEM, 3 dwords:
+  a6xx_submit() samples RBBM_PERFCTR_CP(0) and CP_ALWAYS_ON_CONTEXT
+  before and after commands. The lab probe checks both exact control
+  forms and two synthetic destination dwords. The physical 64B flag
+  semantics and atomicity are not verified.
+CP_INDIRECT_BUFFER, 3 dwords:
+  a6xx_submit() uses this for user command buffers. The current lab
+  dispatcher does not execute IBs; the emulator does not prove nested
+  command execution or address isolation here.
+  Mesa 26.1.4's public QRisc documentation shows the three packet words
+  as target address low, target address high, and size in dwords. It
+  describes writing these to CP_IB1_BASE_LO/HI and CP_IB1_DWORDS, or the
+  corresponding IB2 registers for a nested buffer. The public A6xx
+  control-register map places IB1_BASE at 0x010, IB1_DWORDS at 0x012,
+  IB2_BASE at 0x014, IB2_DWORDS at 0x016, and IB_LEVEL at 0x054.
+  Mesa's emulator does not model the IB register execution transition,
+  so simply writing them would produce an unverified success. The next
+  lab gate requires an emulator that fetches the bounded target buffer,
+  executes a nested packet, returns to its parent, and rejects an invalid
+  GPU address or excessive nesting without side effects. Keep this opcode
+  rejected until that gate passes; physical validation is still required.
+  A separate source-only ib-control-probe.asm now tests the first step:
+  it accepts a three-word aligned lab address whose full byte range fits
+  [0x100006000, 0x10000a000) and a size from 1 to 4096 dwords, then
+  writes IB1 or IB2 base/size registers for lab IB_LEVEL low-bit values
+  0 or 1, checking all three words in both banks. Values 2 and 3 reject.
+  High IB_LEVEL bits are ignored by this lab selection. This
+  follows the public A6xx offset-selection example; the physical level
+  encoding remains unverified. Sixteen host fixtures pass, including
+  zero, over-limit and wraparound size and address rejection with no
+  GPU-memory write and rejection of level 2. The probe waits after the
+  register writes. A separate
+  harness test queues a parent NOP before the IB completes. A bounded host
+  model saves it, fetches one NOP from synthetic target memory, dispatches
+  that NOP, then restores and dispatches the parent. Wrong high-address
+  and out-of-aperture end cases reject without consuming the parent.
+  The host performs the fetch and return because Mesa does not, so the test
+  does not establish hardware IB execution or a real return transition.
+  A second host-model test switches ring to IB1 to IB2, then returns
+  through the remaining IB1 NOP and ring NOP. The QRisc probe dispatches
+  these three NOPs in order. Invalid IB2 end and high addresses preserve
+  the IB1 tail. IB level changes and queue switches are supplied by the
+  host model, not verified CP hardware behavior.
+  Source: pinned Mesa 26.1.4 src/freedreno/qrisc/README.rst and
+  src/freedreno/registers/adreno/adreno_control_regs.xml.
+Type-4 CP_SCRATCH(2), 1 dword:
+  a6xx_submit() writes the sequence fence value. The lab probe accepts
+  only this exact register/length after init and tests rejection cases.
+CP_EVENT_WRITE, 4 dwords:
+  a6xx_submit() requests CACHE_FLUSH_TS, writes the fence sequence to
+  memory and triggers an interrupt. This is required for completion.
+  The emulator has no verified cache/interrupt model; the lab probe
+  does not accept or simulate this packet.
+  The current kernel emits event word 0x80000004 (CACHE_FLUSH_TS=0x04,
+  IRQ=bit 31), then fence GPU address low/high and submit->seqno.
+  The public PM4 description says this event flushes dirty UCHE data;
+  bit 30 selects a timestamp instead of the packet value. The current
+  kernel leaves that bit clear and supplies seqno. Therefore a
+  memory-only SQE implementation that writes seqno and raises an IRQ
+  would still lack the required cache ordering. A hardware-backed event
+  implementation and physical cache/interrupt verification are needed.
+  The host test confirms the emitted 0x80000004 form is rejected without a GPU
+  memory or register write. No completion fence is implemented.
+
+  The pinned Mesa 26.1.4 register descriptions expose QRisc pipe
+  EVENT_CMD (0xe7), EVENT_TS_ADDR (0xe8), EVENT_TS_CTRL (0xea), and
+  EVENT_TS_DATA (0xeb). EVENT_CMD has an event type and timestamp-write
+  and cache-flush-pending controls. The A6xx description sketches an
+  event-start, SP/PC initiator, context-done, event-end sequence.
+  These descriptions are evidence of a control path, but do not establish
+  the required cache ordering or interrupt behavior. Mesa's QRisc
+  emulator models NRT_ADDR/DATA pipe access but not this event actuator.
+  Therefore the lab does not translate CP_EVENT_WRITE into pipe writes.
+
+Source for event values and format:
+  codes/kernel/drivers/gpu/drm/msm/registers/adreno/adreno_pm4.xml
+  codes/kernel/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+  pinned Mesa 26.1.4:
+    src/freedreno/registers/adreno/adreno_pipe_regs.xml
+    src/freedreno/registers/adreno/a6xx.xml
+    src/freedreno/qrisc/emu-regs.c
+CP_WHERE_AM_I, 2 dwords:
+  a6xx_flush() may append it after the above sequence. Host-only shadow
+  write support is present, subject to the live-pointer limitation.
+
+============================================================
+Conditional paths and coverage boundary
+============================================================
+The performance-counter selection stream emits a 3-dword CP_MEM_WRITE;
+that form passes bounded host tests. Preemption can be explicitly
+requested, and non-default paths add packets such as
+CP_CONTEXT_SWITCH_YIELD, CP_SET_PSEUDO_REG and CP_WAIT_TIMESTAMP.
+They are not covered by the current lab image.
+
+The mainline lab image is not loaded by the current kernel: the A630
+version gate rejects its independent version word. Removing that gate
+without a separate reviewed identity would misrepresent vendor security
+fixes. The SQE image also depends on GMU and ZAP paths that remain open.
+A physical Pixel test is needed to validate event, secure-mode, SMMU,
+IB, cache, interrupt, timing and memory-ordering behavior. No blob-free
+GPU result is claimed.
+
+On 2026-12-06, the emulator test was extended to assert that the current
+independent dispatcher rejects CP_SET_SECURE_MODE (0x66),
+CP_SET_PROTECTED_MODE (0x5f), CP_SMMU_TABLE_UPDATE (0x53), and
+CP_INDIRECT_BUFFER (0x3f) after valid initialization, without a GPU-memory
+or register write. All four rejection checks and the existing packet suite
+passed. This records the current safety boundary; none of those required
+behaviors has been implemented.

@@ -21,13 +21,13 @@ fi
 # Reject all-zero, broadcast, multicast (bit 0), or locally administered (bit 1)
 # addresses (matching stock google_wlan_mac.c).
 if [ "$HEX" = "000000000000" ] || [ "$HEX" = "ffffffffffff" ]; then
-  echo "sunfish-wlan-mac: invalid MAC $HEX; keeping driver MAC"
+  echo "sunfish-wlan-mac: invalid factory MAC; keeping driver MAC"
   exit 0
 fi
 
 FIRST_BYTE="$(printf '%d' "0x${HEX%??????????}")"
 if [ $((FIRST_BYTE & 3)) -ne 0 ]; then
-  echo "sunfish-wlan-mac: non-factory/multicast MAC $HEX; keeping driver MAC"
+  echo "sunfish-wlan-mac: non-factory/multicast MAC; keeping driver MAC"
   exit 0
 fi
 
@@ -45,7 +45,7 @@ fi
 TRIES=0
 while [ "$TRIES" -lt 5 ]; do
   if ip link set dev "$IFACE" down && ip link set dev "$IFACE" address "$MAC"; then
-    echo "sunfish-wlan-mac: configured $IFACE address $MAC"
+    echo "sunfish-wlan-mac: configured $IFACE factory address"
     if [ "$WAS_UP" -eq 1 ]; then
       ip link set dev "$IFACE" up || true
     fi

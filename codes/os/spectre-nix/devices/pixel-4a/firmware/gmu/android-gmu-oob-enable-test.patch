@@ -1,0 +1,55 @@
+--- a/drivers/gpu/msm/adreno_a6xx_gmu.c
++++ b/drivers/gpu/msm/adreno_a6xx_gmu.c
+@@ -549,12 +549,18 @@
+ module_param(sunfish_dcvs_dtcm_probe, bool, 0400);
+ static bool sunfish_oob_nvic_probe;
+ module_param(sunfish_oob_nvic_probe, bool, 0400);
++static bool sunfish_oob_enable_test;
++module_param(sunfish_oob_enable_test, bool, 0400);
+ 
+ static int a6xx_sunfish_oob_nvic_probe(struct kgsl_device *device)
+ {
+ 	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
+ 	const unsigned int mailbox = A6XX_GMU_CM3_DTCM_START + 0x110 / 4;
+ 	u32 saved[20], baseline[8] = { 0 }, after[8] = { 0 };
++	u32 saved_enable[4] = { 0 };
++	const u32 stock_enable[] = {
++		0x00000001, 0x000000fe, 0x00ff0000, 0xff000000,
++	};
+ 	u32 enabled[4] = { 0 }, routed[4] = { 0 };
+ 	u32 ready = 0, raw_before = 0, raw_set = 0, raw_clear = 0;
+ 	unsigned int i, poll;
+@@ -565,6 +571,13 @@
+ 		gmu_core_regread(device, mailbox + i, &saved[i]);
+ 		gmu_core_regwrite(device, mailbox + i, 0);
+ 	}
++	if (sunfish_oob_enable_test)
++		for (i = 0; i < ARRAY_SIZE(stock_enable); i++) {
++			gmu_core_regread(device, A6XX_GMU_HOST2GMU_INTR_EN_0 + i,
++					&saved_enable[i]);
++			gmu_core_regwrite(device, A6XX_GMU_HOST2GMU_INTR_EN_0 + i,
++					stock_enable[i]);
++		}
+ 	gmu_core_blkwrite(device, A6XX_GMU_CM3_ITCM_START,
+ 			sunfish_oob_nvic_code, sizeof(sunfish_oob_nvic_code));
+ 	wmb();
+@@ -601,13 +614,17 @@
+ 	}
+ 	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
+ 	wmb();
++	if (sunfish_oob_enable_test)
++		for (i = 0; i < ARRAY_SIZE(saved_enable); i++)
++			gmu_core_regwrite(device, A6XX_GMU_HOST2GMU_INTR_EN_0 + i,
++					saved_enable[i]);
+ 	for (i = 0; i < ARRAY_SIZE(after); i++)
+ 		gmu_core_regread(device, mailbox + 12 + i, &after[i]);
+ 	for (i = 0; i < ARRAY_SIZE(saved); i++)
+ 		gmu_core_regwrite(device, mailbox + i, saved[i]);
+ 	dev_notice(&gmu->pdev->dev,
+-		"sunfish-oob-route: ready=%08x raw=%08x/%08x/%08x en=%08x/%08x/%08x/%08x info=%08x/%08x/%08x/%08x delta=%08x/%08x/%08x/%08x/%08x/%08x/%08x/%08x/%08x\n",
+-		ready, raw_before, raw_set, raw_clear,
++		"sunfish-oob-mask: injected=%d ready=%08x raw=%08x/%08x/%08x en=%08x/%08x/%08x/%08x info=%08x/%08x/%08x/%08x delta=%08x/%08x/%08x/%08x/%08x/%08x/%08x/%08x/%08x\n",
++		sunfish_oob_enable_test, ready, raw_before, raw_set, raw_clear,
+ 		enabled[0], enabled[1], enabled[2], enabled[3],
+ 		routed[0], routed[1], routed[2], routed[3],
+ 		after[0] & ~baseline[0], after[1] & ~baseline[1],

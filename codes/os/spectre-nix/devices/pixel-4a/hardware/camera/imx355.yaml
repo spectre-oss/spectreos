@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: CC0-1.0
-# Pixel 4a front: factory D65 matrix/pedestal extracted in docs/device-info/camera.md.
+# Pixel 4a front: independent identity-color baseline, not sensor calibration.
 %YAML 1.1
 ---
 version: 1
@@ -10,9 +10,9 @@ algorithms:
   - Ccm:
       ccms:
         - ct: 6500
-          ccm: [1.4558, -0.3293, -0.1265,
-                -0.1328, 1.2387, -0.1058,
-                0.0986, -0.7657, 1.6670]
+          ccm: [1.0, 0.0, 0.0,
+                0.0, 1.0, 0.0,
+                0.0, 0.0, 1.0]
   - Adjust:
   - Agc:
 ...

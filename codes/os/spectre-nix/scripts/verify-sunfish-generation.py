@@ -19,22 +19,25 @@ def debugfs(command):
     ).stdout
 
 
-def link(name):
-    value = debugfs(f"stat {system}/{name}")
+def link_at(directory, name):
+    value = debugfs(f"stat {directory}/{name}")
     target = re.search(r'Fast link dest: "(/nix/store/[^"]+)"', value)
     if target is None:
         # Ext4 symlinks longer than 60 bytes store the target in a data block.
-        value = debugfs(f"cat {system}/{name}").strip()
+        value = debugfs(f"cat {directory}/{name}").strip()
         if re.fullmatch(r"/nix/store/[A-Za-z0-9_.+/-]+", value):
             return value
-        raise SystemExit(f"Missing {name} link for {system} in rootfs")
+        raise SystemExit(f"Missing {name} link for {directory} in rootfs")
     return target[1]
 
 
-kernel = link("kernel")
-initrd = link("initrd")
-modules = link("kernel-modules")
+kernel = link_at(system, "kernel")
+initrd = link_at(system, "initrd")
+modules = link_at(system, "kernel-modules")
+systemd = link_at(system, "systemd")
 kernel_dir = kernel.rsplit("/", 1)[0]
+if link_at(modules, "lib") != f"{kernel_dir}/lib":
+    raise SystemExit("The installed module tree does not link to the staged kernel")
 module_versions = debugfs(f"ls -p {modules}/lib/modules")
 versions = re.findall(r"/040\d{3}/\d+/\d+/([^/]+)//", module_versions)
 versions = [version for version in versions if version not in {".", ".."}]
@@ -69,8 +72,11 @@ with tempfile.TemporaryDirectory() as temp:
         ("vmlinuz", kernel),
         ("initrd", initrd),
         ("sm7150-google-sunfish.dtb", f"{kernel_dir}/dtbs/qcom/sm7150-google-sunfish.dtb"),
+        ("BOOTAA64.EFI", f"{systemd}/lib/systemd/boot/efi/systemd-bootaa64.efi"),
     ):
-        if digest(extract(temp, name, target)) != digest(run / "boot/spectreos" / name):
+        staged = (run / "boot/EFI/BOOT" / name if name == "BOOTAA64.EFI"
+                  else run / "boot/spectreos" / name)
+        if digest(extract(temp, name, target)) != digest(staged):
             raise SystemExit(f"Staged {name} does not match the rootfs generation")
 
     module = f"{module_dir}/{wireless[1]}"

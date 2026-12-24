@@ -1,0 +1,128 @@
+PIXEL 4A WIRELESS REGULATORY DATABASE PROVENANCE
+============================================================
+Date: 2026-12-05
+Status: LOCAL NIX PACKAGE SIGNATURE VERIFIED; PHONE RADIO TEST OPEN
+
+============================================================
+CURRENT BUILD PATH
+============================================================
+devices/pixel-4a/device.nix enables hardware.wirelessRegulatoryDatabase
+for the local firmware build and copies
+${pkgs.wireless-regdb}/lib/firmware/. into /var/lib/sunfish-firmware at
+activation. The private rootfs extraction script no longer selects
+regulatory.db or regulatory.db.p7s, and its fast-path rejects an old stage
+that still contains either file. The 36-name inventory describes older
+local outputs and is not the current source for these two files.
+Mobile NixOS stage 1 links only mobile.boot.stage-1.firmware into
+/lib/firmware. A source audit found that this explicit list previously
+omitted wireless-regdb even though the root activation path copied it.
+The Pixel device definition now adds pkgs.wireless-regdb to stage 1 in
+both local and extracted-firmware modes. Nix parsing passed. A cross-build
+evaluation for the local-firmware Pixel mode used the pinned Nixpkgs source
+already in the project's local store. The stage-1 firmware buildEnv
+derivation directly references
+gd8q62xaypgljvxmhcwgca5598nmfkyz-wireless-regdb-2026.05.30.drv,
+whose output is the verified Nix package below. A complete stage-1
+firmware build and initrd contents still need validation.
+An attempted offline build of this stage-1 firmware buildEnv expanded to
+592 uncached derivations in the local Nix store. It stopped when the
+Python 3.14.4 source fetch could not resolve its host in the sandbox.
+No stage-1 package or initrd was produced. Completing this check needs
+the normal binary cache or a populated build environment; it does not
+require a phone reboot.
+
+The host's installed wireless-regdb package has a license file at
+/usr/share/licenses/wireless-regdb/LICENSE. It grants copying,
+modification, and distribution provided its copyright and permission
+notices are retained. The signature is package data, not a radio firmware
+executable. Preserve that license and package provenance on distribution.
+The project's pinned Nixpkgs archive defines wireless-regdb version
+2026.05.30, fetched from the kernel.org wireless-regdb release archive
+with Nix hash sha256-iie/wIG6/tjCTdcPqw2W8JjloL/NCNPaZyWV8iWriZM=.
+The derivation declares the ISC license. This was read from the pinned
+package.nix directly; the full Nixpkgs archive was not retained locally.
+
+============================================================
+VALIDATION AND LIMITS
+============================================================
+bash -n passed for scripts/stage-pixel4a-firmware.sh. Static inspection
+confirmed the private tar selection no longer includes regulatory.db*.
+check-staged-inventory.py --current-stage now expects the 33 private
+filenames left by that extractor, omitting this public pair and the
+removed drv2624.bin waveform. A disposable 33-file tree passed, while
+the historical 36-file mode reported exactly those three missing paths.
+The actual saved-rootfs extraction was then run twice into a disposable
+private stage. Both runs classified exactly 33 files in six groups and
+reported no unclassified names. The extractor now invokes this check
+before it replaces its destination. The disposable 90 MB stage was removed
+after validation; no extracted blob was added to this repository.
+The host-installed wireless-regdb 2026.09.03-1 pair was also checked with
+OpenSSL CMS in binary mode: detached signature verification succeeded.
+Its signer has subject CN=wens and SHA-256 certificate fingerprint
+EE:B0:49:59:4E:B3:A8:3E:50:BF:B6:78:2E:7F:DF:9E:96:FB:D5:C2:95:4A:0B:BB:09:31:CD:55:32:1D:0B:CF.
+That fingerprint exactly matches the certificate encoded in the staged
+kernel source at codes/kernel/net/wireless/certs/wens.hex. The staged
+kernel config enables both CONFIG_CFG80211_REQUIRE_SIGNED_REGDB and
+CONFIG_CFG80211_USE_KERNEL_REGDB_KEYS. Its generated
+obj/net/wireless/shipped-certs.c includes the matching wens certificate
+bytes, and net/wireless/Makefile links that object into cfg80211 under
+this config. The host pair SHA-256 values are:
+  regulatory.db      7e236caecd939c8ec98be4870bf30422f28ffef2565a38aaaa2d9ddabd0c2641
+  regulatory.db.p7s  50332f0db09b8bcc719235ec4985c27377f2cc2f42abb7b5dcf951866c5a888a
+
+The Nix package output was then located in the project's local store as
+wireless-regdb-2026.05.30. OpenSSL CMS binary detached verification passed
+for that package's actual regulatory.db and regulatory.db.p7s. Its signer
+CN=wens has the same SHA-256 certificate fingerprint as the staged kernel
+certificate above. The Nix output SHA-256 values are:
+  regulatory.db      2fb33ca0074db573e05ef7dd50bb45b63c0ff98b7e852e1105ebad536fae8e6b
+  regulatory.db.p7s  c941c08f51c93e46722293b85631604c3740d86c3de0c75f79aef50d2e919179
+
+This verifies the exact wireless-regdb output selected by the evaluated
+local-firmware Pixel stage-1 closure. The closure and final phone image
+have not been built or inspected here. An initial direct evaluation tried
+to fetch the pin and failed in the network-restricted sandbox; using the
+matching pinned Nixpkgs source already in the local store resolved that
+evaluation. The public archive was also inspected narrowly; full
+extraction hit the /tmp quota, and its partial extraction and archive
+were removed. The first CMS
+attempt without binary mode failed
+because text canonicalization changes the signed input; with -binary it
+verified successfully.
+No new Pixel boot was performed. The phone's loaded regulatory domain has
+not been checked here. A later phone test
+must confirm that cfg80211 accepts the package signature and applies the
+correct country rules. This work does not replace Wi-Fi/BT executable
+firmware or prove radio function.
+
+2026-12-12 TASKTREE 63
+The offline task 69 generation now has direct artifact checks. The
+uncompressed pair inside the initrd matches the two decompressed
+files read from the ext4 image. Both hashes match the Nix output above.
+OpenSSL CMS binary verification used only the kernel source's wens.hex
+certificate as signer, with embedded certificates disabled. A truncated
+temporary database failed verification as expected. This verifies the
+detached signature against the pinned certificate, without a CA chain
+check. The kernel config includes Zstandard firmware decompression.
+Runtime loading and the applied regulatory domain remain unobserved.
+
+Run from the workspace with
+bash dist/os/evidence/sunfish-20261212/continuation/regdb63.sh
+
+2026-12-12 TASKTREE 85
+The task 78 ARM64 kernel and Nix cfg80211 module ran in an isolated
+QEMU virt guest with no radio, network interface or USB passthrough.
+NL80211_CMD_RELOAD_REGDB returned -ENOENT for an empty search path,
+success for the pair from the task 69 initrd, -ENODATA for the same
+database with a single signature bit flipped, then success for the
+Zstandard pair from the task 78 closure and again for the original
+uncompressed files. The two formats matched after decompression.
+
+The guest set its own firmware search path for each case. This checks
+kernel acceptance and signature enforcement. The Pixel's actual
+firmware lookup path, active regulatory domain and radio operation
+still require hardware verification. No country code was changed.
+
+Evidence and reproduction from the workspace with prior builds present
+bash dist/os/evidence/sunfish-20261212/continuation/reg85/run.sh
+See guest.log and files.sha256 in the same directory.

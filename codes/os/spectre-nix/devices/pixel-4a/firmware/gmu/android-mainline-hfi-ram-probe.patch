@@ -1,0 +1,127 @@
+--- a/drivers/gpu/msm/adreno_a6xx_gmu.c
++++ b/drivers/gpu/msm/adreno_a6xx_gmu.c
+@@ -540,12 +540,15 @@
+ };
+ 
+ #include "sunfish_kgsl_hfi_probe.h"
++#include "sunfish_mainline_hfi_probe.h"
+ #include "sunfish_dcvs_dtcm_probe.h"
+ #include "sunfish_oob_nvic_probe.h"
+ #include "sunfish_dcvs_mailbox_probe.h"
+ 
+ static bool sunfish_gmu_kgsl_probe;
+ module_param(sunfish_gmu_kgsl_probe, bool, 0400);
++static bool sunfish_gmu_mainline_probe;
++module_param(sunfish_gmu_mainline_probe, bool, 0400);
+ static bool sunfish_dcvs_dtcm_probe;
+ module_param(sunfish_dcvs_dtcm_probe, bool, 0400);
+ static bool sunfish_oob_nvic_probe;
+@@ -815,6 +818,99 @@
+ 	return _load_legacy_gmu_fw(device, gmu);
+ }
+ 
++static int a6xx_sunfish_mainline_probe(struct kgsl_device *device)
++{
++	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
++	struct gmu_memdesc *mem = gmu->hfi_mem;
++	const unsigned int mailbox = A6XX_GMU_CM3_DTCM_START + 0x100 / 4;
++	const unsigned int stack = A6XX_GMU_CM3_DTCM_START + 0x3000 / 4;
++	u32 *saved, *table, *cmd, *reply;
++	u32 mb_save[5], result = 0;
++	unsigned int i;
++	bool matched;
++
++	if (IS_ERR_OR_NULL(mem) || !mem->hostptr || mem->size < SZ_16K ||
++	    mem->gmuaddr > U32_MAX - (SZ_16K - 1) ||
++	    !IS_ALIGNED(mem->gmuaddr, SZ_4K))
++		return 0;
++	saved = kmalloc(mem->size + SZ_4K, GFP_KERNEL);
++	if (!saved)
++		return 0;
++	table = mem->hostptr;
++	memcpy(saved, table, mem->size);
++	memset(table, 0, SZ_16K);
++	table[1] = 168;
++	table[2] = 6;
++	table[3] = 12;
++	table[4] = table[5] = 3;
++	for (i = 0; i < 3; i++) {
++		u32 *header = table + 6 + i * 12;
++
++		header[0] = 1;
++		header[1] = mem->gmuaddr + (i + 1) * SZ_4K;
++		header[2] = 0xa00 + (i == 0 ? 0 : i == 1 ? 4 : 5);
++		header[3] = 1024;
++		header[6] = header[7] = header[8] = 1;
++	}
++	cmd = table + 1024;
++	cmd[0] = 0x00100500;
++	cmd[1] = 0;
++	cmd[2] = 0x30000;
++	cmd[3] = SZ_16K;
++	cmd[4] = 1;
++	cmd[5] = 0x00200201;
++	cmd[6] = 0x100a0000;
++	table[17] = 7;
++	dma_wmb();
++
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
++	wmb();
++	for (i = 0; i < SZ_4K / 4; i++)
++		gmu_core_regread(device, stack + i,
++				 &saved[mem->size / sizeof(u32) + i]);
++	for (i = 0; i < ARRAY_SIZE(mb_save); i++)
++		gmu_core_regread(device, mailbox + i, &mb_save[i]);
++	gmu_core_regwrite(device, mailbox + 0, mem->gmuaddr);
++	gmu_core_regwrite(device, mailbox + 1, 4096);
++	gmu_core_regwrite(device, mailbox + 2, 0x53484631);
++	gmu_core_regwrite(device, mailbox + 3, 0);
++	gmu_core_regwrite(device, mailbox + 4, 0);
++	gmu_core_blkwrite(device, A6XX_GMU_CM3_ITCM_START,
++			sunfish_mainline_hfi_code, sizeof(sunfish_mainline_hfi_code));
++	dma_wmb();
++	kgsl_regwrite(device, A6XX_GMU_CX_GMU_WFI_CONFIG, 0);
++	if (adreno_has_gbif(ADRENO_DEVICE(device)))
++		kgsl_regwrite(device, A6XX_GBIF_HALT, 0);
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 0);
++	wmb();
++	for (i = 0; i < 50; i++) {
++		gmu_core_regread(device, mailbox + 4, &result);
++		if (result & BIT(31))
++			break;
++		usleep_range(500, 1000);
++	}
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
++	wmb();
++	dma_rmb();
++	reply = table + 2048;
++	matched = result == 0x80000201 && table[16] == 7 &&
++		table[29] == 7 && reply[0] == 0x0012037e &&
++		reply[1] == cmd[0] && reply[2] == 0 &&
++		reply[3] == 0x0022047e && reply[4] == cmd[5] &&
++		reply[5] == 0 && reply[6] == 0x10000000;
++	dev_notice(&gmu->pdev->dev,
++		   "sunfish-gmu-mainline: result=%08x cmd_read=%u rsp_write=%u matched=%d\n",
++		   result, table[16], table[29], matched);
++	memcpy(table, saved, mem->size);
++	gmu_core_blkwrite(device, stack,
++			saved + mem->size / sizeof(u32), SZ_4K);
++	for (i = 0; i < ARRAY_SIZE(mb_save); i++)
++		gmu_core_regwrite(device, mailbox + i, mb_save[i]);
++	dma_wmb();
++	kfree(saved);
++	return _load_legacy_gmu_fw(device, gmu);
++}
++
+ static int a6xx_sunfish_heartbeat(struct kgsl_device *device)
+ {
+ 	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
+@@ -827,6 +923,8 @@
+ 		return 0;
+ 
+ 	sunfish_heartbeat_attempted = true;
++	if (sunfish_gmu_mainline_probe)
++		return a6xx_sunfish_mainline_probe(device);
+ 	if (sunfish_dcvs_mailbox_probe)
+ 		return a6xx_sunfish_dcvs_mailbox_probe(device);
+ 	if (sunfish_oob_nvic_probe)

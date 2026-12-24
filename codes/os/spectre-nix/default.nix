@@ -6,6 +6,7 @@
 , prebuiltKernelPath ? ""
 , firmwarePath ? ""
 , localSunfishFirmware ? false
+, blobFreeExperiment ? false
 , spectreSource ? ""
 , shirazSrc ? ""
 , bootRescueSrc ? ""
@@ -46,7 +47,7 @@ let
     else [];
   evalArgs = builtins.removeAttrs args [
     "device" "panel" "buildMode" "mobileNixos" "kernelSrc" "prebuiltKernelPath"
-    "firmwarePath" "localSunfishFirmware" "spectreSource" "shirazSrc" "bootRescueSrc" "sshPublicKey" "cacheUrl" "cachePublicKey"
+    "firmwarePath" "localSunfishFirmware" "blobFreeExperiment" "spectreSource" "shirazSrc" "bootRescueSrc" "sshPublicKey" "cacheUrl" "cachePublicKey"
   ];
 in
 assert _checkDevice;
@@ -76,7 +77,7 @@ import (mobile + "/lib/eval-with-configuration.nix") (evalArgs // {
           spectreDevice = device;
           spectreBuildMode = buildMode;
           f1Panel = panel;
-          inherit kernelSrc prebuiltKernelPath firmwarePath localSunfishFirmware sshPublicKey;
+          inherit kernelSrc prebuiltKernelPath firmwarePath localSunfishFirmware blobFreeExperiment sshPublicKey;
           bootRescuePackage =
             if buildMode == "debug" && rescueSrc != null then
               pkgs.callPackage ./common/boot-rescue-pkg.nix { src = rescueSrc; }

@@ -1,0 +1,339 @@
+PIXEL 4A (SUNFISH) FIRMWARE DEPENDENCY STATUS
+============================================================
+Last updated: 2026-12-06
+
+============================================================
+Purpose
+============================================================
+This is the editable status list for the Pixel 4a blob replacement goal.
+The 36 names below come from staged-inventory.json, which describes two
+older local firmware outputs. A filename in that inventory does not by
+itself prove that this phone loads the file. The current SpectreOS filter
+excludes seven of those names. Other firmware may live in phone partitions,
+controller ROM, or Android vendor storage and is listed separately below.
+The current private extractor emits 33 classified filenames: it omits the
+public regulatory pair and drv2624.bin. Its staging gate checks every
+filename before replacing the output and now rechecks a complete cached
+stage before reusing it. The checker rejects symlinks and special files as
+well as unclassified regular files. This is a filename gate, not evidence
+that any private file is publishable. The SpectreOS filter then excludes
+the remaining selected older wireless variants and IPA image.
+SPECTRE_PUBLIC_RELEASE=1 now rejects this private extractor before its
+already-staged shortcut, so a cached private stage cannot enter a public
+build through that script. The separate public cache path uses
+SUNFISH_LOCAL_FIRMWARE=1 and still requires its own closure/license audit.
+The strict lib/firmware audit passes the verified public regulatory pair
+and fails an older realized Sunfish package with eight tracked files. The
+normal private package derivation lists five proprietary files; those are
+still unresolved dependencies. See BLOB-FREE-FIRMWARE-AUDIT.txt. This
+checks conventional firmware trees, not the complete boot chain.
+The saved older Pixel system closure was also queried: its conventional
+firmware paths failed the strict audit, with eight OPEN uncompressed Sunfish
+files, eight compressed copies and additional unreviewed firmware links.
+The opt-in blob-free experiment now has a realized Nix toplevel and a
+6.6 GB ext4 rootfs image. Its complete realized closure passed the
+conventional firmware-tree audit with only the pinned public wireless
+regulatory pair. Its initrd audit now resolves the embedded firmware
+link chain: three verified links to the public pair and zero unresolved
+firmware entries. An offline sparse phone image was assembled and checked, then
+removed to recover host space. See BLOB-FREE-FIRMWARE-AUDIT.txt for exact
+coverage and hashes. The derivation-name preflight passes that graph
+and fails the saved older build; it cannot inspect bytes in outputs.
+An opt-in `SUNFISH_BLOB_FREE_EXPERIMENT=1` Nix mode now evaluates with no
+private firmware staging or install-time copy and only public regulatory
+data in stage 1. Omitting firmware does not replace the missing hardware
+functions. The experiment has not booted on the Pixel; its hardware
+functions remain unverified. Its standard kernel firmware loader has no compiled-in
+payload or userspace/EFI fallback, but still searches filesystem paths
+and can accept a custom path at runtime. Phone tracing is required.
+
+The ABL-facing SDMMAGPIE device tree is now reproducibly built from pinned
+public GPL kernel source and is byte-identical to the saved stock DTB.
+This resolves that DTB's source provenance only. U-Boot execution, the
+independent kernel boot, and other early-boot firmware remain unverified.
+See SOURCE-BUILT-ABL-DTB.txt and GATE-00-RECOVERY.txt.
+
+============================================================
+Status key
+============================================================
+STAGED: In the older inventory and retained by the current filter. No
+        publishable on-device replacement has been verified.
+FILTERED: Excluded by the current SpectreOS filter; this is not a firmware
+          replacement and does not prove full device functionality.
+DATA: Non-executable staged data; still part of the firmware package.
+PUBLIC: Current build uses a public package with an observed redistribution
+        license; function still needs phone validation.
+PARTIAL: One narrow firmware-free test passed, but the complete phone
+         function and SpectreOS integration have not been verified.
+OPEN: Outside the 36-file staging inventory; need or replacement unresolved.
+
+============================================================
+GPU EXECUTABLES (3)
+============================================================
+STAGED   qcom/a630_gmu.bin
+STAGED   qcom/a630_sqe.fw
+STAGED   qcom/sm7150/google/sunfish/a615_zap.mbn
+Note: Independent GMU and SQE diagnostic code has run in bounded tests.
+      The independent SQE lab dispatcher now performs a one-word
+      CP_WHERE_AM_I shadow write to a 64-bit GPU address in Mesa's
+      emulator. It also reads the KGSL register-list header and first
+      pair from a synthetic GPU buffer. Its live read-pointer value and
+      write path have not been validated on the Pixel. The KGSL lab probe
+      now rejects zero, odd, out-of-page, or out-of-range register-list
+      header lengths/offsets; the one-page bound was checked in Mesa's
+      emulator with eight header fixtures. A separate C11 host model now
+      checks the KGSL two-party lock and consistent concurrent snapshots;
+      it is not QRisc firmware or Pixel memory-coherence evidence.
+      A separate independent QRisc lab image now acquires/releases the
+      two-party list lock, bounds a wait at 64 reads, and rereads the
+      header after contention in Mesa's emulator. Its bounded KGSL
+      dispatcher now accepts NOP and WHERE_AM_I after locked init and
+      rejects duplicate init. A separate host-only variant applied all
+      510 register pairs at the one-page limit in Mesa's emulator. Its
+      IFPC/preemption semantics and hardware memory ordering are not
+      validated on the Pixel.
+      Production register-list semantics and most GPU packets are still
+      missing. A separate mainline
+      dispatcher now accepts the current DRM/MSM eight-word CP_ME_INIT
+      and two-word CP_WHERE_AM_I in the emulator. It now also handles
+      the driver's 3- and 5-word CP_MEM_WRITE forms in bounded host
+      tests and the two currently used CP_REG_TO_MEM counter sources.
+      The A618 one-word CP_SCRATCH(2) type-4 fence write also passes a
+      bounded emulator test. The exact A6xx six-word CP_WAIT_REG_MEM
+      performance-counter SRAM status form now passes bounded ready,
+      delayed-ready and timeout emulator tests; its physical status
+      semantics remain unverified. The preceding type-4 SRAM-init command
+      and a delayed command-then-wait sequence also pass in the emulator.
+      Secure-mode, cache-flush fence/interrupt,
+      counter flag semantics and broader packet handling
+      remain open.
+      The host harness verifies rejection of all four currently emitted
+      CP_EVENT_WRITE words (0x18, 0x19, 0x31 and 0x80000004) without
+      memory or register side effects. This is a missing-function test,
+      not cache or fence support. Public Mesa QRisc documentation maps
+      CP_INDIRECT_BUFFER to IB1/IB2 base and size control registers, but
+      its emulator has no nested-buffer execution transition. The lab
+      keeps this packet rejected until bounded fetch, nested execution,
+      return and invalid-address tests can run against an explicit model.
+      A separate source-only QRisc lab probe now validates bounded IB1
+      and IB2 base/size register writes in Mesa's emulator. A bounded host model
+      fetches a NOP from synthetic target memory before a parent NOP that
+      was already queued; both dispatch in order. The emulator cannot
+      perform the hardware IB fetch or
+      return transition. This has not run on the Pixel.
+      A two-level host model now dispatches IB2, remaining IB1 and ring
+      NOP packets in order; the host still supplies all queue switches.
+      The current A630 kernel version gate rejects these independent
+      lab images before execution. Malformed SQE file lengths are now
+      rejected before the version read; see sqe/LOADER-GATES.txt. ZAP is a
+      separate secure-world authorization path and remains open.
+      The mainline GMU wrapper would skip a630_gmu.bin. An opt-in
+      SM7150 GPUCC clock port now builds with PLL0, GFX3D source and
+      branch and a dedicated parent-protected rate-change operation; a
+      separate overlay provides RPMHPD_CX and RPMHPD_GFX as distinct
+      parents for the CX and GX GDSCs.
+      The SM7150 GFX clock code is compiled into the current Pixel kernel,
+      but the normal Sunfish DTB keeps the SC7180 fallback clock topology
+      and lacks a GPU core-clock consumer. A distinct experimental DTB
+      selects the GFX clock descriptor and GMU wrapper. Neither GFX path
+      has been tested on the Pixel; physical rate, domain sequencing and
+      startup evidence remain open.
+      A separate opt-in wrapper overlay now supplies the GFX3D core
+      clock consumer and selects the firmware-free GMU wrapper. It
+      compiled and applied offline, but has not been booted; the
+      rate/power sequence and SQE/ZAP paths remain open.
+      A compatible-only DTS change is not a validated replacement; see
+      gmu/README.md.
+      The current normal and experimental DTBs were both scanned for
+      explicit firmware-name properties: each has five names (ZAP, ADSP,
+      CDSP, modem and the filtered IPA image). The GPU wrapper does not
+      remove the ZAP property or the other remote-processor dependencies.
+      Driver-generated firmware requests are outside this DTB scan.
+      The run-aware DTB audit classifies all five names OPEN in the current
+      blob-free experiment and exits nonzero. This is a declaration scan;
+      only phone tracing can establish which names are requested at boot.
+      Neither diagnostic replaces the production GPU firmware path.
+
+============================================================
+WIRELESS EXECUTABLES (5)
+============================================================
+STAGED   ath10k/WCN3990/hw1.0/firmware-5.bin
+FILTERED qca/crbtfw01.tlv
+STAGED   qca/crbtfw21.tlv
+FILTERED qca/crbtfw32.tlv
+STAGED   qcom/sm7150/google/sunfish/wlanmdsp.mbn
+Note: Stock Android on this phone was observed loading crbtfw21.tlv.
+      SpectreOS Bluetooth pairing and data transfer remain unverified.
+
+============================================================
+WIRELESS DEVICE DATA (5)
+============================================================
+DATA     ath10k/WCN3990/hw1.0/board-2.bin
+FILTERED qca/crnv01.bin
+DATA     qca/crnv21.bin
+FILTERED qca/crnv32.bin
+FILTERED qca/crnv32u.bin
+Note: Stock Android on this phone was observed loading crnv21.bin.
+      Mainline btqca can instead request crnv21u.bin if the controller
+      identifies as WCN3991. That file is absent from the staged list;
+      mainline's actual choice still needs a live request trace.
+
+CONDITIONAL BLUETOOTH DRIVER REQUEST OUTSIDE THE 36-FILE INVENTORY
+============================================================
+OPEN     qca/crnv21u.bin (only if the reported SoC ID is 0x40014320
+         and the ROM-derived filename suffix remains 21)
+The current Sunfish DTS binds qcom,wcn3990-bt. The public btqca driver
+still selects the NVM "u" suffix from the controller-reported SoC ID,
+not from that DTS compatible. It constructs crbtfw%02x.tlv and
+crnv%02x%s.bin from the ROM version and returns an error when the
+download fails. Android's older crbtfw21.tlv/crnv21.bin observations
+do not establish the mainline request after boot. See
+codes/kernel/drivers/bluetooth/btqca.c:qca_uart_setup() and
+codes/kernel/drivers/bluetooth/btqca.h:QCA_WCN3991_SOC_ID.
+The caller in hci_qca.c accepts -ENOENT and -EAGAIN as ROM mode.
+A missing patch can therefore skip the NVM request, and HCI registration
+does not establish a successful download. The ROM path skips in-band
+sleep. See Tasktree 96 for synthetic selection tests and 59 for live checks.
+Trace the exact firmware_request name and result on the Pixel before
+claiming a Bluetooth replacement or choosing an independent NVM format.
+
+============================================================
+OTHER REMOTE-PROCESSOR EXECUTABLES (5)
+============================================================
+STAGED   qcom/sm7150/google/sunfish/adsp.mbn
+STAGED   qcom/sm7150/google/sunfish/cdsp.mbn
+FILTERED qcom/sm7150/google/sunfish/ipa_fws.mbn
+STAGED   qcom/sm7150/google/sunfish/modem.mbn
+STAGED   qcom/sm7150/google/sunfish/venus.mbn
+Note: LTE lab code is not an on-device replacement for modem.mbn.
+      The current IPA driver is a module blacklisted from autoload after
+      older boot resets. Filtering its image removes that file from
+      this build; cellular data and an independent IPA replacement are open.
+      The realized kernel modules.dep contains ipa.ko.zst and the realized
+      modprobe configuration contains "blacklist ipa". Manual loading and
+      the phone's runtime behavior remain unverified.
+      The current Sunfish DTS leaves the Venus video codec disabled. Its
+      staged venus.mbn path is not a request from that node today. If the
+      node is enabled without an explicit firmware-name, the current
+      driver defaults to qcom/venus-5.4/venus.mbn instead.
+
+============================================================
+REMOTE-PROCESSOR CONFIGURATION (6)
+============================================================
+STAGED   qcom/sm7150/google/sunfish/adspr.jsn
+STAGED   qcom/sm7150/google/sunfish/adsps.jsn
+STAGED   qcom/sm7150/google/sunfish/adspua.jsn
+STAGED   qcom/sm7150/google/sunfish/cdspr.jsn
+STAGED   qcom/sm7150/google/sunfish/modemr.jsn
+STAGED   qcom/sm7150/google/sunfish/modemuw.jsn
+Note: Whether each configuration file is requested on this phone still
+      needs runtime evidence.
+
+============================================================
+FINGERPRINT SECURE APP (9)
+============================================================
+STAGED   qcom/sunfish/fpctzappfingerprint.mdt
+STAGED   qcom/sunfish/fpctzappfingerprint.b00
+STAGED   qcom/sunfish/fpctzappfingerprint.b01
+STAGED   qcom/sunfish/fpctzappfingerprint.b02
+STAGED   qcom/sunfish/fpctzappfingerprint.b03
+STAGED   qcom/sunfish/fpctzappfingerprint.b04
+STAGED   qcom/sunfish/fpctzappfingerprint.b05
+STAGED   qcom/sunfish/fpctzappfingerprint.b06
+STAGED   qcom/sunfish/fpctzappfingerprint.b07
+Note: The current open sunfish_fpc kernel driver requests the MDT and
+      segments above, then calls qcom_scm_fpc_load and sends commands to
+      that secure app. Its userspace service uses the same sysfs control
+      path. The public GPL Sunfish fingerprint DTSI names FPC1020 and
+      TLMM reset/IRQ GPIOs 91/90, but no direct SPI sensor endpoint.
+      Therefore the current fingerprint service does not replace the
+      secure app. A lawful direct bus/ownership investigation and a
+      physical Pixel test are required before changing this status.
+
+============================================================
+HAPTICS WAVEFORM (1)
+============================================================
+FILTERED drv2624.bin
+PARTIAL  Firmware-free controller pulse passed on a temporary Android
+         boot. Perceived vibration and the full SpectreOS path are not
+         verified; controller-resident firmware is outside this test.
+         The current rootfs has the source-identical RTP bridge and an
+         enabled systemd unit; only packaging was checked offline.
+
+============================================================
+REGULATORY DATA (2)
+============================================================
+PUBLIC   regulatory.db
+PUBLIC   regulatory.db.p7s
+Note: These are data and a signature, not executable firmware. The current
+      Pixel build copies both from pkgs.wireless-regdb, whose installed
+      license permits copying and distribution with its notice. The private
+      staging script no longer extracts either file from the old phone
+      rootfs. The 36-name inventory records older outputs, not the current
+      provenance. RF regulatory behavior still needs a phone test.
+
+============================================================
+OUTSIDE THE 36-FILE STAGING INVENTORY
+============================================================
+OPEN     Android NFC update file: st54j_fw.bin
+OPEN     Android NFC configuration file: st54j_conf.bin
+         Their presence is known; use on every boot is not established.
+OPEN     NFC controller-resident firmware and secure-element path.
+         The open neard service is configured with automatic adapter
+         power and polling disabled; this is userspace test preparation,
+         not an on-device NFC function pass.
+         Current rootfs has neard.service but no boot target link. Source
+         now enables it for multi-user.target. The generated system-unit
+         directory was built and its link verified; rootfs and Pixel test
+         remain pending.
+OPEN     Touchscreen controller-resident firmware.
+         The external ftm5_fw.ftb update file is omitted from SpectreOS;
+         a temporary Android boot completed when that update request was
+         denied. The December 12 stmfts candidate restores scanning on
+         resume and supports opt-in touch IRQ wake. Both still require
+         physical testing on SpectreOS. No resident code was replaced.
+OPEN     Early boot and platform partitions: xbl, xbl_config, abl, aop,
+         devcfg, qupfw, tz, hyp (A/B slots).
+OPEN     Secure-world partitions: cmnlib, cmnlib64, keymaster,
+         uefisecapp (A/B slots).
+OPEN     Other partition images and data: imagefv, msadp, apdp, cdt,
+         cdt_backup, ddr, dtbo, vbmeta, vbmeta_system, super.
+OPEN     Modem partition image (A/B slots), separate from the staged
+         modem.mbn filename above.
+OPEN     Conditional Venus driver default: qcom/venus-5.4/venus.mbn.
+         The current video codec node is disabled. This filename is absent
+         from the 36-file staging inventory; its need arises when the
+         current driver and node are enabled without a firmware override.
+OPEN     Boot ROM and controller ROM dependencies not represented by files.
+         Partition names alone do not prove execution or proprietary
+         contents. Private calibration and subscriber state are not
+         redistributable firmware.
+
+============================================================
+Overall result
+============================================================
+No complete, publishable, proprietary-blob-free Pixel 4a boot and hardware
+validation has passed. Filtering an unused file or passing a narrow
+controller test must not be recorded as a full firmware replacement.
+
+============================================================
+Update procedure
+============================================================
+Follow BLOB-REPLACEMENT-PLAN.txt one gate at a time.
+When new evidence arrives, change the relevant status and note exactly
+which image or phone boot was tested, the date, the result, and any remaining
+limits. Keep the 36-file count synchronized with staged-inventory.json and
+the filter in ../firmware-filter.nix. Keep phone numbers, SIM identifiers,
+keys, calibration state, and copied proprietary image bytes out of this file.
+
+============================================================
+Evidence sources
+============================================================
+BLOB-REPLACEMENT-PLAN.txt
+GATE-02-OFFLINE-MAP.txt
+staged-inventory.json
+DEVICE-STATUS.md
+NFC-PORT.md
+BOOT-CHAIN-INVENTORY.md
+BLOB-FREE-FIRMWARE-AUDIT.txt
+../firmware-filter.nix

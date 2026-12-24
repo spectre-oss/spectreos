@@ -1,0 +1,64 @@
+diff --git a/drivers/gpu/msm/kgsl_gmu.c b/drivers/gpu/msm/kgsl_gmu.c
+index 770ac448d..0313c374f 100644
+--- a/drivers/gpu/msm/kgsl_gmu.c
++++ b/drivers/gpu/msm/kgsl_gmu.c
+@@ -26,6 +26,10 @@
+ #include "kgsl_gmu.h"
+ #include "kgsl_hfi.h"
+ #include "adreno.h"
++#include "a6xx_reg.h"
++
++static bool sunfish_tcs_audit;
++module_param(sunfish_tcs_audit, bool, 0400);
+ 
+ #undef MODULE_PARAM_PREFIX
+ #define MODULE_PARAM_PREFIX "kgsl."
+@@ -86,6 +90,36 @@ static unsigned int num_uncached_entries;
+ static void gmu_snapshot(struct kgsl_device *device);
+ static void gmu_remove(struct kgsl_device *device);
+ 
++/* Read all eight v1-layout commands in each GMU RSC TCS bank. */
++static void sunfish_tcs_snapshot(struct kgsl_device *device, const char *phase)
++{
++	static const unsigned int status[] = {
++		A6XX_RSCC_TCS0_DRV0_STATUS, A6XX_RSCC_TCS1_DRV0_STATUS,
++		A6XX_RSCC_TCS2_DRV0_STATUS, A6XX_RSCC_TCS3_DRV0_STATUS,
++	};
++	static unsigned int captures;
++	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
++	unsigned int bank, cmd, value, enabled, addr, data;
++
++	if (!sunfish_tcs_audit || captures >= 2)
++		return;
++	captures++;
++	for (bank = 0; bank < ARRAY_SIZE(status); bank++) {
++		gmu_core_regread(device, status[bank], &value);
++		gmu_core_regread(device, status[bank] + 1, &enabled);
++		dev_notice(&gmu->pdev->dev,
++			"sunfish-tcs: phase=%s bank=%u status=%08x enabled=%08x\n",
++			phase, bank, value, enabled);
++		for (cmd = 0; cmd < 8; cmd++) {
++			gmu_core_regread(device, status[bank] + 7 + 5 * cmd, &addr);
++			gmu_core_regread(device, status[bank] + 8 + 5 * cmd, &data);
++			dev_notice(&gmu->pdev->dev,
++				"sunfish-tcs: phase=%s bank=%u cmd=%u addr=%08x data=%08x\n",
++				phase, bank, cmd, addr, data);
++		}
++	}
++}
++
+ unsigned int gmu_get_memtype_base(struct gmu_device *gmu,
+ 		enum gmu_mem_type type)
+ {
+@@ -1663,9 +1697,11 @@ static int gmu_start(struct kgsl_device *device)
+ 		ret = hfi_start(device, gmu, GMU_COLD_BOOT);
+ 		if (ret)
+ 			goto error_gmu;
++		sunfish_tcs_snapshot(device, "after-hfi");
+ 
+ 		/* Request default DCVS level */
+ 		kgsl_pwrctrl_set_default_gpu_pwrlevel(device);
++		sunfish_tcs_snapshot(device, "after-default-dcvs");
+ 		msm_bus_scale_client_update_request(gmu->pcl, 0);
+ 		break;
+ 

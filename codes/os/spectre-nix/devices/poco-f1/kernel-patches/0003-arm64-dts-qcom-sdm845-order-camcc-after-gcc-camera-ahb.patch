@@ -1,0 +1,43 @@
+Subject: [PATCH 3/6] clk: qcom: camcc-sdm845: order camcc after gcc GCC_CAMERA_AHB_CLK
+
+Ensure gcc-sdm845 probes and enables critical camera fabric clocks before
+camcc registers TITAN_TOP_GDSC, preventing the titan_top_gdsc stuck-off
+WARN() trace and kernel taint during CCI attachment.
+
+--- a/arch/arm64/boot/dts/qcom/sdm845.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm845.dtsi
+@@ -4640,8 +4640,9 @@
+ 			#clock-cells = <1>;
+ 			#reset-cells = <1>;
+ 			#power-domain-cells = <1>;
+-			clocks = <&rpmhcc RPMH_CXO_CLK>;
+-			clock-names = "bi_tcxo";
++			clocks = <&rpmhcc RPMH_CXO_CLK>,
++				 <&gcc GCC_CAMERA_AHB_CLK>;
++			clock-names = "bi_tcxo", "iface";
+ 		};
+ 
+ 		mdss: display-subsystem@ae00000 {
+--- a/drivers/clk/qcom/camcc-sdm845.c
++++ b/drivers/clk/qcom/camcc-sdm845.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2018, The Linux Foundation. All rights reserved.
+  */
+ 
++#include <linux/clk.h>
+ #include <linux/clk-provider.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+@@ -1717,7 +1718,12 @@
+ static int cam_cc_sdm845_probe(struct platform_device *pdev)
+ {
+ 	struct regmap *regmap;
++	struct clk *iface;
+ 	struct alpha_pll_config cam_cc_pll_config = { };
++
++	iface = devm_clk_get_optional(&pdev->dev, "iface");
++	if (IS_ERR(iface))
++		return PTR_ERR(iface);
+ 
+ 	regmap = qcom_cc_map(pdev, &cam_cc_sdm845_desc);
+ 	if (IS_ERR(regmap))

@@ -169,6 +169,8 @@ for stage 2.
 
 The installer builds the WCN3990 board file from the stock Sunfish
 calibration, which matches the Sunfish record in the old board file. The
-public packages supply upstream WCN3990 firmware metadata and the
-[AOSP DRV2624 haptics firmware](https://android.googlesource.com/device/google/sunfish/+/a6face6f3b1e70ebda646316de1ad3f8dfe1204a/vibrator/drv2624/Android.bp).
+public packages supply upstream WCN3990 firmware metadata. The
+Sunfish haptics service drives the DRV2624 in real-time playback mode
+through I²C. The public firmware package hence omits the unused
+DRV2624 waveform file.
 Wi-Fi and haptics still need a physical boot test.

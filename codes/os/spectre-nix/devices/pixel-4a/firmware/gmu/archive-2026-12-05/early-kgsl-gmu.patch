@@ -1,0 +1,275 @@
+diff --git a/drivers/gpu/msm/adreno_a6xx_gmu.c b/drivers/gpu/msm/adreno_a6xx_gmu.c
+index 5d97dc959..b9830490f 100644
+--- a/drivers/gpu/msm/adreno_a6xx_gmu.c
++++ b/drivers/gpu/msm/adreno_a6xx_gmu.c
+@@ -10,11 +10,14 @@
+  * GNU General Public License for more details.
+  *
+  */
++#include <linux/delay.h>
++#include <linux/moduleparam.h>
+ #include <linux/firmware.h>
+ #include <linux/jiffies.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/of_platform.h>
++#include <linux/slab.h>
+ 
+ #include "kgsl_gmu_core.h"
+ #include "kgsl_gmu.h"
+@@ -521,6 +524,242 @@ static int _load_legacy_gmu_fw(struct kgsl_device *device,
+ 	return 0;
+ }
+ 
++/*
++ * Optional one-shot A618 probe. Original Thumb code from gmu-dtcm-heartbeat.S.
++ * This only reports execution. The standard firmware is reloaded afterward.
++ */
++static bool sunfish_gmu_heartbeat;
++module_param(sunfish_gmu_heartbeat, bool, 0400);
++static bool sunfish_heartbeat_attempted;
++static const u32 sunfish_heartbeat_code[] = {
++	0x00044000, 0x00000009, 0xf240b672, 0xf2c01000,
++	0xf2450004, 0xf2c3514d, 0x60011147, 0x8f4ff3bf,
++	0xbf00e7fe,
++};
++
++#include "sunfish_hfi_probe.h"
++#include "sunfish_kgsl_hfi_probe.h"
++
++static bool sunfish_gmu_kgsl_probe;
++module_param(sunfish_gmu_kgsl_probe, bool, 0400);
++
++static int a6xx_sunfish_kgsl_probe(struct kgsl_device *device)
++{
++	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
++	struct gmu_memdesc *mem = gmu->hfi_mem;
++	const unsigned int mailbox = A6XX_GMU_CM3_DTCM_START + 0x100 / 4;
++	const unsigned int stack = A6XX_GMU_CM3_DTCM_START + 0x3000 / 4;
++	u32 *saved, *table, *cmd, *reply;
++	u32 mb_save[2], result = 0;
++	unsigned int i;
++	bool matched;
++
++	if (IS_ERR_OR_NULL(mem) || !mem->hostptr || mem->size < 16608 ||
++	    mem->gmuaddr > U32_MAX - 16607 ||
++	    !IS_ALIGNED(mem->gmuaddr, SZ_4K))
++		return 0;
++
++	saved = kmalloc(mem->size + SZ_4K, GFP_KERNEL);
++	if (!saved)
++		return 0;
++	table = mem->hostptr;
++	memcpy(saved, table, mem->size);
++	/* hfi_init() created the genuine four-queue descriptors at probe time. */
++	cmd = table + 56;
++	cmd[0] = 0x00100500;
++	cmd[1] = 0;
++	cmd[2] = 0x30000;
++	cmd[3] = SZ_16K;
++	cmd[4] = 1;
++	cmd[5] = 0x00200201;
++	cmd[6] = 0x100a0000;
++	table[17] = 7;
++	dma_wmb();
++
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
++	wmb();
++	for (i = 0; i < SZ_4K / 4; i++)
++		gmu_core_regread(device, stack + i,
++				 &saved[mem->size / sizeof(u32) + i]);
++	gmu_core_regread(device, mailbox, &mb_save[0]);
++	gmu_core_regread(device, mailbox + 1, &mb_save[1]);
++	gmu_core_regwrite(device, mailbox, mem->gmuaddr);
++	gmu_core_regwrite(device, mailbox + 1, 0);
++	gmu_core_blkwrite(device, A6XX_GMU_CM3_ITCM_START,
++			sunfish_kgsl_hfi_code, sizeof(sunfish_kgsl_hfi_code));
++	dma_wmb();
++	kgsl_regwrite(device, A6XX_GMU_CX_GMU_WFI_CONFIG, 0);
++	if (adreno_has_gbif(ADRENO_DEVICE(device)))
++		kgsl_regwrite(device, A6XX_GBIF_HALT, 0);
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 0);
++	wmb();
++	for (i = 0; i < 50; i++) {
++		gmu_core_regread(device, mailbox + 1, &result);
++		if (result & BIT(31))
++			break;
++		usleep_range(500, 1000);
++	}
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
++	wmb();
++	dma_rmb();
++	reply = table + 56 + 1024;
++	matched = result == 0x80000202 && table[16] == 7 &&
++		table[29] == 7 && reply[0] == 0x0012037e &&
++		reply[1] == cmd[0] && reply[2] == 0 &&
++		reply[3] == 0x0022047e && reply[4] == cmd[5] &&
++		reply[5] == 0 && reply[6] == 0x10000000;
++	dev_notice(&gmu->pdev->dev,
++		   "sunfish-gmu-kgsl: result=%08x cmd_read=%u rsp_write=%u matched=%d\n",
++		   result, table[16], table[29], matched);
++	memcpy(table, saved, mem->size);
++	gmu_core_blkwrite(device, stack,
++			saved + mem->size / sizeof(u32), SZ_4K);
++	gmu_core_regwrite(device, mailbox, mb_save[0]);
++	gmu_core_regwrite(device, mailbox + 1, mb_save[1]);
++	dma_wmb();
++	kfree(saved);
++	return _load_legacy_gmu_fw(device, gmu);
++}
++
++static bool sunfish_gmu_hfi_probe;
++module_param(sunfish_gmu_hfi_probe, bool, 0400);
++
++static int a6xx_sunfish_hfi_probe(struct kgsl_device *device)
++{
++	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
++	struct gmu_memdesc *mem = gmu->dump_mem;
++	const unsigned int mailbox = A6XX_GMU_CM3_DTCM_START + 0x100 / 4;
++	const unsigned int stack = A6XX_GMU_CM3_DTCM_START + 0x3000 / 4;
++	const u32 types[] = { 0xa00, 0xa04, 0xa05 };
++	u32 *saved, *table, *cmd, *reply;
++	u32 mb_save[2], result = 0;
++	unsigned int i;
++	bool matched;
++
++	if (IS_ERR_OR_NULL(mem) || !mem->hostptr || mem->size < SZ_16K ||
++	    mem->gmuaddr > U32_MAX - (SZ_16K - 1) ||
++	    !IS_ALIGNED(mem->gmuaddr, SZ_4K))
++		return 0;
++
++	saved = kmalloc(SZ_16K + SZ_4K, GFP_KERNEL);
++	if (!saved)
++		return 0;
++	table = mem->hostptr;
++	memcpy(saved, table, SZ_16K);
++	memset(table, 0, SZ_16K);
++	table[1] = 168;
++	table[2] = 6;
++	table[3] = 12;
++	table[4] = table[5] = 3;
++	for (i = 0; i < 3; i++) {
++		u32 *header = table + 6 + 12 * i;
++
++		header[0] = 1;
++		header[1] = mem->gmuaddr + (i + 1) * SZ_4K;
++		header[2] = types[i];
++		header[3] = SZ_4K / 4;
++	}
++	cmd = table + SZ_4K / 4;
++	cmd[0] = 0x00100500;
++	cmd[2] = mem->gmuaddr;
++	cmd[3] = SZ_16K;
++	cmd[4] = 1;
++	cmd[5] = 0x00200201;
++	cmd[6] = 0x100a0000;
++	table[17] = 7;
++
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
++	wmb();
++	for (i = 0; i < SZ_4K / 4; i++)
++		gmu_core_regread(device, stack + i, &saved[SZ_16K / 4 + i]);
++	gmu_core_regread(device, mailbox, &mb_save[0]);
++	gmu_core_regread(device, mailbox + 1, &mb_save[1]);
++	gmu_core_regwrite(device, mailbox, mem->gmuaddr);
++	gmu_core_regwrite(device, mailbox + 1, 0);
++	gmu_core_blkwrite(device, A6XX_GMU_CM3_ITCM_START,
++			sunfish_hfi_code, sizeof(sunfish_hfi_code));
++	dma_wmb();
++
++	kgsl_regwrite(device, A6XX_GMU_CX_GMU_WFI_CONFIG, 0);
++	if (adreno_has_gbif(ADRENO_DEVICE(device)))
++		kgsl_regwrite(device, A6XX_GBIF_HALT, 0);
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 0);
++	wmb();
++	for (i = 0; i < 50; i++) {
++		gmu_core_regread(device, mailbox + 1, &result);
++		if (result & BIT(31))
++			break;
++		usleep_range(500, 1000);
++	}
++
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
++	wmb();
++	dma_rmb();
++	reply = table + SZ_8K / 4;
++	matched = result == 0x80000303 && table[16] == 7 &&
++		table[29] == 7 && reply[0] == 0x0012037e &&
++		reply[1] == cmd[0] && reply[2] == 0 &&
++		reply[3] == 0x0022047e && reply[4] == cmd[5] &&
++		reply[5] == 0 && reply[6] == 0x10000000;
++	dev_notice(&gmu->pdev->dev,
++		   "sunfish-gmu-hfi: result=%08x cmd_read=%u rsp_write=%u matched=%d\n",
++		   result, table[16], table[29], matched);
++
++	memcpy(table, saved, SZ_16K);
++	gmu_core_blkwrite(device, stack, saved + SZ_16K / 4, SZ_4K);
++	gmu_core_regwrite(device, mailbox, mb_save[0]);
++	gmu_core_regwrite(device, mailbox + 1, mb_save[1]);
++	dma_wmb();
++	kfree(saved);
++	return _load_legacy_gmu_fw(device, gmu);
++}
++
++static int a6xx_sunfish_heartbeat(struct kgsl_device *device)
++{
++	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
++	unsigned int scratch = A6XX_GMU_CM3_DTCM_START + 0x100 / sizeof(u32);
++	unsigned int saved = 0, observed = 0;
++	int i;
++
++	if (!sunfish_gmu_heartbeat || !adreno_is_a618(ADRENO_DEVICE(device)) ||
++	    sunfish_heartbeat_attempted)
++		return 0;
++
++	sunfish_heartbeat_attempted = true;
++	if (sunfish_gmu_kgsl_probe)
++		return a6xx_sunfish_kgsl_probe(device);
++	if (sunfish_gmu_hfi_probe)
++		return a6xx_sunfish_hfi_probe(device);
++
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
++	wmb();
++	gmu_core_regread(device, scratch, &saved);
++	gmu_core_regwrite(device, scratch, 0);
++	gmu_core_blkwrite(device, A6XX_GMU_CM3_ITCM_START,
++			sunfish_heartbeat_code, sizeof(sunfish_heartbeat_code));
++	wmb();
++
++	kgsl_regwrite(device, A6XX_GMU_CX_GMU_WFI_CONFIG, 0);
++	if (adreno_has_gbif(ADRENO_DEVICE(device)))
++		kgsl_regwrite(device, A6XX_GBIF_HALT, 0);
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 0);
++	wmb();
++	for (i = 0; i < 50; i++) {
++		gmu_core_regread(device, scratch, &observed);
++		if (observed == 0x3147554d)
++			break;
++		usleep_range(500, 1000);
++	}
++
++	gmu_core_regwrite(device, A6XX_GMU_CM3_SYSRESET, 1);
++	wmb();
++	gmu_core_regwrite(device, scratch, saved);
++	dev_notice(&gmu->pdev->dev, "sunfish-gmu-heartbeat: observed=%08x polls=%d\n",
++		   observed, i + (i < 50));
++
++	return _load_legacy_gmu_fw(device, gmu);
++}
++
+ static int load_gmu_fw(struct kgsl_device *device)
+ {
+ 	struct gmu_device *gmu = KGSL_GMU_DEVICE(device);
+@@ -1097,6 +1336,12 @@ static int a6xx_gmu_fw_start(struct kgsl_device *device,
+ 
+ 	/* Configure power control and bring the GMU out of reset */
+ 	a6xx_gmu_power_config(device);
++	if (boot_state == GMU_COLD_BOOT && gmu->load_mode == TCM_BOOT) {
++		ret = a6xx_sunfish_heartbeat(device);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = a6xx_gmu_start(device);
+ 	if (ret)
+ 		return ret;

@@ -1,0 +1,202 @@
+PIXEL 4A GATE 02 - OFFLINE FIRMWARE REQUEST MAP
+============================================================
+Date: 2026-12-05
+Status: PARTIAL, source inspection only. The current kernel has not booted
+on the phone, so no request below is claimed as a live SpectreOS request.
+
+PREPARED RUNTIME REQUEST TRACE
+============================================================
+The edited mainline kernel now emits firmware_request:result from its common
+_request_firmware path. The event records only the requested filename and
+result code; it does not copy firmware bytes. Firmware attempts made by the
+normal synchronous and asynchronous wrapper paths share this hook. For a
+bounded RAM diagnostic, add trace_event=firmware_request:result to that
+image's kernel command line before boot, then read
+/sys/kernel/tracing/events/firmware_request/result and
+/sys/kernel/tracing/trace after tracefs mounts. Keep trace output private
+until reviewed for accidental identifiers. A request result of 0 proves a
+file was found or provided, not that firmware executed or hardware worked.
+The source was extended with firmware_request:filesystem. On a successful
+direct filesystem read and decompression, it records the request name and
+the exact path used. Enable it with
+trace_event=firmware_request:result,firmware_request:filesystem in a future
+diagnostic image. This event does not fire for a cached result or for a
+non-filesystem source, and it does not record firmware contents. Correlate
+it with result events, rather than treating an absent filesystem event as
+proof no bytes were loaded. The current staged Pixel kernel includes this
+extension; it still needs a controlled phone boot to test the event.
+The source now also has firmware_request:source for direct built-in results
+and results that reuse an existing firmware entry. A "shared" result may
+come from an in-flight request or a completed cache entry; it identifies
+reuse, not the original byte source. Use all three events together to
+interpret result=0. The newest source event is in the current staged
+kernel and rootfs, but has not been observed on the phone.
+The edited main.c compiled as an ARM64 object against the staged Pixel
+configuration with LLVM 22 and CFI enabled. The extended patch passed
+git apply --reverse --check against the edited kernel tree. No physical
+firmware-source trace has been collected.
+The NFC RAM probe builder now accepts --trace-firmware-source alongside
+--trace-firmware and includes all three event kinds in its bounded USB report.
+The new option is rejected without --trace-firmware; its Python syntax
+check passed. No new RAM probe image has been assembled or booted.
+
+The full Pixel LLVM/CFI kernel build with the filesystem event completed.
+All 824 staged SHA256SUMS entries passed. Linked vmlinux contained
+__tracepoint_filesystem and __traceiter_filesystem. Staged Image SHA-256:
+68e80a7752da105ace9af22008dd77ed2582b98907118580720fcaed440119c9;
+EFI kernel SHA-256:
+fc2dabab46b35cc82f9759ca2ffc2b4e9afa6fd13160c25c7e2cdadd7d5db737.
+The blob-free Nix system closure and ext4 rootfs were rebuilt from this
+staged kernel. The rootfs kernel extracted read-only via debugfs matched
+that EFI kernel hash. That run was run-normal-fwtrace-pyph6ina;
+the generation verifier and initrd audit passed. No phone reboot or
+firmware-source trace has occurred.
+The source event was then added for built-in firmware and reused shared
+entries. A second full LLVM/CFI Pixel build passed all 824 staged hash
+checks, with __tracepoint_source and __tracepoint_filesystem in linked
+vmlinux. The new staged Image SHA-256 is
+beaebadb09ec327e1475433fcd19defbad8f0485aa14e85ff6a3f01e8e1da7b3;
+EFI kernel SHA-256 is
+672cdf141de725f5936783ab9bbd52b414662ea32d3994b1d05db7d03569ac76.
+The current Nix package and run are updated; see BLOB-FREE-FIRMWARE-AUDIT.txt.
+No phone trace has been collected.
+The saved firmware-request-trace.patch reproduces the two kernel source
+changes; git apply --reverse --check passed against the edited kernel tree.
+The NFC RAM probe builder has --trace-firmware to set that early boot
+argument and append up to 80 matching event lines to its USB report.
+The changed main.c compiled as an AArch64 object with the existing Clang
+command. The full repository Pixel build later completed using matching
+Arch llvm22 and bc tools unpacked locally under /tmp, without installing
+system packages. Both downloaded package SHA-256 values matched the local
+Arch repository metadata. All 824 staged SHA256SUMS entries verified; the staged
+Image SHA-256 is
+a2d1e15f7570e0069365a71925b05bead5f178f048621918deff34bec082c864.
+The linked vmlinux.unstripped contains __tracepoint_result and
+__traceiter_result. The staged config retains CONFIG_CFI=y and
+CONFIG_RELR=y, and 806 compressed modules have matching release metadata.
+A RAM-only Android v2 diagnostic was built from this Image with standard
+LZ4, ARM64 text_offset 0x80000, the source-built SDMMAGPIE DTB, and the
+--trace-firmware option. avbtool verified it; unpack_bootimg confirmed
+trace_event=firmware_request:result in its command line and exact DTB
+identity. Diagnostic image SHA-256:
+c36c91bc8958bc878da5eb8d2c9f469969ba99c90d7fd09038c2671a72402cd6.
+The source-built DTB reproduces the saved stock DTB byte-for-byte, and
+the rebuilt probe image has the same hash as the earlier private-input
+build. The diagnostic has not been RAM-booted on the Pixel; trace event
+generation and USB reporting remain unverified on device. See
+SOURCE-BUILT-ABL-DTB.txt for source and license observations.
+
+DIRECT NAMES IN THE CURRENT SUNFISH DEVICE TREE
+============================================================
+The following firmware-name properties occur in
+codes/kernel/arch/arm64/boot/dts/qcom/sm7150-google-sunfish.dts:
+
+The compiled DTB was also checked with audit-dtb-firmware.py against the
+36-name inventory and the SpectreOS exclusion filter. All five explicit
+firmware-name values below were found in that built DTB: four retained
+names and the filtered IPA name. This catches future unclassified direct
+DTB requests, but does not inspect driver-generated names or prove that
+the corresponding devices start on the phone.
+The audit exited successfully on the staged DTB; a disposable DTB with
+unclassified/test.mbn caused exit status 1 as expected.
+
+  GPU zap-shader  qcom/sm7150/google/sunfish/a615_zap.mbn
+  IPA             qcom/sm7150/google/sunfish/ipa_fws.mbn
+  ADSP            qcom/sm7150/google/sunfish/adsp.mbn
+  CDSP            qcom/sm7150/google/sunfish/cdsp.mbn
+  MPSS            qcom/sm7150/google/sunfish/modem.mbn
+
+The IPA, ADSP, and CDSP nodes are enabled in that DTS. IPA is a module in
+the staged config and SpectreOS blacklists its autoload after older phone
+resets; its image is filtered from the current extracted-firmware closure.
+The current realized kernel's modules.dep names ipa.ko.zst, and the
+realized /etc/modprobe.d/nixos.conf contains "blacklist ipa". This proves
+the packaged module and autoload policy, not that no process can manually
+load IPA or that cellular data works without it.
+That is not proof of a working cellular data path without IPA. ADSP has a
+manual boot flag, so enabled does not mean requested at startup. The modem node
+has a firmware name, but boot and load behavior require a live trace.
+The SM7150 PAS matches in drivers/remoteproc/qcom_q6v5_pas.c use auto_boot
+for ADSP and CDSP, but not MPSS. The Sunfish ADSP manual-boot property
+overrides its default. CDSP is therefore the one of those three with a
+source-level automatic start path; request success still needs a phone log.
+No current kernel or SpectreOS source reference to the six staged *.jsn
+filenames was found. Their loader and runtime need remain unknown; absence
+from this source search is not proof that they are unused.
+
+DRIVER DEFAULTS AND GENERATED FILENAMES
+============================================================
+GPU: drivers/gpu/drm/msm/adreno/a6xx_catalog.c has a630_sqe.fw and
+a630_gmu.bin names for relevant A6xx configurations. The exact selected
+GPU path and load result still need a mainline phone trace.
+
+Wi-Fi: drivers/net/wireless/ath/ath10k/hw.h names firmware-5.bin and
+board-2.bin. The Sunfish DTS enables Wi-Fi with calibration variant
+google_sunfish. The exact runtime paths, board-data selection, and MAC
+source need a mainline trace.
+
+Bluetooth: drivers/bluetooth/hci_qca.c and btqca.c select rampatch and
+NVM names using controller identity or optional firmware-name data.
+Stock Android observed the 21 pair. Mainline choice remains unverified.
+For QCA_WCN3990/3991, btqca.c formats qca/crbtfw%02x.tlv and
+qca/crnv%02x%s.bin from the ROM version. The NVM suffix is "u" when the
+reported SoC ID equals QCA_WCN3991_SOC_ID. The staged inventory has
+crnv21.bin but no crnv21u.bin, so a mainline identity response selecting
+that suffix would create a new missing-file gate. The Sunfish DT uses the
+qcom,wcn3990-bt compatible and the stock loader used crnv21.bin; neither
+observation proves the mainline runtime's selected filename.
+
+Fingerprint: drivers/firmware/qcom/sunfish_fpc.c explicitly requests
+qcom/sunfish/fpctzappfingerprint.mdt and eight .b00-.b07 segments. This
+loads a stock secure app, so the current driver is not a blob replacement.
+
+Touchscreen: the compiled config enables CONFIG_TOUCHSCREEN_STMFTS=y and
+the Sunfish DTS enables I2C 0x49 with compatible st,stmfts5. That driver
+does not call request_firmware and the current staging omits ftm5_fw.ftb.
+This establishes an external-update-free source path only. Its system
+suspend powers off the controller; touch wake and all current-build touch
+behavior still require implementation and physical testing. Resident
+controller code remains outside this file-level result.
+
+CONDITIONAL VENUS GAP
+============================================================
+The qcom,sm7150-venus node in sm7150.dtsi is disabled, and the Sunfish DTS
+does not enable it. If enabled with no firmware-name property, the Venus
+driver's sm7150_res in drivers/media/platform/qcom/venus/core.c defaults
+to qcom/venus-5.4/venus.mbn. That path is absent from the 36-file staged
+inventory, which instead lists
+qcom/sm7150/google/sunfish/venus.mbn. The staged file is therefore not a
+proven current request. Video encode/decode remains untested and open.
+The compiled DTB at dist/os/build/kernel-pixel-4a/out/
+sm7150-google-sunfish.dtb was checked with local libfdt: the
+/soc@0/video-codec@aa00000 status is "disabled" and firmware-name is
+absent. This confirms the source reading for that build, not phone behavior.
+
+LIMITS AND NEXT EVIDENCE
+============================================================
+This map does not cover every compiled driver, firmware fallback, remote
+processor configuration file, phone partition, or controller ROM. Gate 02
+requires a booted mainline kernel with firmware request tracing and a
+function test for each active owner. Do not mark any staged executable as
+replaced from this source inspection. Keep private calibration, keys, SIM
+state, and phone numbers out of published evidence.
+An offline modinfo scan of all 806 staged modules found 138 declared
+firmware strings, mostly for unrelated hardware. The Sunfish hci_uart,
+btqca, ath10k_snoc, and st-nci_i2c modules declare no firmware strings
+through modinfo even though their source may construct or request names.
+Module metadata therefore cannot close the dynamic-request gap.
+
+2026-12-12  Trace collection correction (Tasktree 40)
+============================================================
+The selection syntax above uses subsystem:event. In the text stream,
+kernel/trace/trace_output.c trace_raw_output_prep prints trace_event_name
+without the subsystem prefix. The original filter missed an unprefixed
+test sample. The NFC RAM probe accepts both spellings, limits the last
+80 matching records to the three expected field layouts and strips task
+prefixes. It reports event enable states and tracing_on when readable.
+The static ARM64 BusyBox needs tail -n 80. The shorthand failed in QEMU.
+All three simulated records now appear. Repeated builds agreed.
+Keep filenames and paths private for review. Truncated buffers, whitespace
+in filenames, disabled events and requests outside the observation window
+can leave gaps. No matching lines cannot establish firmware independence.
+No live mainline request was observed during this offline check.

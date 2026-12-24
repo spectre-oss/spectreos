@@ -1,0 +1,94 @@
+diff --git a/drivers/gpu/msm/adreno_a6xx.c b/drivers/gpu/msm/adreno_a6xx.c
+index a9734548d..2f2ea7857 100644
+--- a/drivers/gpu/msm/adreno_a6xx.c
++++ b/drivers/gpu/msm/adreno_a6xx.c
+@@ -15,6 +15,10 @@
+ #include <linux/pm_opp.h>
+ #include <linux/jiffies.h>
+ #include <linux/clk/qcom.h>
++#include <linux/delay.h>
++#include <linux/reboot.h>
++#include <linux/workqueue.h>
++#include <linux/moduleparam.h>
+ 
+ #include "adreno.h"
+ #include "a6xx_reg.h"
+@@ -32,6 +36,18 @@
+ #include "kgsl_trace.h"
+ #include "kgsl_gmu.h"
+ 
++static bool sunfish_sqe_probe;
++module_param(sunfish_sqe_probe, bool, 0400);
++static atomic_t sunfish_sqe_probe_once = ATOMIC_INIT(0);
++
++static void sunfish_sqe_reboot(struct work_struct *work)
++{
++	(void)work;
++	pr_notice("sunfish-sqe: watchdog reboot\n");
++	emergency_restart();
++}
++static DECLARE_DELAYED_WORK(sunfish_sqe_reboot_work, sunfish_sqe_reboot);
++
+ #define MIN_HBB		13
+ 
+ static const struct adreno_vbif_data a630_vbif[] = {
+@@ -1011,6 +1027,51 @@ static int a6xx_microcode_load(struct adreno_device *adreno_dev)
+ 	return ret;
+ }
+ 
++/* Diagnostic only: execute original QRisc arithmetic, then restore stock SQE. */
++static void sunfish_try_sqe_probe(struct adreno_device *adreno_dev)
++{
++	static const u32 program[] = {
++		0x016ee001, 0x880437a0, 0x88050000, 0x88060003,
++		0x08840013, 0x08a50001, 0x18c60001, 0xc0c0fffd,
++		0x01000000, 0xd8000000, 0x01000000,
++	};
++	struct kgsl_device *device = KGSL_DEVICE(adreno_dev);
++	struct adreno_firmware *stock = ADRENO_FW(adreno_dev, ADRENO_FW_SQE);
++	u32 saved[ARRAY_SIZE(program)];
++	u32 pc = 0, r4 = 0, r5 = 0, r6 = 0;
++	unsigned int i;
++
++	if (!sunfish_sqe_probe || !adreno_is_a618(adreno_dev) ||
++	    atomic_xchg(&sunfish_sqe_probe_once, 1))
++		return;
++	schedule_delayed_work(&sunfish_sqe_reboot_work, msecs_to_jiffies(60000));
++	if (!stock->memdesc.hostptr || stock->size < ARRAY_SIZE(program)) {
++		pr_notice("sunfish-sqe: stock buffer unavailable\n");
++		return;
++	}
++	memcpy(saved, stock->memdesc.hostptr, sizeof(saved));
++	memcpy(stock->memdesc.hostptr, program, sizeof(program));
++	pr_notice("sunfish-sqe: probe iova=%llx\n", stock->memdesc.gpuaddr);
++	kgsl_regwrite(device, A6XX_CP_SQE_CNTL, 1);
++	for (i = 0; i < 100; i++) {
++		kgsl_regwrite(device, A6XX_CP_SQE_STAT_ADDR, 4);
++		kgsl_regread(device, A6XX_CP_SQE_STAT_DATA, &r4);
++		kgsl_regwrite(device, A6XX_CP_SQE_STAT_ADDR, 5);
++		kgsl_regread(device, A6XX_CP_SQE_STAT_DATA, &r5);
++		kgsl_regwrite(device, A6XX_CP_SQE_STAT_ADDR, 6);
++		kgsl_regread(device, A6XX_CP_SQE_STAT_DATA, &r6);
++		if (r4 == 0x37d9 && r5 == 3 && r6 == 0)
++			break;
++		udelay(10);
++	}
++	kgsl_regwrite(device, A6XX_CP_SQE_STAT_ADDR, 0);
++	kgsl_regread(device, A6XX_CP_SQE_STAT_DATA, &pc);
++	kgsl_regwrite(device, A6XX_CP_SQE_CNTL, 3);
++	memcpy(stock->memdesc.hostptr, saved, sizeof(saved));
++	pr_notice("sunfish-sqe: result=%u pc=%08x r4=%08x r5=%08x r6=%08x\n",
++		i < 100, pc, r4, r5, r6);
++}
++
+ static void a6xx_zap_shader_unload(struct adreno_device *adreno_dev)
+ {
+ 	if (!IS_ERR_OR_NULL(adreno_dev->zap_handle_ptr)) {
+@@ -1251,6 +1312,7 @@ static int a6xx_rb_start(struct adreno_device *adreno_dev,
+ 	ret = a6xx_microcode_load(adreno_dev);
+ 	if (ret)
+ 		return ret;
++	sunfish_try_sqe_probe(adreno_dev);
+ 
+ 	/* Clear the SQE_HALT to start the CP engine */
+ 	kgsl_regwrite(device, A6XX_CP_SQE_CNTL, 1);

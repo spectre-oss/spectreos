@@ -59,6 +59,17 @@ let
     src = cleanKernelSrc;
     configfile = pocoConfig;
     nativeBuildInputs = [ buildPackages.python3 ];
+    postPatch = ''
+      for p in ${../devices/poco-f1/kernel-patches}/*.patch; do
+        [ -f "$p" ] || continue
+        if patch -p1 --dry-run -R -s -f < "$p" >/dev/null 2>&1; then
+          echo ":: Already applied: $(basename "$p")"
+        else
+          echo ":: Applying: $(basename "$p")"
+          patch -p1 -s < "$p"
+        fi
+      done
+    '';
     preConfigure = ''
       python3 drivers/gpu/drm/msm/registers/gen_header.py --no-validate \
         --rnn drivers/gpu/drm/msm/registers \
@@ -80,11 +91,20 @@ let
     modDirVersion = "${kernelVersion}-sm7150";
     src = cleanKernelSrc;
     configfile = pixel4aConfig;
-    nativeBuildInputs = [ buildPackages.python3 buildPackages.zstd ];
+    nativeBuildInputs = [
+      buildPackages.python3 buildPackages.zstd
+      buildPackages.llvmPackages_22.clang-unwrapped
+      buildPackages.llvmPackages_22.lld
+      buildPackages.llvmPackages_22.llvm
+    ];
     preConfigure = ''
       python3 drivers/gpu/drm/msm/registers/gen_header.py --no-validate \
         --rnn drivers/gpu/drm/msm/registers \
         --xml drivers/gpu/drm/msm/registers/adreno/a6xx.xml c-defines > /dev/null
+    '';
+    postConfigure = ''
+      grep -qx 'CONFIG_CC_IS_CLANG=y' "$buildRoot/.config"
+      grep -qx 'CONFIG_CFI=y' "$buildRoot/.config"
     '';
     isModular = true;
     isCompressed = false;
@@ -98,7 +118,13 @@ let
     # enableFHSPathStripping = false skips mobile-nixos' depmod Makefile patch,
     # so pass DEPMOD explicitly; otherwise modules.dep/alias are never generated
     # and no .ko (rfkill, ath10k, qcom_qg, ...) can autoload in stage-2.
-    makeFlags = [ "-k" "LOCALVERSION=-sm7150" "DEPMOD=${buildPackages.kmod}/bin/depmod" ];
+    makeFlags = [
+      "-k" "LOCALVERSION=-sm7150" "DEPMOD=${buildPackages.kmod}/bin/depmod"
+      "LLVM=1" "LLVM_IAS=1"
+      "CC=${buildPackages.llvmPackages_22.clang-unwrapped}/bin/clang"
+      "LD=${buildPackages.llvmPackages_22.lld}/bin/ld.lld"
+      "HOSTLDFLAGS=-Wl,-rpath,${buildPackages.openssl.out}/lib"
+    ];
     postInstall = ''
       if [ -f "$buildRoot/arch/arm64/boot/vmlinuz.efi" ]; then
         cp -v "$buildRoot/arch/arm64/boot/vmlinuz.efi" "$out/vmlinuz.efi"
@@ -141,10 +167,11 @@ let
     } ''
       mkdir -p "$out"
       cp -r ${kernelPayload}/lib ${kernelPayload}/vmlinuz "$out/"
-      if [ -f ${kernelPayload}/sm7150-google-sunfish.dtb ]; then
-        mkdir -p "$out/dtbs/qcom"
-        cp ${kernelPayload}/sm7150-google-sunfish.dtb "$out/dtbs/qcom/"
+      dtb=${kernelPayload}/sm7150-google-sunfish.dtb
+      if [ ! -f "$dtb" ]; then
+        dtb=${kernelPayload}/dtbs/qcom/sm7150-google-sunfish.dtb
       fi
+      install -Dm644 "$dtb" "$out/dtbs/qcom/sm7150-google-sunfish.dtb"
     '') {};
 in
   if device == "poco-f1" then

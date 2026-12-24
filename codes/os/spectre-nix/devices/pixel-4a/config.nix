@@ -2,8 +2,11 @@
 # common/configuration.nix. Incorporates the hardware bring-up lessons recorded
 # in context/pixel-4a (audio boot-hang blacklist, AMS581VF01 OLED splash rule,
 # firewall reverse-path handling, USB NCM SSH, haptics, fingerprint, camera).
-{ config, lib, pkgs, localSunfishFirmware ? false, sshPublicKey ? "", ... }:
+{ config, lib, pkgs, localSunfishFirmware ? false, blobFreeExperiment ? false, sshPublicKey ? "", ... }:
 let
+  # The lab client and both daemons depend on the signed FPC application.
+  # Keep the entire helper directory out of the blob-free system closure.
+  enableFingerprintLab = !blobFreeExperiment;
   fingerprint = ./hardware/fingerprint;
   fingerprintCli = pkgs.writeShellScriptBin "sunfish-fpc" ''
     exec ${pkgs.python3}/bin/python3 ${fingerprint}/linux-client.py "$@"
@@ -81,12 +84,13 @@ in {
     # Apply factory WLAN MAC from CDT NV (/proc/device-tree/chosen/cdt/cdb2/wlan_mac1)
     # when ath10k_snoc registers wlan0 (context/pixel-4a/docs/device-info/wifi.md).
     ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="sunfish-wlan-mac.service"
+    ACTION=="add", SUBSYSTEM=="net", KERNEL=="wld0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="sunfish-wlan-mac.service"
   '';
 
   environment.etc."libcamera/ipa/simple/imx363.yaml".source = ./hardware/camera/imx363.yaml;
   environment.etc."libcamera/ipa/simple/imx355.yaml".source = ./hardware/camera/imx355.yaml;
   environment.sessionVariables.LIBCAMERA_IPA_CONFIG_PATH = "/etc/libcamera/ipa/simple";
-  environment.pathsToLink = lib.optionals (!localSunfishFirmware) [ "/share/uncompressed-firmware" ];
+  environment.pathsToLink = lib.optionals (!localSunfishFirmware && !blobFreeExperiment) [ "/share/uncompressed-firmware" ];
   environment.extraSetup = lib.mkIf localSunfishFirmware ''
     mkdir -p "$out/share"
     ln -sfn /var/lib/sunfish-firmware "$out/share/uncompressed-firmware"
@@ -95,14 +99,14 @@ in {
   environment.systemPackages = (with pkgs; [
     # Waypipe uses a native Cargo build under Meson. Use the pinned target package.
     (import pkgs.path { system = pkgs.stdenv.hostPlatform.system; }).waypipe
-    fingerprintCli
     libcamera
     v4l-utils
     mesa-demos
     vulkan-tools
     qrtr
     libqmi
-  ]) ++ lib.optionals (!localSunfishFirmware) [
+  ]) ++ lib.optional enableFingerprintLab fingerprintCli
+     ++ lib.optionals (!localSunfishFirmware && !blobFreeExperiment) [
     (pkgs.runCommand "sunfish-uncompressed-firmware" {} ''
       mkdir -p "$out/share"
       ln -s ${config.mobile.device.firmware}/lib/firmware "$out/share/uncompressed-firmware"
@@ -110,6 +114,16 @@ in {
   ];
 
   hardware.bluetooth.enable = true;
+  # Mainline ST NCI transport uses the Linux NFC stack. Keep the adapter
+  # powered off until a deliberate tag test; no Android HAL update files.
+  services.neard = {
+    enable = true;
+    settings.General = {
+      DefaultPowered = false;
+      ConstantPoll = false;
+    };
+  };
+  systemd.services.neard.wantedBy = [ "multi-user.target" ];
   networking.modemmanager.enable = true;
 
   # The kernel supplies the QRTR registry. rmtfs owns modem startup on sunfish.
@@ -189,7 +203,8 @@ in {
     description = "Pixel 4a DRV2624 force-feedback bridge";
     wantedBy = [ "multi-user.target" ];
     before = [ "wisp.service" ];
-    unitConfig.ConditionPathExists = "/dev/i2c-9";
+    # A missing I2C node must trigger the service retry; a failed condition
+    # skips the unit permanently if the controller appears later in boot.
     serviceConfig = {
       ExecStart = "${pkgs.python3}/bin/python3 ${./hardware/sunfish-haptic-ff.py}";
       Restart = "on-failure";
@@ -197,7 +212,7 @@ in {
     };
   };
 
-  systemd.services.sunfish-fpc-storage = {
+  systemd.services.sunfish-fpc-storage = lib.mkIf enableFingerprintLab {
     description = "Pixel 4a fingerprint secure storage listener";
     wantedBy = [ "multi-user.target" ];
     unitConfig.ConditionPathExists = "/dev/sunfish-fpc-storage";
@@ -218,7 +233,7 @@ in {
   # Unified Pixel 4a fingerprint service: exposes /run/spectre-fingerprint/control.sock
   # for Wisp Touch ID and polls rear-sensor swipe-down/up gestures (module 8) to
   # open/close Wisp's notification shade via stmfts touch injection.
-  systemd.services.sunfish-fpc-service = {
+  systemd.services.sunfish-fpc-service = lib.mkIf enableFingerprintLab {
     description = "Pixel 4a fingerprint hardware & swipe-to-shade service";
     after = [ "local-fs.target" "sunfish-fpc-storage.service" ];
     requires = [ "sunfish-fpc-storage.service" ];

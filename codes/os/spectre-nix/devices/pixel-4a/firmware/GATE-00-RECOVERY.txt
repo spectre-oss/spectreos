@@ -1,0 +1,624 @@
+PIXEL 4A GATE 00 - RECOVERY AND BASELINE
+============================================================
+Date: 2026-12-05
+Status: PARTIAL
+
+READ-ONLY RECOVERY GATE COMMAND (2026-12-06)
+============================================================
+scripts/check-pixel4a-recovery.py checks exactly one authorized ADB
+device, ro.product.device=sunfish, installed slot _b,
+sys.boot_completed=1, and init.svc.bootanim=stopped. It does not reboot,
+flash, read subscriber properties, or print a device serial. It exits 0
+only when that Android baseline is observed. Four host-mock cases passed:
+matching Android, wrong slot, unauthorized ADB, and mixed authorized plus
+unauthorized devices. This runtime cannot
+start its ADB server or expose USB. The owner ran this exact script with
+sudo on the USB-connected minipc and reported:
+  device=sunfish slot=_b boot_completed=1 bootanim=stopped
+  Pixel recovery baseline confirmed read-only. No partition was changed.
+This establishes the owner's read-only Android baseline report. The
+current runtime has not independently connected to the phone.
+
+PREPARED SINGLE RAM DIAGNOSTIC (2026-12-06)
+============================================================
+The previously built nonblocking USB ACM U-Boot diagnostic was copied to
+dist/os/build/pixel-4a/diagnostics/uboot-usb-enum-08639a84/boot.img.
+Its SHA-256 is
+08639a843b547e74d9fe3002f734c854177e4380d61d728a9263ebe646eff868.
+The copied file passed avbtool verify_image with its NONE hash footer.
+scripts/run-pixel4a-uboot-ram-probe.sh checks that exact hash and the
+read-only Android baseline before one adb reboot bootloader and one
+fastboot boot of the RAM image. It checks the same device serial without
+printing it, samples ttyACM presence for 40 seconds, then waits for the
+Android recovery gate. A disposable host-command mock passed the full
+procedure; bash syntax passed. The owner has been asked to run it on the
+USB host. No real RAM boot result has been received yet. No phone
+partition is written by this procedure. The 20-second reset is U-Boot
+software behavior, so a hang before that command still needs manual
+Power-key recovery. ttyACM presence alone does not identify U-Boot.
+The runner now also checks the USB parent of any ttyACM node for the
+diagnostic's expected VID:PID 18d1:4ee7 and reports that as a separate
+boolean. It reads no USB serial. This reduces confusion from unrelated
+ACM devices, but even a matching VID:PID is not proof of U-Boot execution.
+The updated runner passed bash syntax checking; the phone test is pending.
+
+HOST USB RECHECK (2026-12-06)
+============================================================
+A read-only host-context check found no Pixel in adb devices, fastboot
+devices, or lsusb. The host USB buses themselves were visible and other
+devices enumerated. The phone's current screen and recovery state are
+unknown. No additional RAM boot, reboot, flash, or phone write was made.
+A later read-only host-context recheck on 2026-12-06 again found no Pixel
+in lsusb, adb devices, or fastboot devices. No phone action followed.
+
+CURRENT PHONE (READ-ONLY ADB OBSERVATION)
+============================================================
+Device: sunfish (Pixel 4a)
+Slot: _b
+Android boot completed: 1
+Build: Android 13 TQ3A.230805.001.S2
+No subscriber identifiers or phone number were recorded.
+
+SAVED BOOT IMAGES
+============================================================
+Factory Android boot image:
+  /home/spectre/pixel-4a/phone-info/backup-2026-08-24/stock-factory/boot.img
+  Size: 67108864 bytes
+  SHA-256: f89505134236fdf703bb11d23347ccd99ae87a769b8ea78ba83344831cde5c34
+  The same bytes exist at:
+  /home/spectre/sunfish-modem-research/private/boot-images/stock-boot.img
+  Earlier fastboot boot of these bytes was accepted and Android completed boot.
+
+Older transition backup of boot_b:
+  /home/spectre/pixel-4a/phone-info/linux-android-transition-2026-09-07/boot_b.img
+  Size: 67108864 bytes
+  SHA-256: d0a51b0adbf1ad68f759b0c9f7b1a5681091cdbd48e002c28abd2ba68dda3ff9
+  This is a different image. Its contents and suitability for the current
+  installation have not been established.
+
+RECOVERY BOUNDARY
+============================================================
+The saved factory image is a tested RAM boot control. A byte-for-byte backup
+of the currently installed boot_b partition has not been verified. Current
+Android has no su command, so ADB cannot read that partition; fastboot fetch
+was previously found unsupported here.
+The available install-uboot.py script validates and flashes a Poco F1
+(beryllium), not this Pixel. It must not be used for sunfish.
+
+The historical /home/spectre/pixel-4a tree records a working U-Boot plus
+EFI mainline path and contains a U-Boot image. The current rebuilt U-Boot
+image failed fastboot boot with Unsupported. The historical installed route
+does not establish that the current image can safely be flashed.
+The historical image passes the local Sunfish package verifier:
+  /home/spectre/pixel-4a/files/pmos/u-boot-sm7150-google-sunfish.img
+  SHA-256: bc5ad12ae235aaf9150c86b7981c0ee495520483529412548e0c5b7cd26859b9
+Older notes record this image on boot_b; they do not prove the phone still
+has it. The separate historical wrap image also passes local verification,
+but its boot behavior has not been tested in this recovery audit.
+Offline unpacking found that the historical U-Boot boot image uses Android
+boot header v0, has no separate DTB field or ramdisk, and puts a valid
+92,352-byte FDT immediately after its gzip-compressed U-Boot kernel payload.
+That appended FDT has model Google Pixel 4a and compatible google,sunfish,
+qcom,sm7150, but no root qcom,msm-id or qcom,board-id. The gzip stream ends
+exactly where the FDT starts. Thus historical success from an installed
+v0 image does not prove that the current fastboot RAM-boot verifier accepts
+that layout, nor that root board IDs are mandatory for the installed path.
+
+RAM-ONLY HISTORICAL U-BOOT TEST (2026-12-05)
+============================================================
+Input: historical image with SHA-256 bc5ad12ae235aaf9150c86b7981c0ee495520483529412548e0c5b7cd26859b9
+Method: adb reboot bootloader; fastboot boot <historical image>
+Result: transfer OKAY; bootloader rejected with
+  Error verifying the received boot.img: Invalid Parameter
+No partition was written. fastboot reboot returned the phone to Android
+slot _b. Android later reported sys.boot_completed=1 and boot animation
+stopped. A prior historical installation by flashing
+cannot be used as evidence that fastboot boot will accept this image today.
+
+OFFLINE U-BOOT V2 RAM CONTROL (2026-12-05)
+============================================================
+A temporary Android boot v2 image packages the unchanged historical U-Boot
+kernel payload in the kernel field and the saved, separately accepted stock
+DTB in the v2 DTB field. It has no ramdisk, uses stock load offsets and a
+deterministic AVB NONE hash footer for the 64 MiB boot partition. This is a
+diagnostic image; its stock DTB is private and is not a publishable final
+blob-free image.
+  Image: /tmp/sunfish-boot-isolation/uboot-v2-control/boot.img
+  SHA-256: 25ceac3d255d7687d32098f27ad933590ab01b1ac3d507ff85d1518a39144859
+  Offline: avbtool verify_image passed; unpacked kernel and DTB are byte
+           identical to their input files; header version 2 and offsets
+           were checked with unpack_bootimg.
+RAM-only phone test on 2026-12-05: fastboot accepted this exact image:
+  Sending boot.img OKAY; Booting OKAY.
+Android slot B was boot-complete before the test.
+After 10 and 40 seconds, neither adb nor fastboot listed the Pixel and
+lsusb showed no Pixel or U-Boot gadget. This proves ABL accepted the v2
+packaging; it does not prove U-Boot ran, displayed a menu, or loaded EFI.
+Phone recovery/visible screen state still needs direct confirmation.
+The exact historical decompressed U-Boot payload contains the phone
+environment entries preboot=scsi scan..., bootcmd=bootefi bootmgr; pause;
+run menucmd, and bootmenu_1=Enable serial console gadget. Its default
+stdin/stdout/stderr do not include usbacm. Thus no U-Boot USB device is
+expected merely from reaching its menu; it requires selecting the serial
+gadget, fastboot, or UMS menu entry. The observed USB absence must not be
+described as evidence that U-Boot failed to start. A screen observation
+or an image with an automatic diagnostic USB gadget is needed.
+Offline inspection of the historical kernel field found a gzip-compressed
+1,262,344-byte ARM64 U-Boot payload followed by a 92,352-byte Sunfish
+mainline FDT. The v2 control also has a separate 425,348-byte stock DTB
+field. Both FDTs parse, but they describe different trees. It is not yet
+known which FDT ABL passes to U-Boot, whether the appended FDT survives
+decompression, or whether the bootloader reaches U-Boot at all. The lack
+of USB cannot be assigned to any one of these causes without screen or
+serial evidence. Do not retry with another DTB until phone recovery is
+confirmed.
+The local Qualcomm U-Boot board_fdt_blob_setup() code prefers a valid
+internal FDT over one passed by ABL. The older image used
+u-boot-nodtb.bin with an FDT appended after gzip; the v2 control carried
+the stock FDT separately. This makes FDT selection a concrete hypothesis
+for a possible startup problem, but does not prove that U-Boot reached the
+board_fdt_blob_setup() call.
+
+OFFLINE EMBEDDED-FDT U-BOOT CONTROL (2026-12-05)
+============================================================
+A disposable build enabled CONFIG_OF_EMBED=y while retaining
+CONFIG_OF_BOARD=y. The resulting u-boot.bin has an ARM64 header with
+text_offset 0x80000 and contains one byte-identical 92,352-byte Sunfish
+FDT. Its gzip payload was paired with the unchanged private stock DTB
+in Android v2 format. avbtool verified the resulting 64 MiB image:
+  Image: /tmp/sunfish-uboot-embed/boot.img
+  SHA-256: 6d9e64245992a33fc5998bde37fa791b0da279b1a08ad5700fd07ffe7ea63dde
+  Phone: NOT TESTED. Await recovery from the previous RAM-only boot first.
+This diagnostic still includes the private stock DTB. It is not a
+publishable blob-free boot or evidence that the embedded FDT resolves the
+startup failure.
+The build is now reproducible through build-uboot-embedded-control.py,
+which takes the stock DTB as an explicit private input and sets fixed
+build metadata. Two consecutive runs with the same local source and
+inputs produced the same AVB-verified SHA-256:
+  Reproducible image: /tmp/sunfish-uboot-repro/boot.img
+  SHA-256: c6539694590b4ef745450530e2e426814bcd90da91d2a863ce0fa4f362a682d6
+  Phone: NOT TESTED. Do not boot until Android slot B recovery is confirmed.
+The earlier disposable image above had a different build timestamp. Neither
+image has been sent to the phone.
+The same builder now accepts --auto-usb-console. This changes only the
+disposable build's default U-Boot environment to run serial_gadget at the
+start of preboot; CONFIG_USB_FUNCTION_ACM=y remains enabled. The original
+historical phone environment starts a USB gadget only through a menu entry,
+so absence of USB after the earlier RAM boot was inconclusive. The new
+binary was checked for the preboot command and an embedded FDT, and two
+builds produced the same AVB-verified image:
+  Diagnostic image: /tmp/sunfish-uboot-usbacm/boot.img
+  SHA-256: 9e14e8e3f04154c10002d13d7fff661ff79864f36c01beeba5adcbc7d882f8ca
+  Phone: NOT TESTED. Await Android slot B recovery and screen observation.
+USB enumeration is an expected diagnostic signal, not guaranteed by this
+offline build. The private stock DTB keeps this image unpublished.
+The builder's --abl-dtb input now takes the pinned public-source DTB and
+reproduces the same image hash. The source-built DTB has the accepted stock
+layout by byte identity, while the U-Boot startup path and phone recovery
+still need device evidence.
+
+Rebuild recipe: build-uboot-v2-control.py accepts the historical U-Boot
+kernel payload and a privately held stock Sunfish DTB as explicit inputs.
+The script contains no stock DTB bytes. Rebuilding with the inputs above
+produced the exact SHA-256 shown above; avbtool verified the new image.
+This establishes repeatable packaging only, not ABL acceptance or boot.
+The isolated runtime cannot access USB, but the approved host-context
+tools reached the Pixel for the RAM-only phone test above.
+The v0/v2 acceptance distinction is now resolved for this payload. The
+next boot work is U-Boot startup/USB or serial visibility and recovery to
+Android slot B before another phone test. Android boot_b was not written.
+
+SOURCE-BUILT ABL DTB CHECK (2026-12-05)
+============================================================
+The local /home/spectre/pixel-4a source folder had only partial board
+fragments. A pinned public GPL kernel mirror supplied the complete
+qcom-base/sdmmagpie.dts and its includes. build-source-abl-dtb.py builds
+it with cpp and dtc -@ -H both. The resulting 425,348-byte DTB has SHA-256
+461d4310c4e71a81c209060d8e8c17a5443a29a56c44506b5211d50e0c9bdd34,
+byte-identical to the saved stock DTB. It was built without using the
+private DTB as an input. An earlier build without -H both differed only by
+missing linux,phandle properties; all 2,503 node paths were identical.
+The source-built DTB produces the exact historical U-Boot v2 image SHA-256
+25ceac3d255d7687d32098f27ad933590ab01b1ac3d507ff85d1518a39144859,
+whose RAM boot ABL accepted above. That byte identity supports ABL
+acceptance for this DTB layout, while U-Boot execution and Android return
+remain unproven. The auto-USB U-Boot diagnostic also rebuilt with this
+source-built DTB to the same SHA-256
+9e14e8e3f04154c10002d13d7fff661ff79864f36c01beeba5adcbc7d882f8ca.
+See SOURCE-BUILT-ABL-DTB.txt for the source pin, license observations,
+commands, and release limits. The image still depends on proprietary
+early-boot partitions; this resolves only the DTB provenance question.
+
+BOUNDED U-BOOT USB HEARTBEAT (2026-12-05)
+============================================================
+build-uboot-embedded-control.py now supports --usb-heartbeat-seconds.
+The USB diagnostic default environment starts the USB ACM console in
+preboot, does not scan storage or create a block map, prints
+SUNFISH_USB_HEARTBEAT, waits 20 seconds, and calls reset. The build uses
+the pinned public-source ABL-facing DTB. It neither writes the phone nor
+loads a kernel. The U-Boot binary was checked to contain one exact preboot
+and bootcmd and to omit the normal preboot SCSI scan. Its config enables
+CONFIG_CMD_SLEEP, CONFIG_USB_FUNCTION_ACM, CONFIG_OF_EMBED, and
+CONFIG_OF_BOARD. The Android v2 wrapper passed AVB verification.
+  Image: /tmp/sunfish-uboot-heartbeat/boot.img
+  SHA-256: 931d127a72f97802f105d865e4faa672cc141676dff86f8bdfc566b7b574d850
+  Phone: NOT TESTED. Read-only ADB device listing currently shows no Pixel.
+Source review of drivers/usb/gadget/f_acm.c found that acm_stdio_start()
+waits in a loop until the host connects. The USB heartbeat timer therefore
+may not start when the console is enabled. Do not treat this image as a
+bounded recovery probe.
+
+A separate --screen-heartbeat-seconds mode omits USB ACM and all storage
+preboot commands. It prints SUNFISH_SCREEN_HEARTBEAT, sleeps for 20 seconds,
+then calls reset. The binary contains the selected empty preboot and exact
+bootcmd once. Its Android v2 wrapper passed AVB verification:
+  Image: /tmp/sunfish-uboot-screenbeat/boot.img
+  SHA-256: b5a57aa36735330e8d75a3e08ad6577ae58c601c58f357a4c199c46aa2280356
+  Phone: NOT TESTED. Await screen observation and Android slot B recovery.
+This reset still depends on U-Boot reaching and executing bootcmd; it is
+not a hardware watchdog. The screen marker depends on working U-Boot video.
+
+NONBLOCKING USB ENUMERATION CONTROL (2026-12-05)
+============================================================
+Source review found that U-Boot's ACM stdio start waits for the host to
+connect, so a console-based timer is unsafe as a bounded probe. The new
+GPL-2.0+ cmd/usb_acm_heartbeat.c registers usb_serial_acm directly,
+services gadget interrupts for a fixed duration without assigning ACM as a
+console, then unregisters. The disposable default environment has an
+empty preboot and bootcmd=usb_acm_heartbeat 20; reset. The reset command
+runs even if gadget initialization returns an error. It uses a generic
+USB serial string rather than a device-unique identifier and does not
+scan or write storage. The diagnostic build sets USB VID:PID 18d1:4ee7.
+
+The U-Boot source revision is f8c04469e8284aa2f1691a30aa3b7dc59fa0b8cd
+plus the local diagnostic command. The source-built ABL-facing DTB is
+SHA-256 461d4310c4e71a81c209060d8e8c17a5443a29a56c44506b5211d50e0c9bdd34.
+The new command compiled for AArch64 without a diagnostic-source warning.
+An initial two-build reproducibility check passed. A later source review
+added explicit USB interrupt error reporting and cleanup, then the image
+was rebuilt twice to the same AVB-verified hash:
+  Image: /tmp/sunfish-uboot-usb-enum/boot.img
+  SHA-256: 08639a843b547e74d9fe3002f734c854177e4380d61d728a9263ebe646eff868
+  Phone: NOT TESTED. Await Android slot B recovery and screen observation.
+
+Expected later result: the host sees the temporary USB ACM gadget during
+one 20-second interval, then the phone resets back to its installed boot
+path. No enumeration would mean either U-Boot did not reach this command
+or USB initialization failed; it cannot distinguish those cases alone.
+The timer is software, not a hardware watchdog: a hang before bootcmd or
+inside low-level USB initialization still needs manual recovery. Keep
+the installed Android partitions untouched for this diagnostic.
+
+STOCK-KERNEL / MAINLINE-DTB ISOLATION (2026-12-05)
+============================================================
+The saved stock Android 13 image was unpacked privately. A v2 boot image
+retained its stock compressed kernel, stock ramdisk, stock command line,
+and stock offsets, changing only the DTB to the current mainline Sunfish DTB.
+An AVB hash footer was added for the 67108864-byte boot partition and
+avbtool verify_image passed. The image was RAM-booted, not flashed.
+  Mainline DTB: 101339 bytes
+  Control SHA-256: a21acb1c10af449df7a9ca05f0b2f15572773fb63369bf25f3105681d8306a07
+  Result: Error verifying the received boot.img: Invalid Parameter
+
+The stock DTB has qcom,msm-id = <0x16d 0> and qcom,board-id = <0 0>.
+A temporary mainline DTB with those same two root properties was combined
+with the same stock kernel, ramdisk, command line, and offsets. Its v2 boot
+image passed local AVB verification and was RAM-booted, not flashed.
+  Patched DTB: 101405 bytes
+  Control SHA-256: 94afee44606b59ec94fc937791a35bfdb4146208a6e8130e7085f0ee03d9c531
+  Result: Error verifying the received boot.img: Invalid Parameter
+
+Both rejected tests left the installed boot partition untouched. Fastboot
+reboot returned to Android slot _b with sys.boot_completed=1 and boot
+animation stopped. These controls show that replacing the
+DTB alone is enough to trigger a bootloader rejection, and those two ID
+properties alone do not repair it. They do not prove that the mainline
+kernel would boot with a bootloader-accepted DTB.
+
+STOCK-DTB COMPATIBLE CONTROL (2026-12-05)
+============================================================
+The stock DTB root compatible value is qcom,sdmmagpie. A private copy
+changed only that 15-byte NUL-terminated value to google,sunfish, leaving
+the DTB length, other nodes, stock kernel, ramdisk, cmdline, and offsets
+unchanged. The rebuilt v2 image passed local AVB verification.
+  Control SHA-256: a96940bfd26f7b362d85f890147cbe5ff9d7f0c692b092ea823883e8933c1e12
+  Result: fastboot boot accepted; Android slot _b completed boot, and the
+          boot animation stopped.
+This rules out the root compatible string alone as the reason the current
+mainline DTB is rejected. It does not show that the full mainline DTB works.
+
+MAINLINE MEMORY NODE NAME CONTROL (2026-12-05)
+============================================================
+The stock DTB has /memory while the current mainline DTB has
+/memory@80000000. A private copy of the mainline DTB with the two stock
+board ID properties changed only that node name to /memory. Its FDT
+structure was parsed successfully (809 nodes). Combined with the stock
+kernel, ramdisk, cmdline, and offsets, the rebuilt v2 image passed local
+AVB verification.
+  Control SHA-256: 3b29678388633df1e4ff31b23edf8bd9c26dc05709cf8f66b70f0b36b3a9d686
+  Result: fastboot boot rejected with Invalid Parameter.
+No partition was written. Renaming /memory alone does not repair the
+bootloader rejection.
+
+MAINLINE SOC NODE NAME CONTROL (2026-12-05)
+============================================================
+The previous temporary DTB was further changed from /soc@0 to /soc,
+matching both stock top-level node names while retaining the mainline
+contents and the two stock board ID properties. Its FDT structure parsed
+successfully (809 nodes). With the stock kernel, ramdisk, cmdline, and
+offsets, the v2 image passed local AVB verification.
+  Control SHA-256: 226d2fa2730581365fad823f3ac5487fc2c8735c4d6687d9355b2cf0f96750c9
+  Result: fastboot boot rejected with Invalid Parameter.
+No partition was written. The two node names together do not repair the
+rejection. The stock /chosen node has bootargs; the mainline /chosen node
+does not. That difference remains untested.
+
+MAINLINE-KERNEL / STOCK-DTB ISOLATION (2026-12-05)
+============================================================
+The current 7.4.0-rc4-sm7150 Image was packaged with the untouched stock
+DTB and a bounded probe ramdisk. The Android v2 image passed local AVB
+verification and was RAM-booted without writing a partition.
+  Legacy-LZ4 control SHA-256: db55c5d9eb1c462886b30e276f614bbece3e2b91b048e94036a28a938c2eea1f
+  Result: fastboot boot rejected with Unsupported.
+
+The same Image, stock DTB, and probe ramdisk were packaged with standard
+LZ4 framing. That v2 image also passed local AVB verification.
+  Standard-LZ4 control SHA-256: 883430c199f03c00c4759024be577203b4fb86469d3ab59ca20f1ea52ee07ed5
+  Result: fastboot boot rejected with Invalid Parameter.
+
+The saved stock kernel's compressed payload uses standard LZ4 framing.
+Its decompressed ARM64 Image header has text_offset 0x80000 and an image
+size of 38899712 bytes. The current mainline Image begins with the EFI
+stub MZ instruction, has text_offset 0, and declares 34340864 bytes.
+Those are observed differences, not yet proven causes of rejection.
+The two controls establish that the current mainline kernel payload is
+rejected even when paired with a bootloader-accepted stock DTB. Both the
+kernel and DTB require further bootloader compatibility work.
+
+ARM64 HEADER LOAD-OFFSET CONTROL (2026-12-05)
+============================================================
+A temporary standard-LZ4 mainline Image with its first EFI signature
+instruction changed to an ordinary no-op, still with text_offset 0, was
+rejected with Invalid Parameter. Its control image SHA-256 was
+1c7dff39c5280076e91447ff0fc3de1a3ff7d6a109b74ea8c19c822112e327ab.
+
+Another temporary standard-LZ4 mainline Image retained the original EFI
+instruction and changed only the ARM64 header's text_offset from 0 to
+0x80000, matching stock. It used the untouched stock DTB and the same
+bounded probe ramdisk. Local AVB verification passed.
+  Accepted control SHA-256: 6b37f5b63b63b3a89be40689bacb532705bb6502f5b3bf5e92984eccbd468ec1
+  Result: fastboot boot accepted (OKAY). No partition was written.
+  Observation: no USB ACM probe report was captured. The phone returned to
+  installed Android 4.14 on slot _b and reported sys.boot_completed=1.
+
+This establishes bootloader acceptance for that specific mainline Image
+with the stock DTB and 0x80000 header offset. It does not establish that
+the mainline kernel reached init, that the header is sufficient for a
+working Linux boot, or that its own DTB is accepted. The probe builder now
+has --android-text-offset and --lz4-frame switches to reproduce this
+payload format. Its cpio timestamps and AVB salt are fixed; two builds
+of the same inputs produced identical SHA-256
+520d7c92158d300e27305d784894b8c2f5a7e472e2040f28034ebaa69d670f61.
+
+CORRECTED KERNEL WITH MAINLINE DTB (2026-12-05)
+============================================================
+The reproducible probe builder packaged the current mainline Image with
+standard LZ4, ARM64 text_offset 0x80000, and its own unmodified Sunfish
+DTB. Local AVB verification passed.
+  Control SHA-256: cfa00c21ccbfc74d818f4cd1de3231265e8d09aec0f5cbe324bf5c7d2340a1cf
+  Result: fastboot boot rejected with Invalid Parameter.
+No partition was written. This confirms that the load-offset change alone
+does not make the mainline DTB acceptable.
+
+STOCK CHOSEN BOOTARGS CONTROL (2026-12-05)
+============================================================
+A temporary stock DTB had only /chosen/bootargs removed. Its FDT parsed
+successfully (2503 nodes). With the stock kernel, ramdisk, command line,
+and offsets, the v2 image passed local AVB verification.
+  Control SHA-256: 21100d7620e6b580190b33a3d4e39017490f3b34d7a0773bf0214743c837e7ac
+  Result: fastboot boot accepted; Android slot _b completed boot.
+The bootloader does not require that property for this control.
+
+ALIGNED MAINLINE DTB CONTROL (2026-12-05)
+============================================================
+The mainline DTB with matching root qcom,msm-id and qcom,board-id was
+padded by three bytes so its total and strings length were 4-byte aligned.
+The stock kernel, ramdisk, command line, and offsets were retained.
+  Control SHA-256: 4bff3b33f2e75ad72af15d1c033266cc32008067c001b17d4a8dd0d1db7ee91f
+  Result: fastboot boot rejected with Invalid Parameter.
+No partition was written. Four-byte FDT total-size alignment alone is
+not the missing requirement.
+
+PREPARED TRACE KERNEL RAM IMAGE (2026-12-05)
+============================================================
+The rebuilt mainline Image now includes the firmware_request:result trace
+event. A private Android v2 RAM diagnostic uses standard LZ4, ARM64
+text_offset 0x80000, the unchanged stock DTB, and a bounded NFC/firmware
+request report initramfs. Its command line enables early firmware tracing.
+  Image: /tmp/sunfish-trace-probe/boot.img
+  SHA-256: c36c91bc8958bc878da5eb8d2c9f469969ba99c90d7fd09038c2671a72402cd6
+  Offline: avbtool verify_image passed; unpack_bootimg confirmed v2,
+           trace_event=firmware_request:result, and stock DTB identity.
+  Phone: NOT TESTED. USB access is unavailable in this runtime.
+The first build used the privately saved stock DTB as input. It was a
+diagnostic only and could not establish a publishable blob-free boot.
+Keep Android slot B untouched.
+The probe was rebuilt with the pinned public-source DTB described in
+SOURCE-BUILT-ABL-DTB.txt. The resulting image has the same SHA-256 and
+passes AVB verification, so private DTB bytes are no longer required as a
+build input. This does not establish Linux boot or phone hardware function.
+
+OFFLINE FDT CHECK (2026-12-05)
+============================================================
+The kernel tree's libfdt fdt_check_header and fdt_getprop accepted both
+the stock and mainline DTBs, including the temporary mainline copy with
+matching root qcom,msm-id and qcom,board-id. The two ID properties in
+that copy have the same lengths and values as the stock DTB, as read by
+libfdt. A public Qualcomm-style ABL implementation documents selection
+using those root properties, but its source is not proof of the exact
+Pixel 4a bootloader's behavior:
+  https://github.com/SHIFTPHONES/android_bootable_bootloader_edk2/blob/sos-3.x/QcomModulePkg/Library/BootLib/LocateDeviceTree.c
+
+That public ABL family also updates /memory and /chosen during boot:
+  https://github.com/SHIFTPHONES/android_bootable_bootloader_edk2/blob/sos-3.x/QcomModulePkg/Library/BootLib/UpdateDeviceTree.c
+Local libfdt resolves /memory to the mainline memory@80000000 node and
+/soc to the mainline soc@0 node. Both stock and mainline root
+#address-cells and #size-cells equal 2. Thus the unit-address suffixes
+alone do not explain this public implementation's memory lookup, consistent
+with the failed rename controls. The exact Pixel ABL failure path remains
+unidentified. The qcom,msm-id and qcom,board-id properties are deprecated
+and forbidden for sm7150 by the current Linux DT binding; keep them only
+in private bootloader-compatibility experiments until a valid publishable
+packaging path is proven.
+The saved stock DTB has nine immediate root children; the current mainline
+DTB has 34. This is a structural difference, not an identified rejection
+cause. A fresh decompile of the saved stock and current staged mainline
+DTBs also found stock-only root qcom,msm-name="SDMMAGPIE" and
+qcom,pmic-name="PM6150", in addition to the already tested qcom,msm-id
+and qcom,board-id. There is no evidence yet that the two name properties
+are checked by Pixel ABL. The accepted-stock-DTB U-Boot v2 control above
+is the more bounded next RAM test; it avoids further speculative DTB edits.
+The public UpdateDeviceTree implementation reserves extra DTB space,
+updates /memory and /chosen, and ignores failures from its optional splash
+and fstab updates. Neither the saved stock nor compiled mainline DTB has
+/reserved-memory/splash_region or /firmware/android/fstab, so those absent
+nodes alone cannot explain why this stock control is accepted and the
+mainline DTB is rejected. This public source is not Pixel ABL evidence:
+  https://github.com/SHIFTPHONES/android_bootable_bootloader_edk2/blob/sos-3.x/QcomModulePkg/Library/BootLib/UpdateDeviceTree.c
+The public ABL family also checks FDT struct, strings, and reserve-map
+offsets against total size. All those bounds passed offline for the stock,
+mainline, and temporary mainline-ID DTBs. This rules out only that
+published check, not any private or Pixel-specific validation.
+
+TEST FREQUENCY
+============================================================
+On 2026-12-06, a bounded NFC/firmware-request RAM probe was rebuilt from the
+current staged LLVM/CFI kernel and the pinned public-source ABL-facing DTB.
+It uses the previously accepted standard-LZ4 / text_offset 0x80000 format,
+keeps Android slot B untouched, and contains the current NFC driver with the
+IRQ disable-depth fix. Its AVB footer verified offline:
+  Probe: /tmp/sunfish-nfc-current-probe/boot.img
+  SHA-256: 84162a51dcaa3599b9f88bdf9f93da77cad77f33bba7ca64ae364d5ca5208fce
+This is a prepared diagnostic, not a phone boot result. The phone is not
+available to this runtime over USB, and its current screen/Android state has
+not been rechecked. Do not infer NFC operation from AVB verification.
+An independent unpack check confirmed boot-header v2, the trace-enabled
+command line, and an embedded DTB byte-identical to the pinned source-built
+DTB. Decompressing the LZ4 kernel reproduced the staged Image except for
+the intended ARM64 text_offset change to 0x80000. All four NFC modules in
+the gzip/cpio ramdisk matched their current object-tree `.ko` files byte
+for byte; the init script loads them and reports the NFC adapter and firmware
+request trace. This validates package contents, not execution on the phone.
+
+The owner asked about the repeated reboots. Stop iterative phone boot
+tests while isolating the remaining DTB check offline. Batch a future
+phone test around one validated candidate and a specific expected result.
+The phone was last checked read-only on Android slot _b with
+sys.boot_completed=1 and boot animation stopped. No partition was flashed
+by these RAM-only controls.
+
+NEXT TEST
+============================================================
+Keep Android boot intact. First reconcile the historical U-Boot image format
+with the current fastboot rejection and establish a verified way to restore
+the exact current boot slot. Use a bounded RAM-only boot when feasible.
+Gate 00 passes only after recovery from a failed candidate is demonstrated.
+
+OFFLINE EFI HANDOFF CHECK (2026-12-05)
+============================================================
+The older working U-Boot installation loaded /vmlinuz from its nested ESP
+through a systemd-boot entry with a separate
+/dtbs/qcom/sm7150-google-sunfish.dtb and matching root modules. Both the
+historical 7.1 and staged 7.4 vmlinuz files have MZ/PE signatures, ARM64
+machine 0xaa64, PE32+ optional header 0x20b, EFI application subsystem 10,
+and two sections. The current staged vmlinuz is 11,436,544 bytes, SHA-256
+672cdf141de725f5936783ab9bbd52b414662ea32d3994b1d05db7d03569ac76.
+Its separate DTB SHA-256 is
+fecf58852d14f37d1320845c01b85a99287b752c2a71522025c5f2b201b1840a.
+The staged module tree is 7.4.0-rc4-sm7150, and a sampled NFC module's
+vermagic names the same release. This shows format and release consistency
+only; U-Boot launch, Linux init, and module loading remain untested.
+
+CURRENT BLOB-FREE EXPERIMENT GENERATION (2026-12-06)
+============================================================
+Run: dist/os/build/pixel-4a/runs/run-normal-fwsource-3wiz_acq
+Nix toplevel: /nix/store/0z1rhgl8875lwh7za8mvnkv1dcd37xjl-nixos-system-spectre-nix-p4a-26.11pre1031299.0bb7ec54c848
+Rootfs SHA-256: af7998bfbf1cb9b56ee8eebdb45fd968d2904ecdd0d2af51c2aa76ac533e40ed
+EFI loader SHA-256: 6a4f6c0b547588d67a6e6dd8c24af7fe9a92427cb1af91c7d3d100f7023891c8
+EFI kernel SHA-256: 672cdf141de725f5936783ab9bbd52b414662ea32d3994b1d05db7d03569ac76
+Initrd SHA-256: 2d338603bcbe8b0b07a1d67e41615ef5b4d666153ccf77bb7eff07fdee18be5e
+Mainline DTB SHA-256: fecf58852d14f37d1320845c01b85a99287b752c2a71522025c5f2b201b1840a
+scripts/verify-sunfish-generation.py passed against this rootfs and run:
+the staged loader, kernel, initrd, DTB and cfg80211 module match the
+installed generation. These hashes were read again from the current
+files. No current-generation phone boot or hardware test has passed.
+
+2026-12-12  Supervised control pending (Tasktree 28)
+============================================================
+The runner now pins the separate USB control under
+dist/os/build/pixel-4a/diagnostics/uboot-usb-enum-707258c7/boot.img
+SHA256 707258c702bf23a2ec77cc0b12030fc279e7ac89f5f7422b52ced5cc8c757b51
+This supersedes the older 08639a84 diagnostic for this test. The Android
+13 slot B baseline was observed over ADB. Two offline builds agreed.
+This U-Boot omits storage drivers, fastboot, mass storage, capsule
+updates and persistent EFI variables. It requests reset after a
+20-second USB heartbeat. A stall before reset may need a manual
+Power-key restart. Wait for the owner at the phone and verify the
+Android baseline again before any temporary boot. Record enumeration
+and return to the same Android device and slot. Stop on any discrepancy.
+No flashing, slot changes or userdata access. An EFI Linux wrapper is
+a separate offline experiment and is not accepted by this runner.
+
+2026-12-12  Runner preflight (Tasktree 49)
+============================================================
+The current control is 707258c7, superseding older commands above.
+From codes/os/spectre-nix run
+  bash scripts/run-pixel4a-uboot-ram-probe.sh --preflight-only
+This read-only test passed with fastboot 37.0.0p1 and the attached
+unlocked Sunfish running TQ3A.230805.001.S2 on slot B. No image was sent.
+The no-argument invocation exits before reboot. With the owner present
+and ready for a manual restart, --supervised selects the single RAM test.
+It verifies the same fastboot device, product sunfish, current-slot b
+and unlocked yes before sending anything. Unexpected fastboot responses
+stop the transfer and may leave the phone at the bootloader menu.
+Use Start to return to Android. On a hang, hold Power to restart.
+Confirm the original device, build, boot completion and slot again.
+These fastboot checks have only run with mocks. No unlock, flash,
+slot change or storage operation is part of this test.
+
+SUPERVISED USB CONTROL, 2026-12-12
+============================================================
+Tasktree 28 completed the single --supervised test after preflight.
+SHA256 707258c702bf23a2ec77cc0b12030fc279e7ac89f5f7422b52ced5cc8c757b51
+Fastboot confirmed the same unlocked Sunfish on slot B, then accepted
+the RAM image. The host saw 18d1:4ee7 on ttyACM and matched both the
+Sunfish USB heartbeat product and synthetic lab serial. The runner
+verified the original phone, Android TQ3A.230805.001.S2, slot B,
+boot_completed=1 and bootanim=stopped. A read-only recheck passed.
+Both boot reason properties reported watchdog. The 20-second heartbeat
+followed by reset was configured. The actual reset path is unresolved.
+No flash or slot change. This does not test the Linux wrapper.
+Logs under dist/os/evidence/sunfish-20261212/continuation/
+  observer28-preflight.log
+  observer28-run.log
+  observer28-return.log
+
+WATCHDOG HANDOFF CHECK, TASKTREE 72
+============================================================
+Both U-Boot builds enable watchdog autostart and a 30-second timeout.
+The embedded U-Boot trees and the Linux probe tree identify a KPSS
+watchdog clocked at 32 kHz. The nominal 960,000 ticks fit the Linux
+driver's 0xfffff limit. These are build settings. The USB heartbeat
+loop calls schedule(), allowing periodic servicing. The normal reset
+command requests a cold reset and the build includes PSCI support.
+The Android watchdog label alone cannot distinguish the path taken.
+
+Linux drivers/watchdog/qcom-wdt.c reprograms an already running device
+at probe and marks it WDOG_HW_RUNNING. The compiled watchdog core can
+service it before a userspace opener without a deadline. See
+drivers/watchdog/watchdog_dev.c and CONFIG_WATCHDOG_OPEN_TIMEOUT=0.
+The hardware timeout therefore gives no fixed bound on Android return.
+The initramfs timer starts after the initial mounts. Its SysRq fallback
+requires the first reboot call to return. Retain manual supervision.
+The static checks are in continuation/watchdog72.py and watchdog72.log.

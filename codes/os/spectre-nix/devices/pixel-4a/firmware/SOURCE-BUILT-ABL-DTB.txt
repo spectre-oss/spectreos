@@ -1,0 +1,68 @@
+PIXEL 4A SOURCE-BUILT ABL DEVICE TREE
+============================================================
+Date: 2026-12-05
+Status: SOURCE BUILD VERIFIED; PHONE BOOT WITH THE NEW U-BOOT IMAGE OPEN
+
+============================================================
+SOURCE AND LICENSE OBSERVATIONS
+============================================================
+Public source mirror:
+  https://github.com/GrapheneOS-Archive/kernel_msm-coral
+Branch: 13
+Pinned commit: 4d19a21e7fa70d511e3edc9825b52f0472983a19
+Base source: arch/arm64/boot/dts/google/qcom-base/sdmmagpie.dts
+
+The source file declares GPL version 2. The preprocessed DTB references
+51 local input files. Forty-nine have an explicit GPL or GPL-2.0 header;
+include/dt-bindings/thermal/thermal.h says GPLv2 only; and
+qcom-base/skeleton64.dtsi has no file-level license header. The kernel
+repository contains COPYING with GPL version 2. Preserve source, license
+notices, and attribution with any distributed DTB; review the one
+headerless include and the complete distribution terms before release.
+No factory DTB bytes were used as source input for the build below.
+
+============================================================
+REPRODUCIBLE BUILD
+============================================================
+Fetch the pinned public source into a separate checkout. The required
+sparse paths are arch/arm64/boot/dts/google,
+arch/arm64/boot/dts/qcom, include/dt-bindings, and include/uapi/linux.
+
+Run build-source-abl-dtb.py with --source-tree pointing at that checkout,
+--dtc pointing at a local dtc, and --output pointing outside the source
+tree. The script checks the exact commit, preprocesses the DTS, compiles
+with dtc -@ -H both, and checks the output SHA-256. It does not read the
+private DTB or contact the phone.
+
+Output size: 425348 bytes
+Output SHA-256:
+  461d4310c4e71a81c209060d8e8c17a5443a29a56c44506b5211d50e0c9bdd34
+
+============================================================
+EVIDENCE AND LIMITS
+============================================================
+The source-built output is byte-identical to the privately saved stock
+Sunfish DTB. It has the same 2503 node paths and root qcom,msm-id,
+qcom,msm-name, qcom,pmic-name, and qcom,board-id properties. A build
+without dtc -H both had the same decompiled content except it omitted
+linux,phandle properties; adding -H both produced the exact byte hash.
+
+Replacing the private DTB input with this source-built file reproduced
+the previously ABL-accepted U-Boot v2 RAM image exactly, SHA-256:
+  25ceac3d255d7687d32098f27ad933590ab01b1ac3d507ff85d1518a39144859
+The auto-USB U-Boot diagnostic also reproduced its previous image hash:
+  9e14e8e3f04154c10002d13d7fff661ff79864f36c01beeba5adcbc7d882f8ca
+The bounded mainline kernel firmware-request/NFC probe likewise reproduced
+its earlier image exactly when given the source-built DTB:
+  c36c91bc8958bc878da5eb8d2c9f469969ba99c90d7fd09038c2671a72402cd6
+AVB verification passed. This removes the private DTB from that diagnostic's
+build inputs; the kernel probe still has no on-device boot or trace result.
+
+This establishes a source-built path for the ABL-facing DTB. It does not
+prove that U-Boot reached its menu or that the phone booted the independent
+kernel. The current phone has not yet been confirmed recovered to Android
+after the earlier RAM-only test. Do not run another device test until its
+screen and Android slot B state are confirmed.
+
+Other early-boot firmware partitions and peripheral firmware remain open.
+Do not call the phone or its full boot chain blob-free from this DTB result.

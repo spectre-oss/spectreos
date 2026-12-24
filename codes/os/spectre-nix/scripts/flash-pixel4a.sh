@@ -38,6 +38,15 @@ for path in rootfs.img boot/spectreos/vmlinuz boot/spectreos/initrd \
   [[ -s "$artifact/$path" ]] || die "Missing build output: $artifact/$path"
 done
 [[ -f "$artifact/image-ready" ]] || die "Build at $artifact is incomplete (missing image-ready)."
+if [[ "${SPECTRE_PUBLIC_RELEASE:-0}" == 1 && ! -f "$artifact/blob-free-experiment" ]]; then
+  die "Public Pixel package requires a blob-free experiment build."
+fi
+efi_loader="$artifact/boot/EFI/BOOT/BOOTAA64.EFI"
+independent_gpt=false
+if [[ -f "$artifact/blob-free-experiment" || "${SPECTRE_PUBLIC_RELEASE:-0}" == 1 ]]; then
+  independent_gpt=true
+  [[ -s "$efi_loader" ]] || die "Blob-free or public image requires its Nix-staged ARM64 EFI loader."
+fi
 [[ $(blkid -p -s LABEL -o value "$image") == NIXOS_SYSTEM ]] || die "Unexpected rootfs filesystem label."
 e2fsck -fn "$image"
 
@@ -114,32 +123,47 @@ if ! "$prepare_only"; then
   verify_target
 fi
 
-if [[ "${SPECTRE_PUBLIC_RELEASE:-0}" == 1 && -z "${PIXEL_4A_PACKAGING_INPUTS:-}" ]]; then
-  die "Set PIXEL_4A_PACKAGING_INPUTS to audited boot packaging inputs for a public build."
-fi
 backup=${PIXEL_4A_PACKAGING_INPUTS:-$pixel/phone-info/linux-before-fingerprint-2026-09-07}
 work="$build_dir/pixel-4a/fastboot"
 rm -rf "$work"
 mkdir -p "$work"
 
-(
-  cd "$backup"
-  awk '$2 == "boot.tar.gz" || $2 == "userdata-header.bin.gz"' SHA256SUMS > "$work/hashes"
-  [[ $(wc -l < "$work/hashes") == 2 ]] || die "Expected 2 backup hashes in SHA256SUMS"
-  sha256sum -c "$work/hashes"
-)
-
 raw="$work/userdata.raw"
 truncate -s "$((0x1b65ffb000))" "$raw"
-gzip -dc "$backup/userdata-header.bin.gz" | dd of="$raw" conv=notrunc status=none
-sfdisk --sector-size 4096 --relocate gpt-bak-std "$raw"
+if "$independent_gpt"; then
+  sfdisk --sector-size 4096 "$raw" <<'GPT'
+label: gpt
+label-id: 5f1cbbd8-38a3-4f3d-b897-f817d4d7e6a1
+unit: sectors
+first-lba: 6
+
+start=2048, size=122880, type=c12a7328-f81f-11d2-ba4b-00a0c93ec93b, uuid=2e0c195b-a3f0-4b9d-9f48-763e166f84c1, name="SpectreOS ESP"
+start=124928, size=28604406, type=0fc63daf-8483-4772-8e79-3d69d8477de4, uuid=e0b17a7f-9359-459f-9f5b-d091c5f8aca0, name="SpectreOS root"
+GPT
+else
+  (
+    cd "$backup"
+    if [[ -s "$efi_loader" ]]; then
+      awk '$2 == "userdata-header.bin.gz"' SHA256SUMS > "$work/hashes"
+      expected_hashes=1
+    else
+      awk '$2 == "boot.tar.gz" || $2 == "userdata-header.bin.gz"' SHA256SUMS > "$work/hashes"
+      expected_hashes=2
+    fi
+    [[ $(wc -l < "$work/hashes") == "$expected_hashes" ]] || die "Missing packaging-input hashes in SHA256SUMS"
+    sha256sum -c "$work/hashes"
+  )
+  gzip -dc "$backup/userdata-header.bin.gz" | dd of="$raw" conv=notrunc status=none
+  sfdisk --sector-size 4096 --relocate gpt-bak-std "$raw"
+fi
 sfdisk --sector-size 4096 --verify "$raw"
-sfdisk --sector-size 4096 --json "$raw" | python3 -c '
-import json, sys
-p = json.load(sys.stdin)["partitiontable"]["partitions"]
-if [(x["start"], x["size"]) for x in p] != [(2048, 122880), (124928, 28604406)]:
-    sys.exit("Unexpected nested partition geometry")
-'
+if "$independent_gpt"; then
+  gpt_mode=--independent
+else
+  gpt_mode=--legacy
+fi
+sfdisk --sector-size 4096 --json "$raw" |
+  python3 "$port/scripts/verify-pixel4a-gpt.py" "$gpt_mode"
 
 root_offset=511705088
 root_size=117163646976
@@ -149,8 +173,12 @@ root_size=117163646976
 esp="$work/esp.img"
 truncate -s 503316480 "$esp"
 mkfs.fat -F 32 -S 4096 -i 9636FE8B -n pmOS_boot "$esp" >/dev/null
-tar -xOf "$backup/boot.tar.gz" ./EFI/BOOT/BOOTAA64.EFI > "$work/BOOTAA64.EFI"
-[[ -s "$work/BOOTAA64.EFI" ]] || die "Missing systemd-boot BOOTAA64.EFI in backup."
+if [[ -s "$efi_loader" ]]; then
+  install -m 0644 "$efi_loader" "$work/BOOTAA64.EFI"
+else
+  tar -xOf "$backup/boot.tar.gz" ./EFI/BOOT/BOOTAA64.EFI > "$work/BOOTAA64.EFI"
+  [[ -s "$work/BOOTAA64.EFI" ]] || die "Missing systemd-boot BOOTAA64.EFI in backup."
+fi
 printf 'default spectreos.conf\ntimeout 2\n' > "$work/loader.conf"
 
 export MTOOLS_SKIP_CHECK=1

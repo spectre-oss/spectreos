@@ -87,6 +87,17 @@ case "$device" in
     }
     krel=$(make -s -C "$kdir" O="$build_dir" ARCH=arm64 "${tc[@]}" LOCALVERSION="" kernelrelease)
     make -C "$kdir" O="$build_dir" ARCH=arm64 "${tc[@]}" LOCALVERSION="" -j"$jobs" vmlinuz.efi qcom/sm7150-google-sunfish.dtb modules
+    python3 - "$build_dir/arch/arm64/boot/Image" <<'PY'
+import pathlib, struct, sys
+image = pathlib.Path(sys.argv[1])
+header = image.open('rb').read(64)
+if len(header) != 64 or header[56:60] != b'ARM\x64':
+    raise SystemExit('Sunfish Image lacks an ARM64 header')
+expected = struct.unpack_from('<Q', header, 16)[0]
+actual = image.stat().st_size
+if expected < actual or expected > 128 * 1024 * 1024:
+    raise SystemExit(f'Sunfish Image length {actual} exceeds invalid memory size {expected}')
+PY
     rm -rf "$stage_dir/lib"
     make -C "$kdir" O="$build_dir" ARCH=arm64 "${tc[@]}" LOCALVERSION="" INSTALL_MOD_PATH="$stage_dir" INSTALL_MOD_STRIP=1 modules_install
     rm -f "$stage_dir/lib/modules/$krel/build"

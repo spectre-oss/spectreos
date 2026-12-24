@@ -1,0 +1,581 @@
+SUNFISH FIRMWARE TREE AUDIT
+============================================================
+Checked: 2026-12-06
+Status: BLOB-FREE FIRMWARE GATE FAILS
+
+============================================================
+Audit method and limit
+============================================================
+audit-blob-free-firmware.py scans one or more realized lib/firmware
+directories. It accepts only the exact regulatory.db and regulatory.db.p7s
+pair from the locally verified wireless-regdb-2026.05.30 Nix output. It
+reports tracked Sunfish firmware names as OPEN and rejects unreviewed
+files, changed public data, and symlinks. A pass proves only that these
+specific directories contain no unapproved files. It does not prove a
+complete Nix closure, early boot partitions, controller ROM, licensing of
+other paths, or working phone hardware.
+The regulatory database and signature must both be present in each root;
+files split across separate roots no longer count as one signed pair.
+audit-closure-firmware.py now queries the realized Nix requisites for a
+given root, finds conventional lib/firmware and
+share/uncompressed-firmware paths, rejects symlinks to unexamined firmware,
+and applies the strict file audit to every discovered tree. It can query
+the local custom Nix store with --store. It does not inspect arbitrary
+executable files elsewhere in the closure, packed initrds, boot partitions,
+controller ROM, or the running phone. A pass is a firmware-tree gate, not
+a whole-system blob-free certificate.
+
+============================================================
+Realized local Nix store observations
+============================================================
+The verified wireless-regdb output at
+9ba9c51fr15ishmm4apsjw1x8yi0mq0z-wireless-regdb-2026.05.30 has exactly
+the two hash-pinned public data files. The audit returned exit 0.
+
+The realized sunfish-linux-firmware output at
+jb2k7f71pm6klyn71ql9nfzi7va2ghdj-sunfish-linux-firmware has eight
+tracked files and the audit returned exit 1. They are:
+  ath10k/WCN3990/hw1.0/firmware-5.bin
+  qca/crbtfw21.tlv
+  qca/crbtfw32.tlv
+  qca/crnv21.bin
+  qca/crnv32.bin
+  qca/crnv32u.bin
+  qcom/a630_gmu.bin
+  qcom/a630_sqe.fw
+
+That realized output comes from derivation
+b6wx7mqzgj3hz2n64nf0xij4cqcrshyg-sunfish-linux-firmware.drv. It is an
+older package, not the current source result. The current checked-in
+linux-firmware.nix evaluates to a different derivation,
+dp1cvljbld48s64y50frnxnmf2rdvpym-sunfish-linux-firmware.drv, whose
+build command names five firmware files: firmware-5.bin, crbtfw21.tlv,
+crnv21.bin, a630_gmu.bin and a630_sqe.fw. Its output path is
+5z9hgj5gza2s5kn00j5h49cl31l7d1jx-sunfish-linux-firmware, which is not
+realized in the local store. The new derivation itself still includes five
+proprietary firmware/data files, so it cannot pass a blob-free audit when
+built. No complete public release closure was audited here.
+On 2026-12-06 the separate private staging shortcut was hardened: it runs
+the 33-name inventory checker before reusing a complete stage, and the
+checker rejects symlinks and special files. Disposable fixtures confirmed
+that a clean stage is reused while an extra file or symlink is rejected.
+This does not change the five-file public package or the failing blob-free
+result above.
+
+============================================================
+Check reproduction
+============================================================
+python audit-blob-free-firmware.py FIRMWARE_DIRECTORY [MORE_DIRECTORIES...]
+python audit-closure-firmware.py --store LOCAL_STORE_ROOT NIX_STORE_OUTPUT
+SUNFISH_BLOB_FREE_EXPERIMENT=1 bash ../../../scripts/build-pixel4a.sh
+
+The script was also checked with disposable unknown-file, changed-public-
+data and symlink fixtures; each returned failure. The regulatory package
+passed, and the older realized firmware package failed with eight OPEN
+entries. No phone boot or firmware staging change was made.
+After the per-root pair correction, a disposable fixture with the
+database in one root and its signature in another returned failure with
+two incomplete-pair findings. The complete realized regulatory package
+still passed, and the older firmware package still failed with eight OPEN
+entries.
+The closure firmware gate was exercised against the real local Nix-store
+requisites for each of those two realized packages. The regulatory package
+passed with one member, one firmware tree and two pinned files. The older
+Sunfish package failed with one member, one tree and eight OPEN files. A
+disposable closure member whose lib/firmware was a symlink also failed.
+The current full Pixel system closure has not been queried or validated.
+The saved `cache-normal-40ADpkfo` Pixel toplevel result was subsequently
+queried from the local custom Nix store. This is an older realized system,
+not the current rebuilt kernel or current linux-firmware.nix derivation. Its
+closure has 1,428 members. The conventional-path gate found five firmware
+trees and 154 standalone file outputs. The strict tree audit found 20
+regular firmware files, including eight OPEN uncompressed Sunfish files and
+eight unreviewed compressed copies; two compressed regulatory files were
+also unreviewed. A firmware union tree contains five symlink entries, and
+the system path has an unexamined share/uncompressed-firmware symlink.
+The gate failed. This directly confirms that the saved system closure is
+not blob-free. The full command output was saved locally at
+`/tmp/sunfish-closure-firmware-audit-20261206.txt`; it contains no copied
+firmware bytes. No current system closure or phone runtime was validated.
+
+An opt-in `SUNFISH_BLOB_FREE_EXPERIMENT=1` build mode now omits private
+firmware staging and local-device firmware copying. It supplies an empty
+device firmware derivation and only the pinned public regulatory package
+to stage 1. Nix expression evaluation against the pinned Nixpkgs source
+confirmed the empty package derivation and a stage-1 firmware derivation
+whose direct firmware reference is wireless-regdb. The normal build mode
+is unchanged. This is a closure-test input, not a functional replacement
+for GPU, Wi-Fi, Bluetooth, modem, ADSP, CDSP or other missing firmware.
+The experiment mode's small outputs could not be realized offline here:
+their local Nix derivations would require an unavailable bootstrap stdenv
+chain. Consequently no experimental full closure, image, or phone boot
+has been audited.
+The current source was re-evaluated offline using the locally stored pinned
+Nixpkgs tree supplied as `pkgs` (the default pin fetch could not resolve
+its network host). The blob-free device firmware attribute yielded
+`6v3b1831f624zz1k3f3yb7pw1wlbbifa-sunfish-no-firmware-experiment.drv`;
+its build command creates only an empty `lib/firmware` directory. The
+stage-1 firmware attribute yielded
+`abr1ssxh4kpji4m6iwn18blk8pfwx3zd-firmware.drv`, whose direct firmware
+input is `wireless-regdb-2026.05.30`. The other direct inputs are build
+tools. Neither output is realized. A full toplevel instantiation hit its
+45-second limit, so this check does not establish a complete blob-free
+closure or bootable image.
+The current `hardware.firmware` attribute was also evaluated. Its merged
+firmware derivation directly references a compressed empty Sunfish output
+and a compressed wireless-regdb output, with no private Sunfish firmware
+derivation as a direct input. This still does not establish the full
+system closure. A later full toplevel attempt with a 69 MiB filtered app
+source reached a missing offline Shiraz fetch; a retry with a local Shiraz
+source hit a 90-second evaluation limit. No toplevel derivation resulted.
+
+The auditor now accepts a complete compressed regulatory.db and
+regulatory.db.p7s pair only when bounded zstd decompression yields the
+same pinned public hashes as the uncompressed pair. It rejects changed,
+corrupt, incomplete or unknown compressed files. The realized
+`06lz7wxd8fcdfpil6npikqwygvgk71wz-wireless-regdb-2026.05.30-zstd`
+tree passed with two files; the realized proprietary Sunfish zstd tree
+still failed with eight unresolved files. Disposable changed-content,
+trailing-garbage and incomplete-pair fixtures failed. Re-running the
+saved older system closure audit still fails: 1,428 members, five firmware
+trees, 20 regular firmware files, 21 unresolved tree entries and one
+unreviewed firmware-path symlink. The two compressed regulatory files
+previously counted as unreviewed now pass by verified content. This is
+still an older system, not the current blob-free experiment.
+
+A subsequent full toplevel instantiation succeeded after staging the same
+filtered SpectreOS app sources as the build script (69 MiB) and a filtered
+local Shiraz source (60 MiB). The resulting blob-free-experiment toplevel
+derivation is
+`zpf4dsb7f3sfilwgj5awlvsk9lbpk35p-nixos-system-spectre-nix-p4a-26.11pre1031299.0bb7ec54c848.drv`.
+Its Nix derivation graph has 10,656 requisites. It contains the empty
+Sunfish firmware and public wireless-regdb derivations, and contains no
+derivation named sunfish-linux-firmware or linux-firmware. This is stronger
+than a direct-attribute check, but remains a derivation-name and input
+graph check: it does not inspect realized outputs, arbitrary files in
+other packages, packed images, or the boot partitions. The toplevel
+output is unrealized, so the complete firmware-tree closure audit and
+phone boot gate remain open. The temporary source copies were removed.
+`audit-derivation-firmware.py` now makes this preliminary graph check
+repeatable. It requires the empty Sunfish and pinned public regulatory
+derivations, and rejects known private Sunfish and generic linux-firmware
+derivation names. It passed the new experimental toplevel graph (10,656
+members, 6,325 distinct derivation names, zero forbidden or missing) and
+failed the saved older toplevel graph (10,635 members, 14 forbidden names,
+two missing expected names). This checks derivation names only; the strict
+realized-file and boot-chain gates remain necessary.
+The strict file auditor now classifies a compressed `.zst` copy of a
+tracked Sunfish firmware name as OPEN under the same inventory group as
+the uncompressed file. The realized older compressed Sunfish package
+still fails with eight OPEN entries; this is clearer reporting, not a
+change in what the audit permits.
+The opt-in build script now instantiates its toplevel derivation and runs
+the derivation-name preflight before starting kernel, initrd or system
+builds. Normal build mode is unchanged. This integrates the preliminary
+gate; it does not replace the required realized-file audit. The script
+passed Bash syntax validation, and the preflight passed the previously
+instantiated experimental derivation. A complete build invocation was not
+run in this environment.
+
+After enabling neard for the Pixel with polling and automatic power disabled,
+the blob-free experimental toplevel was re-instantiated. Its current derivation
+is `zszabjh4800wsvcfdkrl7ykxh0lamdnl-nixos-system-spectre-nix-p4a-26.11pre1031299.0bb7ec54c848.drv`.
+The graph includes neard 0.20 and neard.conf derivations. The preliminary
+firmware preflight passes: 10,659 graph members, 6,327 distinct derivation
+names, zero forbidden and zero missing expected firmware derivations. This
+replaces the earlier 10,656-member result for the prior configuration. The
+current toplevel is still unrealized; neither its file closure nor NFC
+operation on the phone has been checked.
+
+The opt-in blob-free build now runs the strict conventional firmware-tree
+closure audit immediately after realizing the system toplevel, before copying
+boot files or preparing an image. A failing audit stops packaging. Bash syntax
+validation passed. The new gate has not run on the current system because its
+toplevel output has not been built. It still cannot certify firmware hidden
+outside conventional trees, the initrd, or early boot partitions.
+
+An additional initrd archive-name gate now scans the built cpio archive for
+tracked Sunfish and unknown regular firmware files before packaging. The saved older Pixel
+initrd failed with eight tracked proprietary firmware entries (wireless and
+GPU). The build script invokes this gate in blob-free experimental mode.
+The initrd gate now verifies the pinned public regulatory file bytes as well,
+including bounded decompression of `.zst` entries. A disposable archive with
+the pinned compressed pair passed; changing one compressed entry caused it to
+fail. Symlink targets remain outside this archive check, and the current
+blob-free initrd has not been built.
+
+A substitution-disabled dry run against the saved toplevel derivation reports
+3,632 derivations still to build. The list starts at stage0-posix and the
+hex0 bootstrap chain, and includes the Pixel neard package and empty Sunfish
+firmware derivation. This is a local-store build gap, not evidence that the
+system builds or passes a realized-file audit. The host has no /nix/store
+and about 20 GiB free in this runtime. A complete image build remains open.
+
+With signed substitution enabled against cache.nixos.org and cache.spectre.foo,
+the same saved system graph instead reports 139 derivations to build and 606
+paths to fetch (about 1.5 GiB compressed, 4.6 GiB unpacked). The first missing
+stage0-posix source was fetched from the public cache. Both experimental
+Sunfish no-firmware derivations were then realized in the local Nix store:
+`64ixqniy8m9nbra34b108ypg3afnvj1x-sunfish-no-firmware-experiment` and
+`gk2yj05axaq9ynh033jx0f8xglia6h37-sunfish-no-firmware-experiment-zstd`.
+Each contains only an empty lib/firmware directory and passes the strict
+firmware-tree audit with zero files and zero unresolved. The full system
+remains unbuilt; cache estimates omit build intermediates and image space.
+
+The stage-1 firmware derivation was also realized as
+`kn2acn48r1xyccn76igz1qcwx1k46qcd-firmware`. It contains two Nix-store
+symlinks to the pinned public regulatory pair and no device firmware. The
+strict auditor initially rejected both links, a false failure. It now accepts
+only exact plain or compressed links into the named pinned wireless-regdb
+store output after verifying the target's content hash, and still rejects
+all other symlinks. The stage-1 package now passes with zero unresolved;
+an older mixed firmware package still fails on its three private firmware
+directory symlinks while its two public compressed regulatory links pass.
+The complete system closure remains unbuilt and unaudited.
+
+The separate hardware.firmware merge used by the running system graph was
+realized as `bi84jwhzhyas111k9ijb6wzgqya0nyzf-firmware`. It contains
+exactly two compressed regulatory-data symlinks into the pinned public
+wireless-regdb output. The strict audit verified both decompressed content
+hashes and passed: zero regular firmware files, two validated public links,
+zero unresolved. The auditor now reports regular files and validated public
+links separately. This proves that specific firmware package, not the full
+system closure, image, boot chain, or phone.
+
+A current-source Nix kernel derivation was built from the edited kernel tree.
+It produced `bcdikrbnqfvn9s98vxwis8h1487bfdiq-linux-aarch64-unknown-linux-gnu-7.4.0-rc4`
+with the expected Sunfish DTB and st21nfcd module, but its generated
+build.config used GCC and did not retain CONFIG_CFI=y. This output is not
+accepted as the CFI-enabled Pixel kernel. The Nix kernel builder now selects
+unwrapped LLVM 22 and checks CONFIG_CC_IS_CLANG=y and CONFIG_CFI=y after
+configuration. Two initial LLVM attempts exposed and fixed a wrong wrapper
+executable path and a missing host-tool OpenSSL runtime path. The current
+LLVM derivation `gjflkbdanwgrc7r1hsc2srriz6r806nj-linux-aarch64-unknown-linux-gnu-7.4.0-rc4.drv`
+passed those earlier failures and compiled kernel objects, but its build was
+interrupted at 4.3 GiB free to avoid filling the filesystem. Nix removed
+temporary build files and free space returned to about 11 GiB. No LLVM Nix
+kernel output or complete blob-free system image is claimed from this run.
+
+After removing the obsolete 2.2 GiB `sunfish-gfx-builtin-check` kernel object
+tree, the same LLVM 22 derivation completed successfully as
+`kbxp0i7qv054kz49x9k1z2x4c8imzssx-linux-aarch64-unknown-linux-gnu-7.4.0-rc4`.
+Its generated build.config confirms CONFIG_CC_IS_CLANG=y, CONFIG_CFI=y,
+CONFIG_NFC_ST_NCI_I2C=m, and CONFIG_SM_GPUCC_7150_GFX=y. The output has
+Image SHA-256 `6726d43a140969c04179cf6c7dc80c840c9d89997a22d0ec9d8af1ab84549d68`,
+the expected Sunfish DTB SHA-256
+`fecf58852d14f37d1320845c01b85a99287b752c2a71522025c5f2b201b1840a`,
+and an st21nfcd module with matching 7.4.0-rc4-sm7150 vermagic. Nix
+store-path verification passed. This is a source-built Nix kernel, not a
+phone boot result.
+
+The refreshed full-system derivation is
+`knyzx54ag9ajkjcmwvb5vgm3zq8zqny0-nixos-system-spectre-nix-p4a-26.11pre1031299.0bb7ec54c848.drv`.
+It references the successful LLVM kernel and passes the preliminary
+firmware graph preflight: 10,673 graph members, 6,335 distinct derivation
+names, zero forbidden and zero missing. Its Pixel initrd was realized as
+`mvhqm99cqlnh5qw5vdxv43wz15wp4mwr-mobile-nixos-initrd-google-sunfish`
+(SHA-256 `2d338603bcbe8b0b07a1d67e41615ef5b4d666153ccf77bb7eff07fdee18be5e`).
+The archive audit found 1,211 entries and zero unresolved regular firmware
+files. It contains the pinned public regulatory pair and stage-1 links to
+that already audited package. The full toplevel output and rootfs image
+remain unrealized, so their strict closure audit and phone boot are open.
+
+After fixing the Shiraz runtime package to link its GPL ResourceLeaseClient
+implementation, the refreshed Pixel system toplevel was realized as
+`k017p717c3spkjmcfffmcrj1gj7k4dfk-nixos-system-spectre-nix-p4a-26.11pre1031299.0bb7ec54c848`.
+Its derivation is `i9icv4gnd94d2afgqfs2i03cymn67mnc-nixos-system-spectre-nix-p4a-26.11pre1031299.0bb7ec54c848.drv`.
+The preliminary graph check again passed: 10,673 graph members, 6,335
+distinct derivation names, zero forbidden and zero missing. The realized
+closure audit passed: 1,427 closure members, 155 standalone files, two
+conventional firmware trees, two verified compressed public regulatory
+files, two verified links to those files, zero unreviewed paths and zero
+unresolved firmware entries. Nix store-path verification of the toplevel
+passed. This is a meaningful firmware-content gate, not a complete
+proprietary-software audit: other executable packages, packed images,
+boot partitions, controller ROM and physical phone behavior remain outside
+its scope. The rootfs image has not been built or booted.
+
+The rootfs image derivation was evaluated as
+`lj4jg3hcj7w4vdyq7y0vim6sq8fi3dwp-filesystem-image.drv`. Its builder
+first copies the whole realized system closure into a temporary `files`
+directory, then creates a second ext4 image from that copy. The closure
+size reported by Nix is 5,898,280,920 bytes, while this filesystem had
+about 8.5 GiB free. Building the rootfs now risks exhausting the host
+filesystem, so the image step was deferred. This is a host disk-space
+constraint, not a result about the Pixel boot chain. The current kernel
+objects and current Nix system output were retained. No phone reboot or
+partition write was performed.
+
+A read-only filename scan of the 1,427-member realized closure found no
+Sunfish modem, GPU, DSP, Wi-Fi, or Bluetooth firmware candidates outside
+the conventional firmware trees. It did find generic ALSA SOF configuration
+`.bin` files, module index `.bin` files, gweather data, and hwdb data;
+filename scanning alone cannot certify executable packages or opaque
+embedded payloads. The strict closure audit above remains limited to
+conventional firmware locations.
+
+After confirming the staged direct kernel Image and the source-built Nix
+kernel remained available, the regenerable direct-build object cache
+`dist/os/build/kernel-pixel-4a/obj` was removed. This recovered about
+4.8 GiB; the staged `out` directory and its manifest were retained. With
+signed cache substitution, the rootfs image build then succeeded from
+`lj4jg3hcj7w4vdyq7y0vim6sq8fi3dwp-filesystem-image.drv` without any
+phone access. The realized output is
+`knyxa7fj7l9rfcfplawnwpjc013gxrgb-filesystem-image`, retained by the
+local `dist/os/build/pixel-4a/blob-free-rootfs-result` GC root. Its
+`rootfs.img` is 6,933,995,520 bytes and has SHA-256
+`3b9389bcb3906e6507ffd4d42697a104696732d8514b3d4e843147a0098802e0`.
+Nix store-path verification passed. The builder's second e2fsck pass and
+an independent read-only e2fsck found a clean filesystem named
+`NIXOS_SYSTEM`, with 227,410 used inodes and 1,651,585 used blocks.
+
+Read-only debugfs inspection of the image found the expected realized
+system toplevel directory. Its merged firmware directory contains only
+links to the two pinned public compressed wireless-regdb files; both
+targets are present in the image as regular files. This is stronger
+evidence for the rootfs packaging than a closure-only audit, but it does
+not inspect every executable for embedded firmware or prove that the
+Pixel bootloader accepts the image. No on-device boot or peripheral test
+has been performed with this image.
+
+The realized generation was packaged in
+`dist/os/build/pixel-4a/runs/run-normal-2zq8lxum` using the system
+boot.json and its kernel-params file. It links the exact rootfs output,
+stages the system's EFI kernel (SHA-256
+`9ada541d76fb88e37173512e2e168b33557d2e7d5a82d1054734895d5b8626bf`),
+initrd (SHA-256
+`2d338603bcbe8b0b07a1d67e41615ef5b4d666153ccf77bb7eff07fdee18be5e`),
+and Sunfish DTB (SHA-256
+`fecf58852d14f37d1320845c01b85a99287b752c2a71522025c5f2b201b1840a`).
+The repository's `verify-sunfish-generation.py` passed against the built
+rootfs, checking kernel, initrd, DTB, and cfg80211 module consistency. The
+initrd firmware audit again found 1,211 entries and zero unresolved files.
+The run has an `image-ready` marker and is the local latest-normal run.
+This is the EFI/UMS SpectreOS package layout, not a fastboot boot image;
+its bootloader handoff and all phone behavior remain unverified.
+
+The rootfs-generation verifier now also requires the installed
+kernel-modules package's `lib` link to point to the exact package that
+provides the staged kernel. It passed again on this image; the earlier
+cfg80211 byte comparison remains as a direct content sample. This checks
+package consistency across all modules through the shared target, but
+does not establish that each driver works on the Pixel. The realized
+kernel has 776 module files; `modinfo` reports 138 distinct firmware
+names, mostly for drivers for unrelated hardware. Qualcomm firmware
+names can be constructed dynamically, so `modinfo` alone is not a
+complete request inventory.
+
+After the run above was packaged, the ST-NCI I2C driver's legacy
+16-bit frame-length check was fixed in source and the direct Pixel
+LLVM/CFI kernel was rebuilt successfully. The new staged Image SHA-256
+is `ba88550d21937c0dc25653883211fb2a8e7ec22247fd07ec9bb50fe2b28a08c2`;
+its staged NFC I2C module SHA-256 is
+`5b7231a72cb54a9fe23413d3cfb9a52f6f6efa71f5f746bc77783ce25bfab18b`.
+The saved `run-normal-2zq8lxum` Nix rootfs/EFI package predates this
+source fix and must not be presented as containing it. A refreshed Nix
+kernel and rootfs generation, followed by the same audits and physical
+tests, remain open. The regenerable direct-build object cache was
+removed after full staged-hash verification; about 7 GiB of host disk
+space remained.
+
+The newer direct LLVM/CFI kernel was subsequently imported through the
+Pixel prebuilt-kernel Nix option. This Nix wrapper copies the already
+source-built staged artifact; it does not recompile the kernel inside
+Nix. The refreshed system toplevel is
+`f6j2big4g5hzn0l9fpdawarxbrsp39dn-nixos-system-spectre-nix-p4a-26.11pre1031299.0bb7ec54c848`.
+Its derivation graph preflight passed with 10,625 members, 6,305 names,
+zero forbidden and zero missing. The realized closure audit passed with
+1,427 members, two conventional firmware trees, only the pinned public
+compressed regulatory pair and two verified links, and zero unreviewed
+or unresolved entries. Nix store-path verification of the system passed.
+
+The superseded `run-normal-2zq8lxum` package and its 6.5 GiB rootfs
+store output were removed after the replacement recipe was evaluated.
+The refreshed rootfs output is
+`kj7xsbzvm0kr5x7ayjm3q795fi8p2kic-filesystem-image`, from
+`wyk250zkfrcjwi8hg4lxbq40mdflnh9y-filesystem-image.drv`. Its
+`rootfs.img` is 6,638,309,376 bytes, SHA-256
+`55b50402a2e9596fa5ff839bf58569bf20d882d8b2ab1170b2ec7f9ea34f631a`.
+The builder's second e2fsck pass, independent read-only e2fsck, and Nix
+store-path verification passed. Read-only debugfs extraction of
+`st-nci_i2c.ko.zst` from the image has SHA-256
+`5b7231a72cb54a9fe23413d3cfb9a52f6f6efa71f5f746bc77783ce25bfab18b`,
+identical to the new direct-build module. The merged firmware directory
+still has only the two public regulatory links.
+
+The refreshed package is `dist/os/build/pixel-4a/runs/run-normal-u6nuty_o`
+and is the latest-normal local run. Its staged EFI kernel SHA-256 is
+`be0ed2c08f7e7c25131b42776c30534d1644468dc64eb75041baf7a1a9266390`;
+initrd and DTB hashes remain
+`2d338603bcbe8b0b07a1d67e41615ef5b4d666153ccf77bb7eff07fdee18be5e`
+and `fecf58852d14f37d1320845c01b85a99287b752c2a71522025c5f2b201b1840a`.
+The strengthened generation verifier passed for kernel, initrd, DTB,
+module-tree target and cfg80211 sample; initrd firmware audit again found
+1,211 entries and zero unresolved files. The rootfs output has a local
+GC root. This refresh removes the prior package staleness, but no phone
+boot or NFC tag test has occurred, and broader firmware/boot-chain gates
+remain open.
+
+The EFI loader provenance was tightened after this rootfs refresh.
+`build-pixel4a.sh` now stages the ARM64 systemd-boot EFI file from the
+same Nix system closure as the kernel. `flash-pixel4a.sh` uses that staged
+file and rejects blob-free or public packages that lack it, instead of
+silently extracting `BOOTAA64.EFI` from an older local backup. The
+current run was updated with the Nix-packaged EFI file, SHA-256
+`6a4f6c0b547588d67a6e6dd8c24af7fe9a92427cb1af91c7d3d100f7023891c8`;
+its hash matches the realized ARM64 systemd package, and `file` reports
+PE32+ EFI application for ARM64. Shell syntax checks passed, and a
+missing-loader blob-free fixture was rejected before image assembly.
+The binary came from the signed Nix cache, so this is open-source package
+provenance rather than proof of a local source compilation. No EFI loader
+boot or phone flash was performed, and the platform's earlier signed
+boot-chain dependencies remain unresolved.
+The generation verifier now extracts the ARM64 systemd-boot EFI file
+from the rootfs and compares it with the staged `BOOTAA64.EFI` byte for
+byte. It passed on the current run and rejected a disposable run copy
+whose staged EFI file was altered at one byte. This closes the EFI
+generation-consistency check, not the physical boot-chain gate.
+
+The current package also passed an offline `flash-pixel4a.sh
+--prepare-only` assembly. The script verified the rootfs filesystem,
+the saved GPT header input, nested partition geometry and Android sparse
+chunk bounds; the output was 6,024,229,908 bytes with SHA-256
+`96227957b93e717279b27326f4b9f50bc5982c8400e6e079784458d98f696ca2`
+and skipped 102.9 GiB of untouched userdata address space. The nested
+ESP was extracted read-only from that sparse file. Its EFI loader,
+vmlinuz, initrd and DTB hashes matched the staged Nix package exactly.
+The temporary sparse image and ESP copy were removed to restore about
+7.1 GiB free host space. No phone was contacted or flashed. The backup
+GPT header was still a packaging input whose provenance was separate from
+the Nix closure at this point; physical boot/recovery gates remain open.
+
+The fastboot assembler now generates an independent deterministic GPT
+for blob-free and public packages, using the documented partition
+geometry and standard type GUIDs. A prepare-only run with its backup
+input path deliberately nonexistent succeeded, so neither the saved
+phone header nor its backup EFI file was needed. The 6,024,229,908-byte
+new sparse image had SHA-256
+`482f38de15add07bc3a26655f71375c0a3cccd07c14d60c6d3b5df8387a66011`.
+Its recovered GPT primary and backup passed `sfdisk --verify` and were
+byte-identical to a separately generated reference. The sparse image
+was removed after the check, restoring about 7.1 GiB free host space.
+A public package lacking the blob-free experiment marker was rejected
+before assembly in a disposable fixture. This closes the dependence
+on copied phone GPT bytes for the experimental packaging path; it does
+not establish Pixel bootloader acceptance, phone recovery, or remaining
+firmware replacements.
+
+The independent GPT verification was strengthened to check its disk and
+partition GUIDs, standard EFI/Linux partition types, names, 4 KiB sector
+size, usable LBA bounds and geometry after `sfdisk --verify`. The
+generated GPT passed; a disposable JSON fixture with the ESP type changed
+to Linux filesystem was rejected. This is packaging validation, not a
+physical Pixel boot result.
+
+Runtime firmware-loader boundary (offline inspection): the staged kernel
+configuration has CONFIG_EXTRA_FIRMWARE="" and does not enable
+CONFIG_FW_LOADER_USER_HELPER or CONFIG_EFI_EMBEDDED_FIRMWARE. Thus it has
+no compiled-in firmware payload, sysfs userspace-helper fallback, or EFI
+embedded-firmware fallback through the standard firmware loader. The
+loader still searches /lib/firmware and its updates/version subdirectories;
+its firmware_class.path parameter can add a higher-priority directory.
+The current staged boot entry contains no firmware_class.path parameter.
+The realized /etc/modprobe.d/firmware.conf instead sets the module option
+firmware_class path=/nix/store/bi84jwhzhyas111k9ijb6wzgqya0nyzf-firmware/lib/firmware.
+That exact firmware tree is in the audited closure and contains only two
+links to the pinned public regulatory pair. The option's effect on a
+built-in firmware loader has not been verified. The local
+/var/lib/sunfish-firmware path is not activated. Both realized modprobe
+files were extracted from the current ext4 rootfs and matched the Nix
+store originals byte for byte. These are source,
+configuration, and package checks only: a runtime process with sufficient
+privilege could change the writable parameter or filesystem, and a driver
+could load data through another mechanism. A physical boot with firmware
+request tracing and a wider kernel/boot-chain audit are still required.
+
+The kernel firmware-source trace was built and packaged after the loader
+boundary inspection. The full LLVM/CFI build passed 824 staged hashes;
+linked vmlinux contains firmware_request:filesystem tracepoint symbols.
+The new Nix toplevel is
+/nix/store/a82m8riwpz8wwjqxv3rscy3m36v2r3v2-nixos-system-spectre-nix-p4a-26.11pre1031299.0bb7ec54c848.
+Its realized conventional firmware-tree audit passed with two public
+regulatory files, two verified links, zero unresolved paths, and 1,427
+closure members. The new rootfs is
+/nix/store/2h5zbgqny0ca7nfmd57vnaxrk25hqsra-filesystem-image/rootfs.img,
+SHA-256 2e076212cf1fdcc995fdf941d12e429ea8e33519dd2d65f159011deb797f9f20.
+Read-only e2fsck passed. Debugfs-extracted EFI kernel SHA-256
+fc2dabab46b35cc82f9759ca2ffc2b4e9afa6fd13160c25c7e2cdadd7d5db737
+and NFC module SHA-256
+5b7231a72cb54a9fe23413d3cfb9a52f6f6efa71f5f746bc77783ce25bfab18b
+matched the direct staged build. The current run's generation verifier
+passed, and the initrd audit found 1,211 entries with zero unresolved
+firmware files. The superseded rootfs and regenerable kernel object tree
+were removed after verification; the new rootfs has a local GC root.
+No phone boot, flash, or runtime firmware-source trace was performed.
+
+The refreshed current run also passed offline fastboot --prepare-only
+assembly with PIXEL_4A_PACKAGING_INPUTS pointing to a nonexistent path,
+so this test used the independent GPT and Nix-staged EFI loader. The
+Android sparse image passed the script's GPT and chunk-bound checks;
+its SHA-256 was
+b476faf7b81544b2718a9d8cc8e2fb0f8ab6653a71de4a659f40ad4995dc91e4.
+The ESP was independently recovered from the sparse chunks. Its EFI
+loader, kernel, initrd and DTB hashes matched the current staged run:
+6a4f6c0b547588d67a6e6dd8c24af7fe9a92427cb1af91c7d3d100f7023891c8,
+fc2dabab46b35cc82f9759ca2ffc2b4e9afa6fd13160c25c7e2cdadd7d5db737,
+2d338603bcbe8b0b07a1d67e41615ef5b4d666153ccf77bb7eff07fdee18be5e,
+and fecf58852d14f37d1320845c01b85a99287b752c2a71522025c5f2b201b1840a.
+The temporary 5.7 GiB sparse image and ESP extraction were removed after
+validation. No phone was contacted.
+
+The firmware request trace was extended to identify direct built-in and
+shared cache-entry results separately from direct filesystem loads. The
+new source event compiled and the full LLVM/CFI kernel build passed all
+824 staged hashes. Linked vmlinux contains source and filesystem
+tracepoints. The new EFI kernel SHA-256 is
+672cdf141de725f5936783ab9bbd52b414662ea32d3994b1d05db7d03569ac76.
+The current system closure is
+/nix/store/0z1rhgl8875lwh7za8mvnkv1dcd37xjl-nixos-system-spectre-nix-p4a-26.11pre1031299.0bb7ec54c848;
+its firmware-tree audit again found 2 verified public regulatory files,
+2 verified links, zero unresolved paths in 1,427 closure members. The
+current rootfs is
+/nix/store/07jnlg830cl4aqxcbrs4gdrw26ami4gi-filesystem-image/rootfs.img,
+SHA-256 af7998bfbf1cb9b56ee8eebdb45fd968d2904ecdd0d2af51c2aa76ac533e40ed.
+Read-only e2fsck passed. Its debugfs-extracted kernel and NFC module
+matched the staged files, and the current run's generation verifier and
+initrd firmware audit passed. The rootfs has a local GC root; the prior
+rootfs and regenerable kernel object tree were removed after validation.
+
+Offline --prepare-only fastboot assembly of this current run passed GPT
+and sparse-bound checks with the phone-backup path set nonexistent. The
+sparse image SHA-256 was
+05201d995e4e76d4c61676f37bd8de99878fb16594fb5673052e527438336a31.
+An independent ESP extraction from that sparse image contained the EFI
+kernel byte-for-byte, SHA-256
+672cdf141de725f5936783ab9bbd52b414662ea32d3994b1d05db7d03569ac76.
+The temporary sparse image and ESP were removed after verification.
+No phone was contacted, booted, or flashed; runtime source events and
+hardware functions remain unverified.
+
+Current-generation recheck on 2026-12-06: the realized closure audit of
+/nix/store/0z1rhgl8875lwh7za8mvnkv1dcd37xjl-nixos-system-spectre-nix-p4a-26.11pre1031299.0bb7ec54c848
+again passed with 1,427 members, two firmware trees, two verified public
+regulatory files, two verified links, and zero unresolved paths. The
+initrd auditor now checks firmware symlink chains instead of ignoring
+them. The current initrd contains lib/firmware -> an embedded stage-1
+firmware tree -> the pinned public regulatory pair. It passed with
+1,211 entries, three verified firmware links and zero unresolved entries.
+Disposable complete, changed-root-link and changed-regulatory-link
+archives gave the expected pass, fail and fail results. This closes the
+specific initrd-link audit gap; it does not inspect arbitrary executables,
+early boot partitions, controller ROM or phone runtime firmware requests.
+The current run's DTB was also checked in blob-free-run mode. Five
+firmware-name properties are classified OPEN: ZAP, ADSP, CDSP, IPA and
+modem. The checker exits nonzero for this experiment because none has a
+validated independent replacement. A DTB property does not prove a
+runtime request; driver defaults and live request tracing remain open.
+The DTB auditor now parses every string in a firmware-name string list
+and rejects mixed or non-string values instead of silently skipping them.
+Multi-name, unrelated-property and malformed-value fixtures passed. The
+current run still has five explicit names; its blob-free check still
+exits nonzero, while the legacy inventory classification exits zero.

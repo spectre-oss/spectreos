@@ -1,0 +1,304 @@
+PIXEL 4A (SUNFISH) BLOB REPLACEMENT PLAN
+============================================================
+Last updated: 2026-12-06
+Goal: Publish our own lawful implementations for all required proprietary
+phone firmware, boot the Pixel 4a with them, and verify hardware functions.
+This plan does not declare any component replaced before a phone test.
+
+SOURCE OF TRUTH
+============================================================
+PROPRIETARY-BLOB-STATUS.txt lists the 36 staged files and dependencies
+outside that inventory. DEVICE-STATUS.md, NFC-PORT.md, and
+BOOT-CHAIN-INVENTORY.md contain the present evidence. Older experiments
+in /home/spectre/pixel-4a are leads, not proof for the current build.
+
+ONE-GATE WORKFLOW
+============================================================
+1. Select the lowest-numbered gate that is not PASS. Change only that gate's
+   implementation in the candidate build. Keep the known bootable image.
+2. Record source provenance and license, build command, exact image hashes,
+   phone slot, and a rollback route before touching the phone.
+3. Test first on the host or in the lab, then use a RAM-only phone boot when
+   possible. Inspect sanitized logs and the actual hardware function.
+4. Record PASS only if every stated pass condition is observed on the
+   physical Pixel. A successful build, Android-only test, firmware request
+   absence, or one diagnostic packet is not a substitute for full function.
+5. On FAIL, return the phone to its known bootable image, record the failure,
+   fix the same gate, and retest. On BLOCKED, record exactly what input or
+   hardware is missing. Offline work on later gates may continue, but the
+   blocked gate and the final goal remain open.
+6. After PASS, update PROPRIETARY-BLOB-STATUS.txt and the relevant family
+   notes. Then select the next gate. Recheck earlier passes after a kernel,
+   bootloader, firmware loader, or device-tree change.
+
+For each trial, record these fields in the relevant family notes:
+Gate ID; date; source revision; source license; build command; image SHA-256;
+phone slot and boot method; firmware request trace; hardware test result;
+sanitized evidence path; rollback result; PASS, FAIL, or BLOCKED; next action.
+Keep phone numbers, SIM identifiers, keys, private calibration, and copied
+proprietary image bytes out of publishable code and logs.
+
+GATE 00 - RECOVERY AND BASELINE
+============================================================
+STATUS: PARTIAL. Android boots on slot B; a saved stock RAM boot image was
+accepted. The current SpectreOS image is not a proved recovery image.
+GATE-00-RECOVERY.txt records the latest slot and RAM-only controls.
+The historical U-Boot payload wrapped as Android boot v2 was accepted by
+fastboot boot on 2026-12-05, but no USB gadget or Android return was seen
+within 40 seconds. The payload's default environment does not start a USB
+gadget, so USB absence alone does not establish a U-Boot failure. Visible
+screen state and recovery remain unconfirmed.
+A pinned public GPL kernel source now builds the ABL-facing SDMMAGPIE DTB
+byte-identically to the saved stock DTB. The same source-built DTB recreates
+the previously accepted RAM boot image exactly. See SOURCE-BUILT-ABL-DTB.txt.
+This verifies DTB provenance and packaging, not U-Boot execution or a
+working independent boot. Do not start another phone trial until recovery
+to Android slot B is confirmed.
+DO: Verify exact phone identity, slot, stock boot image, U-Boot/UMS recovery,
+    and read-only backup of the current boot configuration. Keep a working
+    path back to Android before each later test.
+TEST: Perform a bounded RAM boot of the known stock control, then confirm
+      Android boot completion and the same slot. Verify recovery instructions
+      without erasing userdata or device-unique partitions.
+PASS: A failed candidate can be returned to a working phone, and that
+      return is demonstrated and recorded.
+
+GATE 01 - BOOT THE CURRENT MAINLINE KERNEL
+============================================================
+STATUS: OPEN. Direct fastboot boot rejects the 7.4 candidate as Unsupported.
+Older work booted a 7.1 mainline kernel through U-Boot on this phone.
+The stock kernel with the current mainline DTB is also rejected by
+fastboot boot (Invalid Parameter), even after adding stock board IDs.
+The current mainline kernel with the untouched stock DTB is rejected too:
+legacy LZ4 returns Unsupported; standard LZ4 returns Invalid Parameter.
+A RAM-only standard-LZ4 mainline image with its ARM64 header text_offset
+set to 0x80000 and the stock DTB was accepted by fastboot boot. No probe
+report was captured, so this is bootloader acceptance, not a Linux boot.
+DO: Reproduce the older U-Boot/EFI path with the current SpectreOS kernel,
+    DTB, initrd, and matching modules. First use a minimal bounded boot
+    probe; do not overwrite the working Android boot path without rollback.
+TEST: Capture kernel release and early boot log on the Pixel; load a simple
+      module; reboot back to the known image. Repeat a cold boot.
+PASS: The physical phone reaches init on the current independent kernel,
+      loads its matching modules, and recovers after failure or reboot.
+NOTE: This gate does not replace proprietary early boot firmware.
+
+GATE 02 - COMPLETE THE DEPENDENCY MAP
+============================================================
+STATUS: PARTIAL. The 36 staged names, partition names, and offline request
+map are recorded in GATE-02-OFFLINE-MAP.txt. Runtime mapping remains open.
+DO: Trace actual firmware requests and remote-processor starts on the
+    current mainline boot. Include vendor/APEX files, controller updates,
+    signed partition images, and regulatory/device data. Separate executable
+    firmware, calibration, ROM, and files that this phone never requests.
+TEST: Compare the trace with the 36-file inventory and stock observations;
+      account for every difference without copying private state.
+PASS: Every active dependency has a recorded loader, hardware owner,
+      publishable replacement path, and function test. Unknowns remain OPEN.
+
+GATE 03 - HAPTICS WITHOUT drv2624.bin
+============================================================
+STATUS: PARTIAL. A firmware-free controller pulse worked. Older Spectre-U
+work reports felt RTP vibration, but the current SpectreOS path is untested.
+The current RTP daemon now releases its GPIO and device descriptors if
+hardware setup fails; three mocked constructor-failure checks passed on
+2026-12-05. Erasing the active effect now stops the motor immediately;
+a mocked play/erase check passed. These are host validations, not a phone
+vibration test.
+The current realized rootfs contains a byte-identical copy of the
+source RTP bridge (SHA-256
+9649d86ccab0d23f9c6847c65e7e43fa417e96a027da53f5551c85f7dc1ef334)
+and its systemd unit. The realized system-units output links that unit
+from multi-user.target.wants. This verifies packaging and enablement,
+not controller initialization or perceived vibration on the Pixel.
+DO: Integrate direct DRV2624 RTP or a lawful source driver into SpectreOS.
+    Do not load factory waveform RAM. Keep the correct TLMM reset pin.
+TEST: Boot SpectreOS; verify no drv2624.bin request, short and long
+      vibration, stop, repeat, and a second boot. Ask the owner to confirm
+      perceived vibration.
+PASS: The whole haptics service works on the current phone build without
+      the external waveform file. Resident controller code is audited
+      separately.
+
+GATE 04 - TOUCHSCREEN UPDATE FILE
+============================================================
+STATUS: PARTIAL. A temporary Android boot completed without ftm5_fw.ftb.
+The compiled mainline config enables CONFIG_TOUCHSCREEN_STMFTS=y and the
+Sunfish DTS enables its I2C 0x49 node. The stmfts driver has no
+request_firmware path. The December 12 candidate restores scanning for
+an open input device after power cycling. It also supports opt-in IRQ
+wake while the input device remains open. See the touchscreen checks in
+../../../docs/sunfish-driver-validation.md. Only host tests have run.
+DO: Keep the update file absent and verify resume, wake and idle current.
+    Controller-resident firmware remains outside the external file test.
+TEST: On SpectreOS, verify touch, gestures, wake, and a second boot; inspect
+      requests for ftm5_fw.ftb.
+PASS: Touch functions work without the external update file. Do not claim
+      controller ROM or resident firmware was replaced by this result.
+
+GATE 05 - CAMERA WITHOUT CAMERA_ICP.elf
+============================================================
+STATUS: PARTIAL. Older mainline work captured rear and front raw frames and
+showed a preview without the Titan ICP path.
+The current DTS enables CAMSS and IMX363/IMX355, the staged config builds
+VIDEO_QCOM_CAMSS as a module, and SpectreOS includes libcamera simple IPA
+profiles. On 2026-12-05, both profiles replaced a factory-derived color
+matrix with an independent identity baseline. Color accuracy is not yet
+validated or calibrated; this change is not a functional camera pass.
+DO: Port the lawful CAMSS/raw-sensor and software image pipeline to the
+    current SpectreOS build. Keep proprietary tuning files out of the
+    publishable implementation.
+TEST: Capture rear and front raw frames; show and save a usable color photo;
+      test exposure, focus where supported, video, and reboot. Check that
+      CAMERA_ICP.elf is not requested.
+PASS: Required camera functions work on the current Pixel with the open
+      pipeline and without the Titan ICP image. GPU dependencies remain a
+      separate gate.
+
+GATE 06 - NFC AND EMBEDDED SECURE ELEMENT
+============================================================
+STATUS: OPEN. The ST21NFCD candidate driver builds but has not booted on
+the phone. ST54J update files and the eSE path are unresolved.
+The open neard userspace service is now configured with automatic adapter
+power and polling disabled; Nix evaluation passed, but no tag test has run.
+DO: Confirm controller identity, finish the CLF transport, audit the need
+    for st54j_fw.bin and st54j_conf.bin, and implement any required lawful
+    update/configuration path. Treat eSE as a separate interface.
+TEST: Probe on the current kernel; read a disposable NFC tag; repeat after
+      reboot; then test card emulation and eSE functions separately.
+PASS: The required NFC functions work without a proprietary external file,
+      and controller-resident firmware limits are recorded honestly.
+
+GATE 07 - GPU GMU, SQE, AND ZAP
+============================================================
+STATUS: PARTIAL. Independent GMU and SQE diagnostics ran, but no complete
+replacement has initialized the Pixel GPU. a615_zap.mbn is still required.
+The independent AP ARC vote path now keeps GFX/MX votes raised until both
+the GMU DCVS request and the AP OPP transition finish. A full kernel and
+EFI image relink completed on 2026-12-05 with the same staged config and
+DTB. The staged Image SHA-256 is
+bfecbcb3295e7472eb57b4a945ef5ea7fc9ad09cf270c2c9e1d0e92da7082622;
+the EFI vmlinuz SHA-256 is
+25c907893f8d8300963af12746e121cd8b1b4d4421c851af3d0782c547cb80fe.
+All 824 staged hash entries verified for that historical build. The
+current staged Image SHA-256 is
+69afcac8e7cc1177ec0f3ddc1532b19ba29189987d091aca01e3e9691951f1ca;
+its 824 staged hash entries also verify. A separate experimental DTB
+selects the GFX3D clock and GMU wrapper, while the ordinary DTB retains
+the SC7180 GPUCC fallback. This is offline validation only; independent
+SQE/ZAP operation and complete graphics still lack a phone test.
+DO: Complete GMU startup/HFI, SQE command handling, power votes, and the
+    protected GPU path using publishable code. Audit signing for ZAP.
+TEST: Boot with a630_gmu.bin, a630_sqe.fw, and a615_zap.mbn absent;
+      render 3D, exercise frequency changes, suspend/resume, and reboot.
+PASS: Production GPU functions pass on the phone without those three files.
+    A synthetic HFI exchange alone is not PASS.
+
+GATE 08 - WI-FI AND BLUETOOTH
+============================================================
+STATUS: OPEN. Bluetooth 01/32 variants are filtered; the phone uses the
+21 pair. Wi-Fi and Bluetooth firmware are not replaced.
+The current compiled Sunfish DTB contains qcom,keep-power on the WCN3990
+Bluetooth node, and hci_qca.c honors it; staged hci_uart.ko.zst has matching
+7.4.0-rc4-sm7150 vermagic. This preserves the older shared-rail fix in
+source and build, but has no current SpectreOS phone test. The WLAN MAC
+setup script no longer prints the factory address to the journal; shell
+syntax and diff checks passed on 2026-12-05. A second udev rule starts the
+same setup service for wld0 as well as wlan0. Nix parsing in this runtime
+passed using a temporary local store; a complete evaluation and phone
+test remain open.
+The regulatory database and signature come from pkgs.wireless-regdb in the
+current build; private staging no longer extracts the older copies. See
+REGULATORY-DATABASE.txt. Signed database acceptance and country behavior
+still need an on-device check.
+DO: Address WCN3990 Wi-Fi firmware, board data, wlanmdsp, crbtfw21.tlv,
+    and crnv21.bin with lawful implementations or independently generated
+    data. Carry forward the tested Bluetooth keep-power fix.
+TEST: Cold boot; Wi-Fi scan, association, transfer, and reconnect; Bluetooth
+      discovery, pair, transfer, and coexistence with Wi-Fi; suspend/resume.
+      Confirm removed firmware is not loaded. Protect unique MAC data.
+PASS: Both radios work on the Pixel without the proprietary executable
+      files, with data provenance and regulatory behavior verified.
+
+GATE 09 - ADSP, CDSP, IPA, VENUS, AND CONFIGURATION FILES
+============================================================
+STATUS: OPEN. Required staged images and six remote-processor *.jsn files
+remain; the IPA image is filtered from this configuration.
+The current build blacklists the IPA module and now filters ipa_fws.mbn;
+this removes one unused file from this configuration, not the cellular
+data-path requirement. CDSP has a source-level auto-start path; ADSP is
+manual and MPSS defaults to manual. The six *.jsn loaders are still unknown.
+DO: Replace adsp.mbn, cdsp.mbn, ipa_fws.mbn, venus.mbn and the six *.jsn
+    files where needed. Establish each loader, memory map, protocol, and
+    signing requirement from lawful sources and device observations.
+TEST: Audio play/record/call speech, compute task, cellular data path,
+      video decode/encode, power cycling, and reboot without those files.
+PASS: Every required function and processor startup passes on the phone;
+      unused files have evidence that they are truly dispensable.
+
+GATE 10 - MODEM AND GNSS
+============================================================
+STATUS: LAB ONLY. LTE attach/security work is not a Pixel modem image.
+DO: Complete a lawful modem implementation and determine a supported
+    loader/signing path. Start with an RF-off heartbeat, then use the LTE
+    lab and programmable test USIM before any live-network test.
+TEST: RF-off start and restart, lab attach/authentication/replay recovery,
+      then Pixel SIM registration, data, SMS, voice, GNSS, and reboot.
+      Keep subscriber identifiers and the owner's phone number private.
+PASS: The physical Pixel performs required modem functions using our
+      publishable image instead of modem.mbn and the modem partition image.
+
+GATE 11 - FINGERPRINT AND SECURE SERVICES
+============================================================
+STATUS: OPEN. Older Linux work talks to the stock signed fingerprint TA;
+it is useful protocol evidence, not a replacement for that secure app.
+DO: Replace the nine fingerprint TA segments and any required secure-world
+    services with independently written code. Establish lawful loading,
+    signing, secure storage, and rollback behavior.
+TEST: Enroll, match, reject, delete, restart persistence, failed-auth
+      handling, and secure-storage rollback with disposable state.
+PASS: The phone passes those tests without the proprietary fingerprint TA
+      or an unaccounted secure service.
+
+GATE 12 - EARLY BOOT, REGULATORY DATA, AND OTHER PARTITIONS
+============================================================
+STATUS: OPEN. Partition names are inventoried; independent replacements
+and a signed boot path are not established. The ABL-facing SDMMAGPIE DTB
+is source-built, and the regulatory database is sourced from the public
+wireless-regdb package. Neither resolves the remaining signed stages or
+the required on-device validation.
+DO: Classify xbl, abl, aop, devcfg, qupfw, tz, hyp, cmnlib, keymaster,
+    uefisecapp, imagefv, msadp, apdp, dtbo, vbmeta, cdt, and ddr by actual
+    role. Determine which are immutable ROM, replaceable executable code,
+    configuration, or private state. Build lawful replacements for required
+    code and use a lawful regulatory database with verified provenance.
+TEST: Verify loading and rollback on the phone, boot twice, test secure
+      services and radio regulatory behavior, and recover from a failed
+      candidate. Never flash another phone's calibration or keys.
+PASS: Every required non-ROM executable in this layer is independently
+      implemented, accepted by the phone, and on-device tested. If signing
+      makes a replacement impossible on this hardware, record BLOCKED;
+      the full blob-free goal must not be marked complete.
+
+GATE 13 - FULL FUNCTION AND LICENSE AUDIT
+============================================================
+STATUS: OPEN.
+The private firmware extraction script rejects SPECTRE_PUBLIC_RELEASE=1
+before it can reuse an already staged directory. This prevents one known
+public packaging bypass; it does not prove a blob-free release.
+DO: Build a clean release from publishable source. Check the entire image,
+    firmware package, boot chain, and runtime request trace against the
+    updated inventory. Review licenses and provenance file by file.
+TEST: Cold boot and restart; display, touch, haptics, camera, GPU, NFC,
+      Wi-Fi, Bluetooth, audio, video, modem, GNSS, fingerprint, sensors,
+      suspend/resume, recovery, and rollback on the physical Pixel.
+PASS: Every required function passes with no unresolved proprietary
+      executable dependency and reproducible evidence for each gate.
+
+NEXT ACTION WHEN WORK RESUMES
+============================================================
+Complete Gate 00's recovery record, then Gate 01 using the previously
+booted U-Boot/EFI route in /home/spectre/pixel-4a/codes/spectre-u/docs/kernel.md.
+The current 7.4 fastboot image was rejected; do not treat that rejection as
+proof that the historical U-Boot path is unavailable. The persistent goal
+is currently paused; this document is a plan, not an executed phone test.
