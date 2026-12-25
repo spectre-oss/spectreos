@@ -6,6 +6,8 @@
 //! structured JSON with presentation intervals (p50/p95/p99), missed refresh deadlines,
 //! process CPU time, and UI / render / submission timings.
 
+mod bench_timing;
+
 use bhoo::glow::{self, HasContext};
 use std::{
     ffi::{CString, c_char, c_void},
@@ -695,6 +697,7 @@ struct RunMetrics {
     presented_frames: usize,
     discarded_frames: usize,
     refresh_hz: f64,
+    refresh_source: &'static str,
     frame_budget_ms: f64,
     avg_fps: f64,
     present_p50_ms: f64,
@@ -1157,14 +1160,10 @@ impl BenchApp {
             .filter(|&&id| id >= first_id && id <= last_id)
             .count();
 
-        let refresh_ns = presented
-            .iter()
-            .find_map(|e| (e.refresh_ns > 0).then_some(e.refresh_ns))
-            .or_else(|| {
-                (self.wl_state.output_refresh_mhz > 0)
-                    .then_some(1_000_000_000_000u64 / self.wl_state.output_refresh_mhz as u64)
-            })
-            .unwrap_or(16_666_667);
+        let (refresh_ns, refresh_source) = bench_timing::frame_period(
+            presented.iter().map(|event| event.refresh_ns),
+            self.wl_state.output_refresh_mhz,
+        );
         let frame_budget_ms = refresh_ns as f64 / 1_000_000.0;
         let refresh_hz = 1000.0 / frame_budget_ms;
 
@@ -1221,6 +1220,7 @@ impl BenchApp {
             presented_frames: presented.len(),
             discarded_frames,
             refresh_hz,
+            refresh_source,
             frame_budget_ms,
             avg_fps,
             present_p50_ms: percentile(&present_intervals_ms, 0.50),
@@ -1616,7 +1616,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     concat!(
                         "{{\"wall_ms\":{:.3},\"cpu_process_ms\":{:.3},\"cpu_user_ms\":{:.3},\"cpu_sys_ms\":{:.3},",
                         "\"cpu_ms_per_frame\":{:.3},\"submitted_frames\":{},\"presented_frames\":{},\"discarded_frames\":{},",
-                        "\"refresh_hz\":{:.3},\"frame_budget_ms\":{:.3},\"avg_fps\":{:.2},",
+                        "\"refresh_hz\":{:.3},\"refresh_source\":{},\"frame_budget_ms\":{:.3},\"avg_fps\":{:.2},",
                         "\"present_p50_ms\":{:.3},\"present_p95_ms\":{:.3},\"present_p99_ms\":{:.3},\"present_max_ms\":{:.3},",
                         "\"missed_deadlines\":{},\"missed_deadline_pct\":{:.2},\"skipped_vblanks\":{},",
                         "\"ui_mean_ms\":{:.3},\"ui_p95_ms\":{:.3},\"render_record_mean_ms\":{:.3},\"gl_finish_mean_ms\":{:.3},",
@@ -1634,6 +1634,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     r.presented_frames,
                     r.discarded_frames,
                     r.refresh_hz,
+                    json_escape(r.refresh_source),
                     r.frame_budget_ms,
                     r.avg_fps,
                     r.present_p50_ms,
@@ -1714,7 +1715,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         scenario_jsons.push(format!(
             concat!(
                 "{{\"id\":{},\"category\":{},\"style\":{},\"scene\":{},",
-                "\"summary\":{{\"repeats\":{},\"refresh_hz\":{:.3},\"frame_budget_ms\":{:.3},",
+                "\"summary\":{{\"repeats\":{},\"refresh_hz\":{:.3},\"refresh_source\":{},\"frame_budget_ms\":{:.3},",
                 "\"median_avg_fps\":{:.2},\"pooled_p50_ms\":{:.3},\"pooled_p95_ms\":{:.3},\"pooled_p99_ms\":{:.3},\"pooled_max_ms\":{:.3},",
                 "\"median_missed_deadlines\":{:.1},\"median_missed_deadline_pct\":{:.2},",
                 "\"total_presented_frames\":{},\"total_missed_deadlines\":{},\"total_skipped_vblanks\":{},",
@@ -1730,6 +1731,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             json_escape(def.scene),
             repeats,
             med_hz,
+            json_escape(runs.first().map_or("assumed_60hz", |r| r.refresh_source)),
             med_budget,
             med_fps,
             percentile(&all_intervals, 0.50),
@@ -1766,7 +1768,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         concat!(
             "{{\"profile\":{},\"telemetry\":{},\"env\":{{\"cpu_model\":{},\"logical_cores\":{},",
             "\"affinity_cpus\":[{}],\"lp_num_threads\":{},\"gl_vendor\":{},\"gl_renderer\":{},\"gl_version\":{},",
-            "\"logical_size\":[{},{}],\"phys_size\":[{},{}],\"scale\":{},\"output_refresh_hz\":{:.3},",
+            "\"logical_size\":[{},{}],\"phys_size\":[{},{}],\"scale\":{},\"output_refresh_hz\":{:.3},\"output_refresh_assumed\":{},",
             "\"wp_presentation\":{},\"anim_scale\":1.0,\"warmup\":{},\"repeats\":{}}},",
             "\"scenarios\":[{}]}}"
         ),
@@ -1788,6 +1790,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.phys_size[1],
         scale,
         output_hz,
+        app.wl_state.output_refresh_mhz <= 0,
         app.wl_state.presentation.is_some(),
         warmup,
         repeats,

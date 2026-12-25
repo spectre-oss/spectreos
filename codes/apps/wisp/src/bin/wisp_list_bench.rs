@@ -7,6 +7,8 @@
 //! (FPS, p50/p95/p99, missed deadlines), process CPU time, UI/render breakdown, list-level
 //! counters, retained rows/memory, and Rust heap allocations.
 
+mod bench_timing;
+
 use bhoo::{
     Color, Image, Input, MaterialIcon, PointerKind, Rect, Ui,
     android_xml::{
@@ -1250,6 +1252,7 @@ struct GestureMetrics {
     presented_frames: usize,
     discarded_frames: usize,
     refresh_hz: f64,
+    refresh_source: &'static str,
     frame_budget_ms: f64,
     avg_fps: f64,
     present_p50_ms: f64,
@@ -1610,14 +1613,10 @@ impl BenchApp {
         alloc: AllocSnapshot,
     ) -> Result<GestureMetrics, Box<dyn std::error::Error>> {
         let (presented, discarded_frames) = self.flush_presentations(frame_ids)?;
-        let refresh_ns = presented
-            .iter()
-            .find_map(|e| (e.refresh_ns > 0).then_some(e.refresh_ns))
-            .or_else(|| {
-                (self.wl_state.output_refresh_mhz > 0)
-                    .then_some(1_000_000_000_000u64 / self.wl_state.output_refresh_mhz as u64)
-            })
-            .unwrap_or(16_666_667);
+        let (refresh_ns, refresh_source) = bench_timing::frame_period(
+            presented.iter().map(|event| event.refresh_ns),
+            self.wl_state.output_refresh_mhz,
+        );
         let frame_budget_ms = refresh_ns as f64 / 1_000_000.0;
         let refresh_hz = 1000.0 / frame_budget_ms;
 
@@ -1670,6 +1669,7 @@ impl BenchApp {
             presented_frames: presented.len(),
             discarded_frames,
             refresh_hz,
+            refresh_source,
             frame_budget_ms,
             avg_fps,
             present_p50_ms: percentile(&present_intervals_ms, 0.50),
@@ -2056,6 +2056,7 @@ impl BenchApp {
             intervals.extend_from_slice(&g.present_intervals_ms);
         }
         let refresh_hz = gestures.first().map_or(60.0, |g| g.refresh_hz);
+        let refresh_source = gestures.first().map_or("assumed_60hz", |g| g.refresh_source);
         let frame_budget_ms = gestures.first().map_or(16.667, |g| g.frame_budget_ms);
         let avg_dt = mean(&intervals);
         let avg_fps = if avg_dt > 0.01 {
@@ -2116,6 +2117,7 @@ impl BenchApp {
             presented_frames,
             discarded_frames,
             refresh_hz,
+            refresh_source,
             frame_budget_ms,
             avg_fps,
             present_p50_ms: percentile(&intervals, 0.50),
@@ -2288,7 +2290,7 @@ fn format_list_counters_json(c: &UnifiedListCounters) -> String {
 
 fn format_gesture_json(g: &GestureMetrics) -> String {
     format!(
-        "{{\"name\":{},\"wall_ms\":{:.3},\"cpu_process_ms\":{:.3},\"cpu_user_ms\":{:.3},\"cpu_sys_ms\":{:.3},\"cpu_ms_per_frame\":{:.3},\"submitted_frames\":{},\"presented_frames\":{},\"discarded_frames\":{},\"refresh_hz\":{:.3},\"frame_budget_ms\":{:.3},\"avg_fps\":{:.2},\"present_p50_ms\":{:.3},\"present_p95_ms\":{:.3},\"present_p99_ms\":{:.3},\"present_max_ms\":{:.3},\"missed_deadlines\":{},\"missed_deadline_pct\":{:.2},\"skipped_vblanks\":{},\"ui_mean_ms\":{:.3},\"ui_p95_ms\":{:.3},\"ui_max_ms\":{:.3},\"render_total_mean_ms\":{:.3},\"render_total_p95_ms\":{:.3},\"submit_mean_ms\":{:.3},\"cmds_mean\":{:.1},\"quads_mean\":{:.1},\"glyph_rows_total\":{},\"image_rows_total\":{},\"scroll_start_px\":{:.1},\"scroll_peak_px\":{:.1},\"scroll_end_px\":{:.1},\"list\":{},\"rust_alloc_count\":{},\"rust_alloc_bytes\":{},\"rust_peak_live_bytes\":{},\"rss_kb\":{}}}",
+        "{{\"name\":{},\"wall_ms\":{:.3},\"cpu_process_ms\":{:.3},\"cpu_user_ms\":{:.3},\"cpu_sys_ms\":{:.3},\"cpu_ms_per_frame\":{:.3},\"submitted_frames\":{},\"presented_frames\":{},\"discarded_frames\":{},\"refresh_hz\":{:.3},\"refresh_source\":{},\"frame_budget_ms\":{:.3},\"avg_fps\":{:.2},\"present_p50_ms\":{:.3},\"present_p95_ms\":{:.3},\"present_p99_ms\":{:.3},\"present_max_ms\":{:.3},\"missed_deadlines\":{},\"missed_deadline_pct\":{:.2},\"skipped_vblanks\":{},\"ui_mean_ms\":{:.3},\"ui_p95_ms\":{:.3},\"ui_max_ms\":{:.3},\"render_total_mean_ms\":{:.3},\"render_total_p95_ms\":{:.3},\"submit_mean_ms\":{:.3},\"cmds_mean\":{:.1},\"quads_mean\":{:.1},\"glyph_rows_total\":{},\"image_rows_total\":{},\"scroll_start_px\":{:.1},\"scroll_peak_px\":{:.1},\"scroll_end_px\":{:.1},\"list\":{},\"rust_alloc_count\":{},\"rust_alloc_bytes\":{},\"rust_peak_live_bytes\":{},\"rss_kb\":{}}}",
         json_escape(g.name),
         g.wall_ms,
         g.cpu_process_ms,
@@ -2299,6 +2301,7 @@ fn format_gesture_json(g: &GestureMetrics) -> String {
         g.presented_frames,
         g.discarded_frames,
         g.refresh_hz,
+        json_escape(g.refresh_source),
         g.frame_budget_ms,
         g.avg_fps,
         g.present_p50_ms,
@@ -2651,7 +2654,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(1);
 
     let report = format!(
-        "{{\"profile\":{},\"telemetry\":{},\"env\":{{\"cpu_model\":{},\"logical_cores\":{},\"affinity_cpus\":[{}],\"lp_num_threads\":{},\"gl_vendor\":{},\"gl_renderer\":{},\"gl_version\":{},\"logical_size\":[{},{}],\"phys_size\":[{},{}],\"scale\":{},\"output_mode_px\":[{},{}],\"output_refresh_hz\":{:.3},\"wp_presentation\":{},\"repeats\":{}}},\"scenarios\":[{}]}}",
+        "{{\"profile\":{},\"telemetry\":{},\"env\":{{\"cpu_model\":{},\"logical_cores\":{},\"affinity_cpus\":[{}],\"lp_num_threads\":{},\"gl_vendor\":{},\"gl_renderer\":{},\"gl_version\":{},\"logical_size\":[{},{}],\"phys_size\":[{},{}],\"scale\":{},\"output_mode_px\":[{},{}],\"output_refresh_hz\":{:.3},\"output_refresh_assumed\":{},\"wp_presentation\":{},\"repeats\":{}}},\"scenarios\":[{}]}}",
         json_escape(&profile_label),
         json_escape(match telemetry {
             TelemetryMode::Full => "full",
@@ -2672,6 +2675,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.wl_state.output_mode_px[0],
         app.wl_state.output_mode_px[1],
         refresh_hz,
+        app.wl_state.output_refresh_mhz <= 0,
         app.wl_state.presentation.is_some(),
         repeats,
         scenario_jsons.join(","),

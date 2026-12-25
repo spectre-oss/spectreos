@@ -29,6 +29,8 @@ KINDS = {
     "down",
     "up",
     "launch",
+    "hidden",
+    "shown",
     "submit",
     "swap",
     "flip",
@@ -217,6 +219,35 @@ def pacing(times, hz):
     return report
 
 
+def background_windows(events):
+    """Keep inactive time out of frame pacing and measure the next repaint."""
+    windows = []
+    pending = None
+    for event in events:
+        kind = event["event"]
+        when = event["t_us"]
+        if kind == "hidden":
+            pending = {
+                "hidden_at_us": when,
+                "hidden_ms": None,
+                "submits": 0,
+                "swaps": 0,
+                "resume_to_swap_ms": None,
+            }
+            windows.append(pending)
+        elif pending is not None:
+            if "shown_at_us" in pending:
+                if kind == "swap":
+                    pending["resume_to_swap_ms"] = ms(when - pending["shown_at_us"])
+                    pending = None
+            elif kind == "shown":
+                pending["shown_at_us"] = when
+                pending["hidden_ms"] = ms(when - pending["hidden_at_us"])
+            elif kind in {"submit", "swap"}:
+                pending[kind + "s"] += 1
+    return windows
+
+
 def actions(events, hz, window_us, display_times=()):
     starts = [i for i, e in enumerate(events) if e["event"] == "up"]
     reports = []
@@ -226,7 +257,7 @@ def actions(events, hz, window_us, display_times=()):
         group = []
         for i in range(index + 1, len(events)):
             e = events[i]
-            if e["event"] in {"down", "up"} or e["t_us"] > end:
+            if e["event"] in {"down", "up", "hidden", "shown"} or e["t_us"] > end:
                 break
             group.append(e)
         launch = next((e for e in group if e["event"] == "launch"), None)
@@ -470,6 +501,8 @@ def app_timeline(events, hz, window_us, limit, action=None, display_times=()):
     for i, e in enumerate(events):
         if e["event"] == "start" and action == 0:
             records.append((0, i, i))
+        elif e["event"] in {"hidden", "shown"}:
+            down = None
         elif e["event"] == "down":
             down = i
         elif e["event"] == "up":
@@ -483,7 +516,7 @@ def app_timeline(events, hz, window_us, limit, action=None, display_times=()):
         for i in range(begin + 1, len(events)):
             e = events[i]
             if (
-                e["event"] in {"down", "start"}
+                e["event"] in {"down", "start", "hidden", "shown"}
                 or (e["event"] == "up" and i != release)
                 or e["t_us"] > start + window_us
             ):
@@ -663,12 +696,13 @@ def main():
         starts = [e["t_us"] for e in events if e["event"] == "start"]
         if len(starts) > 1:
             parser.error("select a single app run")
+        report["background"] = background_windows(events)
         if starts:
             report["startup"] = {}
             for event in events:
                 if event["t_us"] < starts[0]:
                     continue
-                if event["event"] in {"down", "up"}:
+                if event["event"] in {"down", "up", "hidden", "shown"}:
                     break
                 if event["event"] in {"submit", "swap"}:
                     report["startup"].setdefault(
@@ -718,6 +752,8 @@ def main():
         return
     if "startup" in report:
         print("Startup", report["startup"])
+    for row in report.get("background", []):
+        print("Background", row)
     for row in report.get("actions", []):
         print(
             f"Tap {row['action']}  first submit {row['first_submit_ms']} ms  first swap {row['first_swap_ms']} ms  "

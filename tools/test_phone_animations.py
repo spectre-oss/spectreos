@@ -15,6 +15,28 @@ def samples(*rows, wisp=False):
 
 
 class AnimationAnalysis(unittest.TestCase):
+    def test_inactive_time_never_counts_as_dropped_animation_frames(self):
+        events = samples(
+            "up t_us=5",
+            "swap t_us=15 seq=1",
+            "hidden t_us=20",
+            "submit t_us=100",
+            "swap t_us=200 seq=2",
+            "shown t_us=500020",
+            "submit t_us=504020",
+            "swap t_us=508020 seq=3",
+            "hidden t_us=600000",
+        )
+        a, b = PROFILE["background_windows"](events)
+        self.assertEqual((a["hidden_ms"], a["resume_to_swap_ms"]), (500, 8))
+        self.assertEqual((a["submits"], a["swaps"]), (1, 1))
+        self.assertIsNone(b["hidden_ms"])
+        self.assertEqual(b["swaps"], 0)
+        result = PROFILE["app_timeline"](events, 60, 900000, 10)
+        self.assertEqual([row["frame"] for row in result["frames"]], [1])
+        report = PROFILE["actions"](events, 60, 900000)
+        self.assertEqual(report[0]["window_swaps"]["frames"], 1)
+
     def test_real_sequence_keeps_press_and_render_durations(self):
         events = samples(
             "down t_us=5",
