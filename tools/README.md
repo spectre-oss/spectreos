@@ -62,4 +62,44 @@ Developer, build, asset-generation, and verification tooling for the SpectreOS m
 
 ---
 
+### Phone animation timing
+
+[`profile-phone-animations.py`](profile-phone-animations.py) uses the Python 3.10+ standard library.
+It reads numeric timing events and creates a frame table, JSON or an offline player.
+Run the app and compositor on the same Linux boot so their monotonic clocks agree.
+
+1. Set `SHIRAZ_ANIMATION_PROFILE=1` on the Shiraz daemon before launching the app.
+   Keep the app's stderr for one run in a private location. Optional
+   `SHIRAZ_PROFILE_TEXT=1` and `SHIRAZ_PROFILE_GRAPHICS=1` add measurement, shaping,
+   upload, raster scan and bitmap copy counters. These measurements add overhead.
+2. Set `WISP_MOTION_PROFILE=1` when starting Wisp for a bounded recording of display flips.
+   With `WISP_MOTION_PROFILE=on-demand`, create `$XDG_RUNTIME_DIR/wisp-motion-profile`
+   for the recording and remove it afterward. Allow a second for Wisp to notice each change.
+   Save the corresponding Wisp log privately. Each recording stops after 4,096 flips.
+3. Perform the gesture. Use the actual display refresh rate with `--hz` and set
+   `--window-ms` long enough to include the transition. Keep raw logs out of Git
+   because unrelated messages can contain app data.
+
+```sh
+python3 tools/profile-phone-animations.py app-stderr --wisp wisp-log --hz 60 --timeline
+python3 tools/profile-phone-animations.py app-stderr --action 1 --html timing.html
+python3 tools/profile-phone-animations.py app-stderr --action 0 --window-ms 5000 --json
+python3 tools/profile-phone-animations.py --frames frame-stats --from-ms 3000 --duration-ms 1200 --timeline
+python3 tools/test_phone_animations.py
+```
+
+Open the new HTML file locally to step between frames, select the longest gap or replay at
+recorded speed. The player embeds only the selected timing rows. Each stream defaults to
+360 rows and accepts `--frame-limit` up to 4,096. Use `--action 0` for frames from
+activity entry to the first touch. Other actions start at finger release. Times before
+release are negative. `--frames` reads the seven-column `SHIRAZ_FRAME_STATS` stream
+and retains presented iterations in the requested interval.
+
+Shiraz measures work through the SDL swap. Wisp counts completed DRM flips and uses
+the hardware sequence to count missed refreshes when available. Other surfaces can
+contribute to a nearby flip. A first swap does not prove interactivity. The activity
+motion interval ends with the swap following the last animated frame. Whole-window
+rates also include idle time, so use a continuous gesture or a selected time range
+to assess pacing. Stage timings can overlap. No screen pixels are recorded.
+
 *Invoke any script with `--help` for its full CLI options.*

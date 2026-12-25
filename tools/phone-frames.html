@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Phone frame timing</title>
+<style>
+:root { color-scheme: dark; font: 16px/1.5 system-ui,sans-serif; background:#101721; color:#f0f3f5 }
+body { margin:auto;padding:clamp(12px,4vw,36px);max-width:980px }
+h1 { margin:0 0 .4em;font-size:clamp(1.4rem,5vw,2.1rem);letter-spacing:-.03em }
+h2 { font-size:1.04rem;margin:1.25rem 0 .5rem }
+small, p { color:#b0bfd1; font-size:.88rem }
+nav, header, .row {display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
+header {justify-content:space-between}
+button,select {background:#223143;color:inherit;border:1px solid #49586c;border-radius:9px;padding:.65rem .8rem;font:inherit;max-width:100%}
+button {cursor:pointer}
+button:hover {background:#354a62}
+:focus-visible {outline:3px solid #93cfed;outline-offset:3px}
+#play {background:#91f0ca;color:#101721;font-weight:650;min-width:5rem}
+#chart {margin-top:1.35rem;display:block;width:100%;height:218px;background:#172333;border-radius:12px;touch-action:pan-y}
+#scrub {width:100%;accent-color:#91f0ca;margin:1em 0;cursor:ew-resize}
+#numbers {display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:.65rem;margin:1rem 0}
+#numbers div {background:#192637;padding:.65rem .9rem;border-radius:9px}
+strong {display:block;font:600 1.15rem/1.5 ui-monospace,monospace}
+#detail {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(355px,100%),1fr));gap:.35rem 1.6rem}
+.row {display:grid; grid-template-columns: minmax(112px, 1fr) 1fr 8ch; font-size:.88rem}
+.row b {text-align:right;font:normal .85rem ui-monospace,monospace}
+.track {background:#2c3949;height:7px;border-radius:6px;overflow:hidden}
+.track div {height:100%;background:#82c3ed}
+#legend {display:flex;flex-wrap:wrap;gap:12px; font-size:.8rem;margin:.5rem 0;color:#acbdcd}
+#legend span::before {content:"";display:inline-block;background:var(--ink);height:9px;width:9px;margin-right:6px;border-radius:50%}
+#alert {color:#ffd69c}
+</style>
+<header><h1>Phone frame timing</h1><small id="rate"></small></header>
+<nav>
+<select id="series" aria-label="Frame sequence"></select>
+<button id="slow">Longest gap</button>
+</nav>
+<div id="alert" role="status"></div>
+<canvas id="chart" aria-label="Frame intervals in milliseconds. Use the slider to inspect each value."></canvas>
+<div id="legend">
+<span style="--ink:#72dfbd">Frame interval</span>
+<span style="--ink:#ffb276">Missed refresh</span>
+<span style="--ink:#94a9c5">One refresh</span>
+</div>
+<input id="scrub" type="range" min="0" value="0" aria-label="Selected frame">
+<nav><button id="prev" aria-label="Previous frame">←</button><button id="play">Play</button><button id="next" aria-label="Next frame">→</button>
+<select aria-label="Replay speed" id="speed"><option value="1">1×</option><option value=".5">½×</option><option selected value=".25">¼×</option><option value=".1">⅒×</option></select>
+<small id="position"></small></nav>
+<section id="numbers" aria-live="polite"></section>
+<h2>Time in each stage</h2>
+<div id="detail"></div>
+<p id="counts"></p>
+<p>Playback follows the recorded intervals. The first frame has no preceding gap. Time in a stage can include other stages. An idle gap can span multiple refreshes.</p>
+<p>Shiraz records swaps on the app side. Wisp records completed display flips. A nearby flip can include other surfaces. These measurements contain no screen contents.</p>
+<script type="application/json" id="data">__PROFILE_DATA__</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const data = JSON.parse(el("data").textContent);
+const budget = 1000 / data.refresh_hz;
+const chart = el("chart"), ctx = chart.getContext("2d");
+const groups = [];
+for (const [key,label] of [["app_frames","App"],["display_frames","Display"],["continuous_frames","Gesture"]]) {
+  const stream = data[key];
+  if (!stream) continue;
+  let group;
+  for (const row of stream.frames) {
+    if (!group || row.interval_ms == null || row.action !== group.action) {
+      group = {label,action:row.action,rows:[],motions:new Set()};
+      groups.push(group);
+    }
+    group.rows.push(row);
+    for (const name of row.motions || []) group.motions.add(name);
+  }
+  if (stream.truncated) el("alert").textContent += label + " reached the row limit. ";
+}
+el("rate").textContent = data.refresh_hz + " Hz   /   " + budget.toFixed(2) + " ms per refresh";
+for (const [i,group] of groups.entries()) {
+  const opt = document.createElement("option");
+  const name = group.action === 0 ? "Startup" : group.action ? "Tap " + group.action :
+    group.motions.size ? [...group.motions].join(" + ").replaceAll("_"," ") : "Continuous";
+  opt.textContent = group.label + " · " + name + " · " + group.rows.length + " frames";
+  opt.value = i;
+  el("series").append(opt);
+}
+let rows = [], pos = 0, playing = false, token = 0, max = 0;
+const left = 51, right = 10;
+const fmt = v => v == null ? "—" : v.toFixed(2);
+function draw() {
+  const ratio = Math.min(3, window.devicePixelRatio || 1);
+  const w = chart.clientWidth, h = chart.clientHeight;
+  const span = Math.max(1,w-left-right);
+  chart.width = w*ratio;
+  chart.height = h*ratio;
+  ctx.scale(ratio,ratio);
+  const y = ms => h-15-ms/max*(h-33);
+  ctx.font = "12px system-ui";
+  ctx.textAlign = "right";
+  for (const v of [0,budget,max]) {
+    ctx.fillStyle = "#94a9c5";
+    ctx.fillText(v.toFixed(1),left-6,y(v)+4);
+    ctx.fillRect(left,y(v),span,1);
+  }
+  const step = span / rows.length;
+  for (const [i,r] of rows.entries()) {
+    const x = left+(i+.5)*step, bar = Math.max(1,Math.min(32,step*.76));
+    ctx.fillStyle = r.missed_intervals ? "#ffb276" : "#72dfbd";
+    const top = y(r.interval_ms || 0);
+    ctx.fillRect(x-bar/2,top,bar,Math.max(1,y(0)-top));
+  }
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(left+(pos+.5)*step-1,6,2,h-12);
+}
+function show(index) {
+  pos = Math.min(rows.length-1,Math.max(0,index));
+  const r = rows[pos];
+  el("scrub").value = pos;
+  el("position").textContent = (pos+1) + " / " + rows.length;
+  el("numbers").replaceChildren();
+  for (const [label,value] of [["Frame",r.frame],["Time (ms)",fmt(r.at_ms)],["Interval (ms)",fmt(r.interval_ms)],
+    ["Missed refreshes",r.missed_intervals ?? "—"],["Progress",r.progress == null ? "—" : (100*r.progress).toFixed(1)+"%"]]) {
+    const box=document.createElement("div"), key=document.createElement("small"), number=document.createElement("strong");
+    key.textContent=label; number.textContent=value; box.append(key,number); el("numbers").append(box);
+  }
+  el("detail").replaceChildren();
+  const counts=[];
+  for (const [key,v] of Object.entries(r)) {
+    if (typeof v !== "number" || ["progress","frame","action","at_ms","interval_ms","missed_intervals"].includes(key)) continue;
+    const label=key.replace(/_ms$/,"").replaceAll("_"," ");
+    if (!key.endsWith("_ms") || ["next_flip_ms","submit_ms"].includes(key)) {
+      if (v !== 0) counts.push(label+" "+v+(key.endsWith("_ms") ? " ms" : ""));
+      continue;
+    }
+    const row=document.createElement("div"), track=document.createElement("div"), bar=document.createElement("div"), value=document.createElement("b");
+    row.className="row";track.className="track";bar.style.width=Math.min(100,v/budget*100)+"%";
+    if(v>budget) bar.style.background="#ffb276";
+    value.textContent=fmt(v);track.append(bar);row.append(label,track,value);el("detail").append(row);
+  }
+  el("counts").textContent=counts.join("  ·  ");
+  draw();
+}
+function pause() { playing=false; cancelAnimationFrame(token); el("play").textContent="Play"; }
+function select(index) { pause(); show(index); }
+function changeGroup() {
+  rows=groups[Number(el("series").value)].rows;
+  max=Math.max(budget*1.5,...rows.map(r=>r.interval_ms||0));
+  el("scrub").max=rows.length-1; select(0);
+}
+function play() {
+  if (playing) return pause();
+  if (pos===rows.length-1) show(0);
+  playing=true;
+  const start=performance.now(), initial=pos, speed=Number(el("speed").value);
+  let next=initial+1, due=0;
+  el("play").textContent="Pause";
+  function step(now) {
+    // Use individual recorded intervals, also when a second shell motion starts mid-sequence.
+    while (next<rows.length && due+rows[next].interval_ms <= (now-start)*speed) {
+      due+=rows[next].interval_ms; next++;
+    }
+    if (next-1!==pos) show(next-1);
+    if (next<rows.length) token=requestAnimationFrame(step);
+    else pause();
+  }
+  token=requestAnimationFrame(step);
+}
+el("series").onchange=changeGroup;
+el("scrub").oninput=e=>select(Number(e.target.value));
+el("speed").onchange=pause;
+el("play").onclick=play;
+el("prev").onclick=()=>select(pos-1);
+el("next").onclick=()=>select(pos+1);
+el("slow").onclick=()=>select(rows.reduce((best,row,i)=>(row.interval_ms||0)>(rows[best].interval_ms||0)?i:best,0));
+chart.onclick=e=>select(Math.floor(rows.length*(e.offsetX-left)/Math.max(1,chart.clientWidth-left-right)));
+window.addEventListener("resize",draw);
+window.addEventListener("keydown",e=>{
+  if (["SELECT","INPUT"].includes(e.target.tagName)) return;
+  if (e.key==="ArrowLeft" || e.key==="ArrowRight") {
+    e.preventDefault();select(pos+(e.key==="ArrowLeft"?-1:1));
+  }
+});
+changeGroup();
+</script>
+</html>
