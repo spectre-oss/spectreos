@@ -4383,6 +4383,15 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     /// Hot-reload Freedesktop `.desktop` entries (e.g. newly installed Shiraz Android APKs)
     /// while safely remapping active task & mode indices by stable `desktop_id`.
     pub fn refresh_desktop_apps_if_changed(&mut self) -> bool {
+        let mut next = self.desktop_registry.clone();
+        if !next.reload_if_changed() {
+            return false;
+        }
+        self.apply_desktop_registry(next);
+        true
+    }
+
+    fn apply_desktop_registry(&mut self, next: freedesktop::DesktopRegistry) {
         let active_id = self
             .active_wayland_desktop
             .and_then(|i| self.desktop_registry.apps.get(i))
@@ -4402,10 +4411,17 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             })
             .collect();
 
-        if !self.desktop_registry.reload_if_changed() {
-            return false;
+        if let AppTransition::ClosingDesktop { ref mut idx, .. } = self.app_transition {
+            let current = self.desktop_registry.apps.get(*idx);
+            if let Some(new_idx) =
+                current.and_then(|app| next.apps.iter().position(|a| a.id == app.id))
+            {
+                *idx = new_idx;
+            } else {
+                self.app_transition = AppTransition::None;
+            }
         }
-
+        self.desktop_registry = next;
         self.settings_apps = None;
         self.active_wayland_desktop =
             active_id.and_then(|id| self.desktop_registry.apps.iter().position(|a| a.id == id));
@@ -4432,7 +4448,6 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
         }
         self.tasks = remapped_tasks;
-        true
     }
 
     fn open_split(&mut self, top: AppId, bottom: AppId, now: f64) {
@@ -5171,7 +5186,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
             ShellAction::ShirazRefresh => {
                 self.host_commands.push(HostCommand::ShirazRefresh);
-                let _ = self.refresh_desktop_apps_if_changed();
+                if !self.native_compositor {
+                    let _ = self.refresh_desktop_apps_if_changed();
+                }
                 self.show_toast("Optimizing Shiraz memory & AOT cache…", now);
             }
         }

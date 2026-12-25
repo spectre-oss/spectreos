@@ -540,6 +540,42 @@ fn fullscreen_wayland_shade_follows_the_swipe_over_the_app() {
 }
 
 #[test]
+fn desktop_changes_during_home_gesture_keep_the_closing_app_identity() {
+    let mut demo = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
+    demo.sys.anim_scale_idx = SystemState::ANIMATION_SCALES
+        .iter()
+        .position(|&s| s == 1.0)
+        .unwrap();
+    let id = "return.Shiraz.desktop";
+    let app = freedesktop::parse_desktop_entry(
+        id,
+        std::path::Path::new("return.Shiraz.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Return\nExec=shiraz-launch org.example.Return\n",
+        "",
+        &[],
+    )
+    .unwrap();
+    demo.set_native_compositor(true);
+    demo.desktop_registry.apps = vec![app.clone()];
+    demo.set_active_wayland_desktop(Some(id));
+    demo.go_home_now(1.0);
+    let mut next = demo.desktop_registry.clone();
+    let mut added = app;
+    added.id = "added.desktop".into();
+    next.apps.insert(0, added);
+    demo.apply_desktop_registry(next.clone());
+    assert!(matches!(
+        demo.app_transition,
+        AppTransition::ClosingDesktop { idx: 1, .. }
+    ));
+    assert!(demo.tasks.contains(&TaskEntry::Desktop(1)));
+    next.apps.pop();
+    demo.apply_desktop_registry(next);
+    assert!(matches!(demo.app_transition, AppTransition::None));
+    assert!(!demo.tasks.contains(&TaskEntry::Desktop(1)));
+}
+
+#[test]
 fn desktop_return_uses_the_wayland_frame_and_honors_reduced_motion() {
     let mut ui = Ui::default();
     let mut demo = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());

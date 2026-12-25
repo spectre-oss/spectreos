@@ -158,6 +158,7 @@ impl LinuxShirazBackend {
             .env_remove("BHOO_FONT")
             .env_remove("RUST_LOG")
             .env("SHIRAZ_FORM_FACTOR", "mobile")
+            .env("SHIRAZ_SINGLE_WINDOW", "1")
             .env("XDG_SESSION_TYPE", "wayland")
             .env("SDL_VIDEODRIVER", "wayland")
             .env("XDG_CURRENT_DESKTOP", "Wisp:SpectreOS:GNOME");
@@ -429,6 +430,7 @@ impl ShirazBackend for LinuxShirazBackend {
                     .env_remove("BHOO_FONT")
                     .env_remove("RUST_LOG")
                     .env("SHIRAZ_FORM_FACTOR", "mobile")
+                    .env("SHIRAZ_SINGLE_WINDOW", "1")
                     .env("XDG_SESSION_TYPE", "wayland")
                     .env("SDL_VIDEODRIVER", "wayland")
                     .env("XDG_CURRENT_DESKTOP", "Wisp:SpectreOS:GNOME");

@@ -43,7 +43,9 @@ use smithay::{
         renderer::{
             Color32F, ImportDma,
             element::{
-                AsRenderElements, Element, Id, RenderElement, surface::WaylandSurfaceRenderElement,
+                AsRenderElements, Element, Id, RenderElement,
+                surface::WaylandSurfaceRenderElement,
+                utils::{Relocate, RelocateRenderElement},
             },
             gles::{
                 GlesError, GlesFrame, GlesRenderer, Uniform, UniformName, UniformType,
@@ -140,9 +142,12 @@ use smithay::{
 
 use crate::{
     AppId, AppTransition, HostCommand, NoopEmbeddedApps, PowerState, ShellMode, WispShell,
+    freedesktop::{DesktopRefresh, PREWARM_ICONS},
     notifications::{NotificationDaemon, NotificationEvent},
     wallpaper_service::{LiveWallpaperHost, WallpaperDaemon, WallpaperServiceEvent},
 };
+mod motion;
+use motion::{KEYBOARD, KeyboardSlide, MotionFrame, MotionRecorder};
 
 /// Non-owning `AsFd` wrapper around `sd-bus`'s poll fd (closed by `NotificationDaemon::drop`).
 struct BorrowedBusFd(RawFd);
@@ -245,6 +250,8 @@ struct ManagedWaylandApp {
     window: Window,
     has_buffer: bool,
     snapshot_current: bool,
+    /// Unregistered dialogs can run in a separate process from their caller.
+    previous_surface: Option<WlSurface>,
 }
 
 /// Prefer the most recently mapped matching toplevel that has committed a real buffer,
@@ -453,6 +460,7 @@ mod wake_tests {
 struct SubmittedFrame {
     wake: Option<BacklightWake>,
     feedback: OutputPresentationFeedback,
+    motion: Option<MotionFrame>,
 }
 
 impl SubmittedFrame {
@@ -460,6 +468,7 @@ impl SubmittedFrame {
         mut self,
         metadata: Option<DrmEventMetadata>,
         period: Duration,
+        recorder: &mut MotionRecorder,
     ) -> Option<BacklightWake> {
         let mut flags = PresentationKind::Vsync | PresentationKind::HwCompletion;
         let time = match metadata.map(|meta| meta.time) {
@@ -470,6 +479,9 @@ impl SubmittedFrame {
             _ => Clock::<Monotonic>::new().now(),
         };
         let sequence = metadata.map_or(0, |meta| u64::from(meta.sequence));
+        if let Some(frame) = self.motion {
+            recorder.presented(frame, time.as_micros(), sequence);
+        }
         self.feedback
             .presented(time, Refresh::Fixed(period), sequence, flags);
         self.wake
@@ -797,8 +809,9 @@ impl RenderElement<GlesRenderer> for BhooElement {
 }
 
 smithay::render_elements! {
-    WispRenderElement<=GlesRenderer>;
+    WispRenderElement<='a, GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Keyboard=RelocateRenderElement<&'a WaylandSurfaceRenderElement<GlesRenderer>>,
     Bhoo=BhooElement,
     LockFade=PixelShaderElement,
     Memory=smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
@@ -845,6 +858,7 @@ struct WispCompositorState {
     spawned_children: Vec<std::process::Child>,
     pending_kills: Vec<(Instant, u32, ObjectId)>,
     active_wayland_idx: Option<usize>,
+    restore_focus_on_unlock: bool,
     active_popup: Option<PopupSurface>,
     active_touch_surface: Option<(WlSurface, Point<f64, Logical>, bool)>,
     last_back_sent: Option<Instant>,
@@ -854,6 +868,10 @@ struct WispCompositorState {
     active_wayland_touch_slots: HashSet<i32>,
     shade_capture_attempted: bool,
     osk_bottom_inset: i32,
+    keyboard_slide: KeyboardSlide,
+    keyboard_frame: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    pending_keyboard_inset: bool,
+    motion_recorder: MotionRecorder,
     warmed_user_services: bool,
 
     // DRM + Renderer
@@ -898,6 +916,7 @@ struct WispCompositorState {
     live_wallpaper: LiveWallpaperHost,
     last_settings_sync: Instant,
     last_desktop_reload: Instant,
+    desktop_refresh: Option<DesktopRefresh>,
     ui: bhoo::Ui,
     commands: Rc<RefCell<Vec<bhoo::DrawCommand>>>,
     compose_body: String,
@@ -996,9 +1015,7 @@ impl CompositorHandler for WispCompositorState {
                 } else if let Some(ref did) = promoted_did {
                     self.shell.set_active_wayland_desktop(Some(did));
                 }
-                if let Some(kb) = self.seat.get_keyboard() {
-                    kb.set_focus(self, Some(surface.clone()), SERIAL_COUNTER.next_serial());
-                }
+                self.focus_active_client();
                 tracing::info!(
                     "Promoted active Wayland toplevel #{active_idx} -> #{buf_idx} after buffer commit"
                 );
@@ -1087,6 +1104,11 @@ impl XdgShellHandler for WispCompositorState {
             desktop_id = sibling.desktop_id.clone();
         }
         let has_buffer = Self::surface_has_buffer(&wl_surface);
+        let previous_surface = if app_id.is_none() && desktop_id.is_none() {
+            self.active_wayland_surface()
+        } else {
+            None
+        };
         self.wayland_apps.push(ManagedWaylandApp {
             app_id,
             desktop_id: desktop_id.clone(),
@@ -1094,6 +1116,7 @@ impl XdgShellHandler for WispCompositorState {
             window,
             has_buffer,
             snapshot_current: false,
+            previous_surface,
         });
         let idx = self.wayland_apps.len() - 1;
         self.active_wayland_idx = Some(idx);
@@ -1103,9 +1126,7 @@ impl XdgShellHandler for WispCompositorState {
         } else if let Some(ref did) = desktop_id {
             self.shell.set_active_wayland_desktop(Some(did));
         }
-        if let Some(kb) = self.seat.get_keyboard() {
-            kb.set_focus(self, Some(wl_surface), SERIAL_COUNTER.next_serial());
-        }
+        self.focus_active_client();
         tracing::info!(
             "Mapped Wayland toplevel #{idx} (app={app_id:?}, desktop={desktop_id:?}, pid={pid:?}, wl_app_id={wl_app_id:?}) {logical_w}x{logical_h}"
         );
@@ -1153,13 +1174,19 @@ impl XdgShellHandler for WispCompositorState {
                         || (removed.app_id.is_some() && e.app_id == removed.app_id)
                         || (removed.pid.is_some() && e.pid == removed.pid)
                 });
-                if let Some(next_idx) = sibling_idx {
-                    self.active_wayland_idx = Some(next_idx);
-                    if let Some(surf) = self.active_wayland_surface()
-                        && let Some(kb) = self.seat.get_keyboard()
-                    {
-                        kb.set_focus(self, Some(surf), SERIAL_COUNTER.next_serial());
+                let previous_idx = removed.previous_surface.as_ref().and_then(|previous| {
+                    if removed.app_id.is_some() || removed.desktop_id.is_some() {
+                        return None;
                     }
+                    self.wayland_apps.iter().position(|app| {
+                        app.window
+                            .toplevel()
+                            .is_some_and(|t| t.wl_surface() == previous)
+                    })
+                });
+                if let Some(next_idx) = sibling_idx.or(previous_idx) {
+                    self.active_wayland_idx = Some(next_idx);
+                    self.focus_active_client();
                 } else {
                     self.active_wayland_idx = None;
                     if let Some(kb) = self.seat.get_keyboard() {
@@ -1621,6 +1648,21 @@ delegate_input_method_manager!(WispCompositorState);
 delegate_virtual_keyboard_manager!(WispCompositorState);
 
 impl WispCompositorState {
+    fn request_desktop_refresh(&mut self) {
+        if self
+            .desktop_refresh
+            .as_ref()
+            .is_some_and(DesktopRefresh::request)
+        {
+            return;
+        }
+        // Keep launchers usable even on systems that cannot start the worker.
+        self.desktop_refresh = None;
+        if self.shell.refresh_desktop_apps_if_changed() && self.screen_on {
+            self.needs_render = true;
+        }
+    }
+
     fn app_viewport_size(&self) -> (i32, i32) {
         let logical_w = (self.phys_size[0] as f32 / self.scale).round() as i32;
         let logical_h = (self.phys_size[1] as f32 / self.scale).round() as i32;
@@ -1631,8 +1673,11 @@ impl WispCompositorState {
 
     fn update_osk_inset_and_reconfigure(&mut self) {
         let logical_h = (self.phys_size[1] as f32 / self.scale).round() as i32;
-        let new_inset = {
+        let (new_inset, keyboard_mapped) = {
             let map = layer_map_for_output(&self.output);
+            let keyboard = map
+                .layers_on(WlrLayer::Overlay)
+                .any(|l| l.namespace() == KEYBOARD && Self::surface_has_buffer(l.wl_surface()));
             let has_visible_layer = map
                 .layers_on(WlrLayer::Overlay)
                 .chain(map.layers_on(WlrLayer::Top))
@@ -1640,11 +1685,23 @@ impl WispCompositorState {
             if has_visible_layer {
                 let zone = map.non_exclusive_zone();
                 let zone_bottom = zone.loc.y + zone.size.h;
-                (logical_h - zone_bottom).max(0)
+                ((logical_h - zone_bottom).max(0), keyboard)
             } else {
-                0
+                (0, false)
             }
         };
+        // Keep the full app behind the incoming layer. Resize once when it
+        // covers the bottom, and restore the app as soon as dismissal starts.
+        self.pending_keyboard_inset = keyboard_mapped
+            && new_inset > self.osk_bottom_inset
+            && !self.keyboard_slide.visible()
+            && !self.shell.lockscreen.locked
+            && !self.shell.notification_shade_visible()
+            && self.shell.sys.anim_scale() > 0.0;
+        if self.pending_keyboard_inset {
+            self.needs_render = true;
+            return;
+        }
         if new_inset == self.osk_bottom_inset {
             return;
         }
@@ -1857,6 +1914,38 @@ impl WispCompositorState {
             .map(|t| t.wl_surface().clone())
     }
 
+    fn focus_active_client(&mut self) {
+        if !self.screen_on || self.shell.lockscreen.locked || self.screen_off_transition.is_some() {
+            self.restore_focus_on_unlock = self.active_wayland_idx.is_some();
+            return;
+        }
+        self.restore_focus_on_unlock = false;
+        if let Some(surf) = self.active_wayland_surface()
+            && let Some(kb) = self.seat.get_keyboard()
+        {
+            kb.set_focus(self, Some(surf), SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    fn restore_unlocked_focus(&mut self) {
+        if !self.restore_focus_on_unlock {
+            return;
+        }
+        if self.active_wayland_idx.is_none() {
+            self.restore_focus_on_unlock = false;
+        } else if self.screen_on
+            && self.shell.is_wayland_passthrough()
+            && self.shell.ime_target.is_none()
+            && !self.shell.notification_shade_visible()
+            && let Some(kb) = self.seat.get_keyboard()
+        {
+            self.restore_focus_on_unlock = false;
+            if kb.current_focus().is_none() {
+                self.focus_active_client();
+            }
+        }
+    }
+
     fn begin_screen_off(&mut self, reason: &str) {
         if self.screen_off_transition.is_some() {
             return;
@@ -1892,6 +1981,9 @@ impl WispCompositorState {
     }
 
     fn sleep_and_lock(&mut self, reason: &str) {
+        self.keyboard_frame.clear();
+        self.keyboard_slide = KeyboardSlide::default();
+        self.pending_keyboard_inset = false;
         // The LCD can expose the last scanout when its backlight powers up.
         self.screen_off_transition = None;
         self.lock_reveal = None;
@@ -1906,6 +1998,7 @@ impl WispCompositorState {
         self.input.touch = None;
         self.input.pointer = None;
         self.dismiss_active_popup();
+        self.restore_focus_on_unlock = self.active_wayland_idx.is_some();
         if let Some(kb) = self.seat.get_keyboard() {
             kb.set_focus(self, None, SERIAL_COUNTER.next_serial());
         }
@@ -2115,11 +2208,7 @@ impl WispCompositorState {
             self.hw.boost_gpu(Duration::from_millis(800));
             self.shell
                 .set_active_wayland_desktop(Some(canonical_did.as_str()));
-            if let Some(surf) = self.active_wayland_surface()
-                && let Some(kb) = self.seat.get_keyboard()
-            {
-                kb.set_focus(self, Some(surf), SERIAL_COUNTER.next_serial());
-            }
+            self.focus_active_client();
             tracing::info!(
                 "Focused running Shiraz Android app {package} (toplevel #{idx}, has_buffer={has_buffer})"
             );
@@ -2160,11 +2249,7 @@ impl WispCompositorState {
             self.active_wayland_idx = Some(idx);
             self.hw.boost_gpu(Duration::from_millis(800));
             self.shell.set_active_wayland_desktop(Some(desktop_id));
-            if let Some(surf) = self.active_wayland_surface()
-                && let Some(kb) = self.seat.get_keyboard()
-            {
-                kb.set_focus(self, Some(surf), SERIAL_COUNTER.next_serial());
-            }
+            self.focus_active_client();
             tracing::info!(
                 "Focused running Freedesktop app {desktop_id} (toplevel #{idx}, has_buffer={has_buffer})"
             );
@@ -2195,11 +2280,7 @@ impl WispCompositorState {
             self.active_wayland_idx = Some(idx);
             self.hw.boost_gpu(Duration::from_millis(800));
             self.shell.set_active_wayland_app(Some(app));
-            if let Some(surf) = self.active_wayland_surface()
-                && let Some(kb) = self.seat.get_keyboard()
-            {
-                kb.set_focus(self, Some(surf), SERIAL_COUNTER.next_serial());
-            }
+            self.focus_active_client();
             tracing::info!(
                 "Focused running Wayland app {app:?} (toplevel #{idx}, has_buffer={has_buffer})"
             );
@@ -2385,9 +2466,7 @@ impl WispCompositorState {
                 }
                 HostCommand::ShirazRefresh => {
                     self.hw.shiraz.refresh();
-                    if self.shell.refresh_desktop_apps_if_changed() {
-                        self.needs_render = true;
-                    }
+                    self.request_desktop_refresh();
                 }
                 HostCommand::MinimizeAll => {
                     self.save_active_wayland_frame();
@@ -2458,13 +2537,11 @@ impl WispCompositorState {
                         continue;
                     }
                     // 2. Dismiss visible OSK keyboard on Back before navigating away.
-                    if self.osk_bottom_inset > 0 {
+                    if self.osk_bottom_inset > 0 || self.pending_keyboard_inset {
                         if let Some(ref mut daemon) = self.notif_daemon {
                             daemon.dismiss_osk();
                         }
-                        if let Some(kb) = self.seat.get_keyboard() {
-                            kb.set_focus(self, None, SERIAL_COUNTER.next_serial());
-                        }
+                        // Dismissing an IME leaves the app in the foreground.
                         self.needs_render = true;
                         continue;
                     }
@@ -2601,11 +2678,7 @@ impl WispCompositorState {
             self.hw.boost_gpu(Duration::from_millis(800));
             self.shell
                 .set_active_wayland_desktop(Some(WALLPAPER_DESKTOP_ID));
-            if let Some(surf) = self.active_wayland_surface()
-                && let Some(kb) = self.seat.get_keyboard()
-            {
-                kb.set_focus(self, Some(surf), SERIAL_COUNTER.next_serial());
-            }
+            self.focus_active_client();
             self.needs_render = true;
             return;
         }
@@ -2829,7 +2902,11 @@ impl WispCompositorState {
                 map.layer_under(WlrLayer::Overlay, pos)
                     .or_else(|| map.layer_under(WlrLayer::Top, pos))
                     .and_then(|layer| {
-                        let geo = map.layer_geometry(layer)?;
+                        let mut geo = map.layer_geometry(layer)?;
+                        if layer.namespace() == KEYBOARD {
+                            geo.loc.y +=
+                                (self.keyboard_slide.offset() as f32 / self.scale).round() as i32;
+                        }
                         let rel: Point<f64, Logical> =
                             (pos.x - geo.loc.x as f64, pos.y - geo.loc.y as f64).into();
                         layer
@@ -3291,6 +3368,7 @@ impl WispCompositorState {
         };
         self.shell.set_live_bg_mapped(pre_bg_ready);
 
+        let started_us = self.motion_recorder.start_time();
         let t_ui = Instant::now();
         let mut cursor_time = self.last_anim_time;
         let frame_now = self.next_frame_time();
@@ -3363,6 +3441,7 @@ impl WispCompositorState {
 
         // Direct platform-agnostic hardware + Wayland app lifecycle sync bound to WispShell state
         self.process_host_commands();
+        self.restore_unlocked_focus();
         if self.shell.notification_shade_visible() {
             self.cancel_wayland_touches();
         }
@@ -3411,6 +3490,7 @@ impl WispCompositorState {
         } else {
             Vec::new()
         };
+        let mut keyboard_height = None;
         for (layer, geo) in &visible_layers {
             let loc_px: Point<i32, Physical> = (
                 (geo.loc.x as f32 * scale).round() as i32,
@@ -3423,8 +3503,14 @@ impl WispCompositorState {
                 Scale::from(scale as f64),
                 1.0,
             );
-            for el in layer_els {
-                elements.push(WispRenderElement::from(el));
+            if layer.namespace() == KEYBOARD && !layer_els.is_empty() {
+                keyboard_height = Some((geo.size.h as f32 * scale).round() as i32);
+                // Smithay retains the imported texture and Wayland buffer.
+                // This also covers a client destroying its layer immediately
+                // on Hide. No CPU readback or per-frame client resize.
+                self.keyboard_frame = layer_els;
+            } else {
+                elements.extend(layer_els.into_iter().map(WispRenderElement::from));
             }
             layer.send_frame(
                 &self.output,
@@ -3432,6 +3518,36 @@ impl WispCompositorState {
                 Some(Duration::ZERO),
                 |_, _| Some(self.output.clone()),
             );
+        }
+
+        let mut keyboard_animating = false;
+        if show_layers && !self.keyboard_frame.is_empty() {
+            let duration_scale = if self.ui.motion_preference == bhoo::MotionPreference::Reduced {
+                0.0
+            } else {
+                f64::from(self.shell.sys.anim_scale())
+            };
+            keyboard_animating = self.keyboard_slide.step(
+                keyboard_height.is_some(),
+                keyboard_height.unwrap_or(0),
+                frame_now,
+                duration_scale,
+            );
+            if self.pending_keyboard_inset && self.keyboard_slide.visible() {
+                self.update_osk_inset_and_reconfigure();
+            }
+            if self.keyboard_slide.hidden() {
+                self.keyboard_frame.clear();
+            }
+        } else {
+            self.keyboard_frame.clear();
+            self.keyboard_slide = KeyboardSlide::default();
+        }
+        let dy = self.keyboard_slide.offset();
+        for el in &self.keyboard_frame {
+            elements.push(WispRenderElement::Keyboard(
+                RelocateRenderElement::from_element(el, (0, dy), Relocate::Relative),
+            ));
         }
 
         elements.push(WispRenderElement::Bhoo(BhooElement {
@@ -3569,6 +3685,16 @@ impl WispCompositorState {
                     let frame = SubmittedFrame {
                         wake: self.pending_backlight_on,
                         feedback,
+                        motion: started_us.map(|started| {
+                            MotionFrame::capture(
+                                started,
+                                ui_ms,
+                                t0.elapsed().as_secs_f64() * 1000.0,
+                                frame_now,
+                                &self.shell,
+                                &self.keyboard_slide,
+                            )
+                        }),
                     };
                     if let Err(err) = self.drm_compositor.queue_frame(Some(frame)) {
                         tracing::warn!("drm queue_frame error: {err}");
@@ -3620,8 +3746,9 @@ impl WispCompositorState {
             || had_edge
             || self.ui.needs_redraw()
             || lock_animating
+            || keyboard_animating
             || !self.input.events.is_empty();
-        self.continuous_anim = self.ui.needs_redraw() || lock_animating;
+        self.continuous_anim = self.ui.needs_redraw() || lock_animating || keyboard_animating;
         if want_next {
             self.needs_render = true;
         }
@@ -3942,7 +4069,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let mut prewarm = crate::icons::prewarm_all(&palette);
         let builtin_count = prewarm.len();
         let xdg_apps_count = shell.desktop_registry.apps.len();
-        let xdg_prewarm = shell.desktop_registry.prewarm_icons(48);
+        let xdg_prewarm = shell.desktop_registry.prewarm_icons(PREWARM_ICONS);
         let xdg_icon_count = xdg_prewarm.len();
         prewarm.extend(xdg_prewarm);
         let t_pw = Instant::now();
@@ -4003,6 +4130,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let wallpaper_fd = wallpaper_daemon.as_ref().map(WallpaperDaemon::fd);
 
+    let desktop_refresh = DesktopRefresh::start(&shell.desktop_registry)
+        .inspect_err(|err| tracing::warn!("Desktop refresh worker unavailable: {err}"))
+        .ok();
     let mut state = WispCompositorState {
         display_handle: display_handle.clone(),
         socket_name,
@@ -4027,6 +4157,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         spawned_children: polkit_agent.into_iter().collect(),
         pending_kills: Vec::new(),
         active_wayland_idx: None,
+        restore_focus_on_unlock: false,
         active_popup: None,
         active_touch_surface: None,
         last_back_sent: None,
@@ -4036,6 +4167,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         active_wayland_touch_slots: HashSet::new(),
         shade_capture_attempted: false,
         osk_bottom_inset: 0,
+        keyboard_slide: KeyboardSlide::default(),
+        keyboard_frame: Vec::new(),
+        pending_keyboard_inset: false,
+        motion_recorder: MotionRecorder::from_env(),
         warmed_user_services: false,
         renderer,
         bhoo_renderer: Rc::new(RefCell::new(bhoo_renderer)),
@@ -4076,6 +4211,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         live_wallpaper: LiveWallpaperHost::new(),
         last_settings_sync: Instant::now(),
         last_desktop_reload: Instant::now(),
+        desktop_refresh,
         ui,
         commands: Rc::new(RefCell::new(Vec::with_capacity(512))),
         compose_body: String::new(),
@@ -4158,7 +4294,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .flatten();
             let completed = submitted.is_some();
             let presented_wake = submitted.and_then(|frame| {
-                frame.presented(*metadata, Duration::from_secs_f64(state.frame_period_s))
+                frame.presented(
+                    *metadata,
+                    Duration::from_secs_f64(state.frame_period_s),
+                    &mut state.motion_recorder,
+                )
             });
             state.waiting_for_vblank = false;
             state.waiting_for_vblank_since = None;
@@ -4547,9 +4687,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // Hot-reload XDG `.desktop` applications (e.g. newly installed Shiraz Android APKs)
             if state.last_desktop_reload.elapsed() >= Duration::from_secs(1) {
                 state.last_desktop_reload = Instant::now();
-                if state.shell.refresh_desktop_apps_if_changed() && state.screen_on {
-                    state.needs_render = true;
-                }
+                state.motion_recorder.poll();
+                state.request_desktop_refresh();
+            }
+            if let Some(registry) = state
+                .desktop_refresh
+                .as_ref()
+                .and_then(DesktopRefresh::take_ready)
+            {
+                state.shell.apply_desktop_registry(registry);
+                state.needs_render |= state.screen_on;
             }
 
             // Poll platform-agnostic hardware connectors (always-on Touch ID even while screen OFF,

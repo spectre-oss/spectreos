@@ -162,6 +162,7 @@ pub struct KeyboardEngine {
     pub popup_above_surface: bool,
     pub typing_prefix: String,
     active_press: Option<ActivePress>,
+    dismiss_origin: Option<(f32, f32)>,
     last_shift_tap: Option<f64>,
 }
 
@@ -190,6 +191,7 @@ impl KeyboardEngine {
             adaptive_enabled: adaptive_typing_env_enabled(),
             typing_prefix: String::new(),
             active_press: None,
+            dismiss_origin: None,
             last_shift_tap: None,
         }
     }
@@ -313,6 +315,7 @@ impl KeyboardEngine {
     }
 
     pub fn cancel_press(&mut self) {
+        self.dismiss_origin = None;
         self.active_press = None;
         self.popover = None;
         self.pressed_footer = None;
@@ -408,6 +411,11 @@ impl KeyboardEngine {
         self.cancel_press();
         let eff_h = if height > 0.0 { height } else { self.desired_height(width) };
 
+        // The bottom edge belongs to this layer while the keyboard covers
+        // navigation. Leave ordinary taps on the footer buttons intact.
+        if y >= self.footer_y(width, eff_h).max(eff_h - 34.0) && y <= eff_h {
+            self.dismiss_origin = Some((x, y));
+        }
         if let Some(footer_action) = ui::footer_hit_test(self, x, y, width, eff_h) {
             self.pressed_footer = Some(footer_action);
             return out;
@@ -433,6 +441,21 @@ impl KeyboardEngine {
         out
     }
 
+    fn dismiss_swipe(&mut self, x: f32, y: f32) -> bool {
+        let Some((x0, y0)) = self.dismiss_origin else {
+            return false;
+        };
+        let across = (x - x0).abs();
+        let rise = y0 - y;
+        if across > 28.0 && across > rise {
+            self.dismiss_origin = None;
+        } else if rise >= 36.0 && rise > across * 1.25 {
+            self.cancel_press();
+            return true;
+        }
+        false
+    }
+
     pub fn pointer_move(
         &mut self,
         x: f32,
@@ -443,6 +466,9 @@ impl KeyboardEngine {
     ) -> Vec<KeyboardOutput> {
         let mut out = Vec::new();
 
+        if self.dismiss_swipe(x, y) {
+            return vec![KeyboardOutput::HideRequested];
+        }
         // Update hovered item in long-press alternate popover.
         if let Some(ref mut pop) = self.popover {
             let count = pop.items.len().max(1);
@@ -495,7 +521,15 @@ impl KeyboardEngine {
         now: f64,
     ) -> Vec<KeyboardOutput> {
         let mut out = Vec::new();
-        let eff_h = if height > 0.0 { height } else { self.desired_height(width) };
+        if self.dismiss_swipe(x, y) {
+            return vec![KeyboardOutput::HideRequested];
+        }
+        self.dismiss_origin = None;
+        let eff_h = if height > 0.0 {
+            height
+        } else {
+            self.desired_height(width)
+        };
 
         if let Some(footer_action) = self.pressed_footer.take() {
             if ui::footer_hit_test(self, x, y, width, eff_h) == Some(footer_action) {
@@ -1069,6 +1103,33 @@ mod tests {
         assert!(popup.y < 0.0, "top-row popup must extend above the keyboard surface");
         let out = eng.pointer_up(x, y, w, h, 1.45);
         assert!(matches!(&out[..], [KeyboardOutput::CommitText { text, .. }] if text == "1"));
+    }
+
+    #[test]
+    fn upward_edge_swipes_dismiss_only_the_keyboard() {
+        for layout in [LayoutId::Us, LayoutId::Ir, LayoutId::Terminal] {
+            for (w, vp) in [(400.0, 832.0), (832.0, 400.0), (320.0, 640.0)] {
+                let mut eng = KeyboardEngine::new(layout);
+                let h = eng.desired_height_for_viewport(w, vp);
+                let y = h - 6.0;
+                let x = w / 2.0;
+                eng.pointer_down(x, y, w, h, 0.0);
+                assert!(eng.pointer_move(x, y - 10.0, w, h, 0.04).is_empty());
+                let out = eng.pointer_move(x + 4.0, y - 49.0, w, h, 0.1);
+                assert!(matches!(out.as_slice(), [KeyboardOutput::HideRequested]));
+                assert!(eng.pointer_up(x, y - 85.0, w, h, 0.15).is_empty());
+                eng.pointer_down(32.0, y, w, h, 1.0);
+                let out = eng.pointer_up(35.0, y - 55.0, w, h, 1.2);
+                assert!(matches!(out.as_slice(), [KeyboardOutput::HideRequested]));
+                assert_eq!(eng.layout_id, layout);
+                eng.pointer_down(x, y, w, h, 2.0);
+                assert!(eng.pointer_move(x + 65.0, y - 3.0, w, h, 2.1).is_empty());
+                assert!(eng.pointer_up(x, y - 55.0, w, h, 2.2).is_empty());
+                eng.pointer_down(x, y, w, h, 3.0);
+                eng.cancel_press();
+                assert!(eng.pointer_up(x, y - 80.0, w, h, 3.1).is_empty());
+            }
+        }
     }
 
     #[test]

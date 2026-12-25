@@ -480,6 +480,57 @@ pub struct DesktopRegistry {
     dir_stamp: u64,
 }
 
+#[cfg(feature = "compositor")]
+pub(crate) const PREWARM_ICONS: usize = 48;
+
+/// Keep XDG directory scans and PNG/SVG decoding off the display thread.
+/// One pending check is enough while the worker is preparing a new registry.
+#[cfg(feature = "compositor")]
+pub(crate) struct DesktopRefresh {
+    requests: std::sync::mpsc::SyncSender<()>,
+    updates: std::sync::mpsc::Receiver<DesktopRegistry>,
+}
+
+#[cfg(feature = "compositor")]
+impl DesktopRefresh {
+    pub(crate) fn start(initial: &DesktopRegistry) -> std::io::Result<Self> {
+        Self::spawn(initial.clone(), DesktopRegistry::reload_if_changed)
+    }
+
+    fn spawn(
+        mut registry: DesktopRegistry,
+        mut reload: impl FnMut(&mut DesktopRegistry) -> bool + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (requests, pending) = std::sync::mpsc::sync_channel(1);
+        let (ready, updates) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("wisp-desktops".into())
+            .spawn(move || {
+                while pending.recv().is_ok() {
+                    if !reload(&mut registry) {
+                        continue;
+                    }
+                    registry.prewarm_icons(PREWARM_ICONS);
+                    if ready.send(registry.clone()).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { requests, updates })
+    }
+
+    pub(crate) fn request(&self) -> bool {
+        !matches!(
+            self.requests.try_send(()),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_))
+        )
+    }
+
+    pub(crate) fn take_ready(&self) -> Option<DesktopRegistry> {
+        self.updates.try_iter().last()
+    }
+}
+
 impl DesktopRegistry {
     /// Discover installed XDG `.desktop` applications, Freedesktop default-app associations,
     /// and icon themes on native Linux.
@@ -534,7 +585,24 @@ impl DesktopRegistry {
             let locale = detect_posix_locale();
             let desktops = detect_current_desktops();
             self.apps = scan_desktop_dirs(&app_dirs, &locale, &desktops);
-            self.icon_resolver = IconThemeResolver::discover();
+            let mut resolver = IconThemeResolver::discover();
+            // A changed desktop entry can also replace an icon in place.
+            // Recheck the pixels, retaining atlas IDs for unchanged images.
+            for name in self.apps.iter().filter_map(|app| app.icon.as_deref()) {
+                let Some(Some(old)) = self.icon_resolver.decoded_images.get(name) else {
+                    continue;
+                };
+                if let Some(new) = resolver.load_icon_image(name)
+                    && old.width() == new.width()
+                    && old.height() == new.height()
+                    && old.pixels() == new.pixels()
+                {
+                    resolver
+                        .decoded_images
+                        .insert(name.to_owned(), Some(old.clone()));
+                }
+            }
+            self.icon_resolver = resolver;
             self.default_apps = spectre_settings::DefaultAppsState::load();
             self.dir_stamp = stamp;
             true
@@ -1661,6 +1729,55 @@ fn decode_svg_to_image(bytes: &[u8], target_px: u32) -> Option<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "compositor")]
+    #[test]
+    fn desktop_refresh_coalesces_checks_and_prepares_icons_before_publication() {
+        use std::{sync::mpsc, time::Duration};
+        let timeout = Duration::from_secs(5);
+        let (entered, calls) = mpsc::channel();
+        let (resume, waiter) = mpsc::channel();
+        let mut count = 0;
+        let worker = DesktopRefresh::spawn(DesktopRegistry::default(), move |registry| {
+            count += 1;
+            entered.send(count).unwrap();
+            if count == 1 {
+                waiter.recv_timeout(timeout).unwrap();
+                let entry = parse_desktop_entry(
+                    "example.desktop",
+                    Path::new("example.desktop"),
+                    "[Desktop Entry]\nType=Application\nName=Example\nExec=example\nIcon=missing-icon\n",
+                    "",
+                    &[],
+                )
+                .unwrap();
+                registry.apps.push(entry);
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap();
+        assert!(worker.request());
+        assert_eq!(calls.recv_timeout(timeout).unwrap(), 1);
+        for _ in 0..100 {
+            assert!(worker.request());
+        }
+        assert!(worker.take_ready().is_none());
+        resume.send(()).unwrap();
+        let update = worker.updates.recv_timeout(timeout).unwrap();
+        assert!(update.get("example.desktop").is_some());
+        assert_eq!(
+            update.icon_resolver.decoded_images.get("missing-icon"),
+            Some(&None)
+        );
+        assert_eq!(calls.recv_timeout(timeout).unwrap(), 2);
+        drop(worker);
+        assert_eq!(
+            calls.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
 
     #[test]
     fn desktop_entry_parses_localization_actions_and_exec_field_codes() {

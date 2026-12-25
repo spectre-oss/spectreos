@@ -8,7 +8,7 @@ use spectre_keyboard::layout::LayoutId;
 
 fn print_help() {
     println!(
-        "spectre-keyboard 0.1.0 — SpectreOS Default On-Screen Keyboard (Rust + libbhoo)\n\
+        "spectre-keyboard {} — SpectreOS Default On-Screen Keyboard (Rust + libbhoo)\n\
          \n\
          USAGE:\n\
          \tspectre-keyboard [OPTIONS]\n\
@@ -19,7 +19,9 @@ fn print_help() {
          \t--no-compat-dbus            Only claim org.spectreos.OSK0 (do not alias sm.puri.OSK0)\n\
          \t--allow-replacement         Accepted for OSK service compatibility (always enabled)\n\
          \t--preview                   Open interactive desktop preview window (requires preview feature)\n\
-         \t-h, --help                  Print this help message"
+         \t-V, --version               Print the installed version\n\
+         \t-h, --help                  Print this help message",
+        env!("CARGO_PKG_VERSION")
     );
 }
 
@@ -32,6 +34,10 @@ fn main() {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "-V" | "--version" => {
+                println!("spectre-keyboard {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
             "-h" | "--help" => {
                 print_help();
                 return;
@@ -41,14 +47,11 @@ fn main() {
             "--allow-replacement" => {}
             "--preview" => preview = true,
             "--layout" => {
-                if let Some(val) = args.next() {
-                    if let Some(id) = LayoutId::parse(&val) {
-                        initial_layout = id;
-                    } else {
-                        eprintln!("spectre-keyboard: unknown layout '{val}' (expected us, ir, or terminal)");
-                        std::process::exit(2);
-                    }
-                }
+                let Some(id) = args.next().as_deref().and_then(LayoutId::parse) else {
+                    eprintln!("spectre-keyboard: --layout requires us, ir, or terminal");
+                    std::process::exit(2);
+                };
+                initial_layout = id;
             }
             other => {
                 eprintln!("spectre-keyboard: ignoring unknown argument '{other}'");
