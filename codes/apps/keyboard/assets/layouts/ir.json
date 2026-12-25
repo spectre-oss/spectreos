@@ -248,7 +248,9 @@
             "width": 1,
             "style": "punctuation",
             "symbols": [
-              "☺"
+              "☺",
+              ",",
+              "<"
             ]
           },
           {
@@ -273,7 +275,11 @@
           {
             "symbol": ".",
             "width": 1,
-            "style": "punctuation"
+            "style": "punctuation",
+            "symbols": [
+              "/",
+              ">"
+            ]
           },
           {
             "symbol": "KEY_ENTER",
@@ -352,7 +358,10 @@
           {
             "symbol": "٪",
             "width": 1,
-            "style": "persian"
+            "style": "persian",
+            "symbols": [
+              "%"
+            ]
           },
           {
             "symbol": "&",
@@ -362,6 +371,13 @@
             "symbol": "ـ",
             "width": 1,
             "style": "persian"
+          },
+          {
+            "symbol": "-",
+            "width": 1,
+            "symbols": [
+              "_"
+            ]
           },
           {
             "symbol": "+",
@@ -374,6 +390,13 @@
           {
             "symbol": ")",
             "width": 1
+          },
+          {
+            "symbol": "/",
+            "width": 1,
+            "symbols": [
+              "\\"
+            ]
           }
         ],
         [
@@ -396,12 +419,20 @@
           {
             "symbol": "،",
             "width": 1,
-            "style": "persian"
+            "style": "persian",
+            "symbols": [
+              ",",
+              "<"
+            ]
           },
           {
             "symbol": "؛",
             "width": 1,
-            "style": "persian"
+            "style": "persian",
+            "symbols": [
+              ";",
+              "'"
+            ]
           },
           {
             "symbol": ":",
@@ -410,7 +441,10 @@
           {
             "symbol": "؟",
             "width": 1,
-            "style": "persian"
+            "style": "persian",
+            "symbols": [
+              "?"
+            ]
           },
           {
             "symbol": "!",
@@ -438,7 +472,9 @@
             "width": 1,
             "style": "punctuation",
             "symbols": [
-              "☺"
+              "☺",
+              ",",
+              "<"
             ]
           },
           {
@@ -463,7 +499,11 @@
           {
             "symbol": ".",
             "width": 1,
-            "style": "punctuation"
+            "style": "punctuation",
+            "symbols": [
+              "/",
+              ">"
+            ]
           },
           {
             "symbol": "KEY_ENTER",
@@ -523,11 +563,11 @@
         [
           {
             "symbol": "£",
-            "width": 1
-          },
-          {
-            "symbol": "¢",
-            "width": 1
+            "width": 1,
+            "symbols": [
+              "¢",
+              "$"
+            ]
           },
           {
             "symbol": "€",
@@ -556,6 +596,14 @@
           {
             "symbol": "}",
             "width": 1
+          },
+          {
+            "symbol": "<",
+            "width": 1
+          },
+          {
+            "symbol": ">",
+            "width": 1
           }
         ],
         [
@@ -569,10 +617,13 @@
           },
           {
             "symbol": "\\",
-            "width": 0.875
+            "width": 0.875,
+            "symbols": [
+              "/"
+            ]
           },
           {
-            "symbol": "%",
+            "symbol": "_",
             "width": 0.875
           },
           {
@@ -621,7 +672,9 @@
             "width": 1,
             "style": "punctuation",
             "symbols": [
-              "☺"
+              "☺",
+              ",",
+              "<"
             ]
           },
           {
@@ -646,7 +699,11 @@
           {
             "symbol": ".",
             "width": 1,
-            "style": "punctuation"
+            "style": "punctuation",
+            "symbols": [
+              "/",
+              ">"
+            ]
           },
           {
             "symbol": "KEY_ENTER",

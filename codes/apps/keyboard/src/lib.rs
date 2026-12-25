@@ -871,6 +871,98 @@ mod tests {
         assert_eq!(pcps, 2);
     }
 
+    fn tap_key(
+        engine: &mut KeyboardEngine,
+        w: f32,
+        h: f32,
+        predicate: impl Fn(&KeyDef) -> bool,
+    ) -> Vec<KeyboardOutput> {
+        let placed = engine.placed_keys(w, h);
+        let level = engine.active_layout().level(engine.level_idx);
+        let button = placed
+            .iter()
+            .find(|p| predicate(&level.rows[p.row][p.col]))
+            .expect("key on visible page");
+        let x = button.face_rect.x + button.face_rect.width / 2.0;
+        let y = button.face_rect.y + button.face_rect.height / 2.0;
+        engine.pointer_down(x, y, w, h, 1.0);
+        assert!(engine.is_key_pressed(button.row, button.col));
+        engine.pointer_up(x, y, w, h, 1.05)
+    }
+
+    #[test]
+    fn tap_paths_and_symbols_on_both_orientations() {
+        for (width, viewport) in [(400.0, 832.0), (832.0, 400.0), (320.0, 640.0)] {
+            for id in [LayoutId::Us, LayoutId::Terminal, LayoutId::Ir] {
+                let mut eng = KeyboardEngine::new(id);
+                let height = eng.desired_height_for_viewport(width, viewport);
+                let tap_text = |engine: &mut KeyboardEngine, sym: &str| {
+                    let output = tap_key(engine, width, height, |key| key.symbol == sym);
+                    assert_eq!(
+                        output,
+                        vec![KeyboardOutput::CommitText {
+                            text: sym.to_owned(),
+                            modifiers: Modifiers::default(),
+                        }],
+                        "{id:?} {sym:?}"
+                    );
+                };
+                if id != LayoutId::Ir {
+                    for sym in ["h", "o", "m", "e", "/", "/", ".", " ", "/"] {
+                        tap_text(&mut eng, sym);
+                    }
+                } else {
+                    tap_text(&mut eng, "\u{200c}");
+                }
+                tap_key(&mut eng, width, height, |k| k.target_layer == Some(2));
+                assert_eq!(eng.active_layout().level(eng.level_idx).name, "opt");
+                for sym in ["/", "-", "+", "(", ")"] {
+                    tap_text(&mut eng, sym);
+                }
+                tap_key(&mut eng, width, height, |k| k.target_layer == Some(1));
+                assert_eq!(eng.active_layout().level(eng.level_idx).name, "opt+shift");
+                for sym in ["<", ">", "_", "=", "\\", "{", "}", "[", "]"] {
+                    tap_text(&mut eng, sym);
+                }
+                tap_key(&mut eng, width, height, |k| k.target_layer == Some(2));
+                assert_eq!(eng.level_idx, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn all_printable_ascii_on_english_and_terminal_and_direct_punctuation_taps() {
+        for id in [LayoutId::Us, LayoutId::Terminal] {
+            let mut eng = KeyboardEngine::new(id);
+            let mut available = String::new();
+            for level in &eng.active_layout().levels {
+                for key in level.rows.iter().flatten() {
+                    if key.key_use == KeyUse::Character && key.symbol.len() == 1 {
+                        available.push_str(&key.symbol);
+                    }
+                }
+            }
+            for ch in ' '..='~' {
+                assert!(available.contains(ch), "{id:?} missing {ch:?}");
+            }
+
+            // Do not autocorrect a tap near the top edge of punctuation into a letter.
+            eng.adaptive_enabled = true;
+            eng.typing_prefix = "i".to_owned();
+            let w = 400.0;
+            let h = eng.desired_height(w);
+            let level = eng.active_layout().level(0);
+            for p in eng.placed_keys(w, h) {
+                let key = &level.rows[p.row][p.col];
+                if matches!(key.symbol.as_str(), "/" | "," | ".") {
+                    let x = p.face_rect.x + p.face_rect.width * 0.5;
+                    let y = p.face_rect.y + 0.1;
+                    assert_eq!(eng.hit_test_key(x, y, w, h), Some((p.row, p.col)));
+                }
+            }
+        }
+    }
+
     #[test]
     fn shift_latch_caps_lock_symbols_and_persian_zwnj_work() {
         let mut eng = KeyboardEngine::new(LayoutId::Us);

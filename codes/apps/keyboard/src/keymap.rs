@@ -251,6 +251,13 @@ mod tests {
         assert_eq!(evdev_for_ascii('a'), Some((30, false)));
         assert_eq!(evdev_for_ascii('A'), Some((30, true)));
         assert_eq!(evdev_for_ascii(' '), Some((57, false)));
+        assert_eq!(evdev_for_ascii('/'), Some((53, false)));
+        assert_eq!(evdev_for_ascii('_'), Some((12, true)));
+        assert_eq!(evdev_for_ascii('<'), Some((51, true)));
+        assert_eq!(evdev_for_ascii('>'), Some((52, true)));
+        for ch in '!'..='~' {
+            assert!(evdev_for_ascii(ch).is_some(), "unmapped ASCII {ch}");
+        }
         assert_eq!(evdev_for_ascii('ش'), None);
     }
 }

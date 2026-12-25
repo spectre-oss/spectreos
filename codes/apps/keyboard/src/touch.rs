@@ -111,7 +111,7 @@ pub fn touch_score(key: &TouchKey<'_>, x: f64, y: f64, prefix: &str, adaptive: b
 
 /// Choose the winning key index for touch point `(x, y)`.
 ///
-/// Command keys are tested first by exact hit rectangle; letter keys compete using the
+/// Command keys and punctuation use exact hit rectangles first. Letter keys compete using the
 /// Gaussian plateau + optional adaptive prefix prior within `|dy| <= h` and `|dx| <= 1.5w`.
 pub fn touch_choose(
     keys: &[TouchKey<'_>],
@@ -124,7 +124,8 @@ pub fn touch_choose(
         return None;
     }
     for (i, k) in keys.iter().enumerate() {
-        if k.command && x >= k.x && x < k.x + k.w && y >= k.y && y < k.y + k.h {
+        let punctuation = k.symbol.len() == 1 && k.symbol.as_bytes()[0].is_ascii_punctuation();
+        if (k.command || punctuation) && x >= k.x && x < k.x + k.w && y >= k.y && y < k.y + k.h {
             return Some(i);
         }
     }

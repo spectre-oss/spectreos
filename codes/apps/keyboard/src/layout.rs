@@ -506,7 +506,16 @@ pub fn place_level_keys(
         let actual_r = row_start + local_r;
         let measured = measured_rows
             .get(local_r)
-            .filter(|m| m.len() == row.len());
+            .filter(|m| m.len() == row.len())
+            .or_else(|| {
+                // English slash and Persian half-space share the same seven-key
+                // bottom row. Keep Enter, period and the language key aligned.
+                if local_r == 3 && row.len() == 7 {
+                    geometry.persian.get(3).filter(|m| m.len() == 7)
+                } else {
+                    None
+                }
+            });
 
         if let Some(faces) = measured {
             for (col, face) in faces.iter().enumerate() {
