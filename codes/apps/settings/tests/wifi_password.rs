@@ -1,8 +1,83 @@
-use bhoo::{Input, Rect, Ui};
+use bhoo::{DrawCommand, Input, Key, KeyInput, Rect, Ui};
 use spectre_settings::{
     DeviceRuntimeInfo, ID_WIFI_PASSWORD, SettingsAction, SettingsApp, SettingsHostContext,
     SettingsPage, SystemState, state::WifiNetwork,
 };
+
+const BOUNDS: Rect = Rect {
+    x: 0.,
+    y: 0.,
+    width: 400.,
+    height: 812.,
+};
+
+fn run_frame(
+    ui: &mut Ui,
+    app: &mut SettingsApp,
+    sys: &mut SystemState,
+    ctx: &SettingsHostContext<'_>,
+    now: &mut f64,
+    mut input: Input,
+) -> (SettingsAction, Option<u64>, Vec<DrawCommand>) {
+    *now += 1.;
+    input.time = *now;
+    let mut action = SettingsAction::None;
+    let mut focus = None;
+    let cmds = ui.frame(input, BOUNDS, 0., |f| {
+        action = app.show(
+            f,
+            BOUNDS,
+            0x4C04_0000_0000_0000,
+            sys,
+            input.pointer,
+            ctx,
+        );
+        focus = f.take_text_input_request().map(|(id, _)| id);
+    });
+    (action, focus, cmds)
+}
+
+fn tap(
+    label: &str,
+    ui: &mut Ui,
+    app: &mut SettingsApp,
+    sys: &mut SystemState,
+    ctx: &SettingsHostContext<'_>,
+    now: &mut f64,
+) -> (SettingsAction, Option<u64>, Vec<DrawCommand>) {
+    run_frame(ui, app, sys, ctx, now, Input::default());
+    let r = ui
+        .semantics()
+        .iter()
+        .find(|node| node.label.as_ref() == label)
+        .unwrap()
+        .bounds;
+    let pointer = Some([r.x + r.width / 2., r.y + r.height / 2.]);
+    run_frame(
+        ui,
+        app,
+        sys,
+        ctx,
+        now,
+        Input {
+            pointer,
+            pressed: true,
+            ..Input::default()
+        },
+    );
+    run_frame(
+        ui,
+        app,
+        sys,
+        ctx,
+        now,
+        Input {
+            pointer,
+            released: true,
+            ..Input::default()
+        },
+    )
+}
 
 #[test]
 fn secured_network_opens_native_password_field_and_submits_typed_credential() {
@@ -30,67 +105,24 @@ fn secured_network_opens_native_password_field_and_submits_typed_credential() {
             paint_app_icon: None,
             foreground: true,
         };
-        let bounds = Rect {
-            x: 0.,
-            y: 0.,
-            width: 400.,
-            height: 812.,
-        };
         app.navigate(SettingsPage::Internet, 0.);
         let mut now = 1.;
-        let mut frame = |ui: &mut Ui, app: &mut SettingsApp, mut input: Input| {
-            now += 1.;
-            input.time = now;
-            let mut action = SettingsAction::None;
-            let mut focus = None;
-            ui.frame(input, bounds, 0., |f| {
-                action = app.show(
-                    f,
-                    bounds,
-                    0x4C04_0000_0000_0000,
-                    &mut sys,
-                    input.pointer,
-                    &ctx,
-                );
-                focus = f.take_text_input_request().map(|(id, _)| id);
-            });
-            (action, focus)
-        };
-        let mut tap = |label: &str, ui: &mut Ui, app: &mut SettingsApp| {
-            frame(ui, app, Input::default());
-            let r = ui
-                .semantics()
-                .iter()
-                .find(|node| node.label.as_ref() == label)
-                .unwrap()
-                .bounds;
-            let pointer = Some([r.x + r.width / 2., r.y + r.height / 2.]);
-            frame(
-                ui,
-                app,
-                Input {
-                    pointer,
-                    pressed: true,
-                    ..Input::default()
-                },
-            );
-            frame(
-                ui,
-                app,
-                Input {
-                    pointer,
-                    released: true,
-                    ..Input::default()
-                },
-            )
-        };
-        tap("Test AP", &mut ui, &mut app);
+
+        tap("Test AP", &mut ui, &mut app, &mut sys, &ctx, &mut now);
+        let (entry_action, _, cmds) =
+            run_frame(&mut ui, &mut app, &mut sys, &ctx, &mut now, Input::default());
+        assert!(matches!(entry_action, SettingsAction::FocusWifiPassword));
+        assert!(cmds.iter().any(|cmd| matches!(
+            cmd,
+            DrawCommand::RoundedRect { bounds, radius, .. }
+            if (bounds.height - 56.0).abs() < 0.5 && (*radius - 12.0).abs() < 0.5
+        )));
         assert_eq!(
-            tap("Wi-Fi password", &mut ui, &mut app).1,
+            tap("Wi-Fi password", &mut ui, &mut app, &mut sys, &ctx, &mut now).1,
             Some(ID_WIFI_PASSWORD)
         );
         app.set_edit_text(ID_WIFI_PASSWORD, "sample network key");
-        let (action, _) = tap("Connect", &mut ui, &mut app);
+        let (action, _, _) = tap("Connect", &mut ui, &mut app, &mut sys, &ctx, &mut now);
         let SettingsAction::JoinWifi(network, Some(password)) = action else {
             panic!("expected a credentialed connection request");
         };
@@ -98,4 +130,86 @@ fn secured_network_opens_native_password_field_and_submits_typed_credential() {
         assert_eq!(password.0, "sample network key");
         assert!(app.edit_text_for(ID_WIFI_PASSWORD).is_empty());
     }
+}
+
+#[test]
+fn wifi_password_accepts_hardware_keyboard_and_enter() {
+    let mut ui = Ui::default();
+    let mut app = SettingsApp::default();
+    let mut sys = SystemState::default();
+    sys.wifi_available = true;
+    sys.wifi_enabled = true;
+    sys.wifi_networks = vec![WifiNetwork {
+        ssid: "Office".into(),
+        signal: 75,
+        secured: true,
+        connected: false,
+        profile: None,
+    }];
+    let device = DeviceRuntimeInfo::default();
+    let ctx = SettingsHostContext {
+        clock: "10:00",
+        date: "",
+        apps: &[],
+        active_notif_count: 0,
+        history: &[],
+        device: &device,
+        paint_app_icon: None,
+        foreground: true,
+    };
+    app.navigate(SettingsPage::Internet, 0.);
+    let mut now = 1.;
+
+    tap("Office", &mut ui, &mut app, &mut sys, &ctx, &mut now);
+    // First frame on WifiPassword auto-focuses the input field
+    let (entry_action, _, _) =
+        run_frame(&mut ui, &mut app, &mut sys, &ctx, &mut now, Input::default());
+    assert!(matches!(entry_action, SettingsAction::FocusWifiPassword));
+    for key in [
+        Key::Character('a'),
+        Key::Character('b'),
+        Key::Character('\u{8}'),
+        Key::Character('c'),
+        Key::Space,
+        Key::Character('1'),
+    ] {
+        run_frame(
+            &mut ui,
+            &mut app,
+            &mut sys,
+            &ctx,
+            &mut now,
+            Input {
+                key: Some(KeyInput {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    shift: false,
+                }),
+                ..Input::default()
+            },
+        );
+    }
+    assert_eq!(app.edit_text_for(ID_WIFI_PASSWORD), "ac 1");
+    let (action, _, _) = run_frame(
+        &mut ui,
+        &mut app,
+        &mut sys,
+        &ctx,
+        &mut now,
+        Input {
+            key: Some(KeyInput {
+                key: Key::Enter,
+                pressed: true,
+                repeat: false,
+                shift: false,
+            }),
+            ..Input::default()
+        },
+    );
+    let SettingsAction::JoinWifi(network, Some(password)) = action else {
+        panic!("expected JoinWifi on Enter");
+    };
+    assert_eq!(network.ssid, "Office");
+    assert_eq!(password.0, "ac 1");
 }

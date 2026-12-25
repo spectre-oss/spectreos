@@ -144,6 +144,7 @@ pub enum SettingsAction {
     OpenApp(usize),
     JoinWifi(state::WifiNetwork, Option<state::WifiPassword>),
     FocusSearch,
+    FocusWifiPassword,
     ConnectBluetooth(String, bool),
     AdvancedRadioSettings(&'static str),
     ShowToast(String),
@@ -482,6 +483,7 @@ pub struct SettingsApp {
     stack: Vec<SettingsPage>,
     search: String,
     focus_search_pending: bool,
+    focus_wifi_password_pending: bool,
     dns_draft: String,
     wifi_password: String,
     wifi_password_visible: bool,
@@ -524,6 +526,7 @@ impl Default for SettingsApp {
             stack: Vec::new(),
             search: String::new(),
             focus_search_pending: false,
+            focus_wifi_password_pending: false,
             dns_draft: "dns.quad9.net".into(),
             wifi_password: String::new(),
             wifi_password_visible: false,
@@ -709,6 +712,7 @@ impl SettingsApp {
                 self.wifi_password.clear();
                 self.wifi_password_visible = false;
                 self.wifi_password_network = None;
+                self.focus_wifi_password_pending = false;
             }
             let cur = self.page.clone();
             let cur_scroll = self.current_scroll_value(&cur);
@@ -1739,7 +1743,7 @@ impl SettingsApp {
             SettingsPage::SystemMonitor => self.system_monitor.content_height(),
             SettingsPage::About => 13.0 * 62.0 + 168.0 + ABOUT_BRAND_HEIGHT,
             SettingsPage::Network | SettingsPage::Display | SettingsPage::Sound => 720.0,
-            SettingsPage::WifiPassword(_) => if self.wifi_advanced_open { 284.0 } else { 214.0 },
+            SettingsPage::WifiPassword(_) => if self.wifi_advanced_open { 324.0 } else { 260.0 },
             SettingsPage::SavedWifiNetworks => 96.0 + (sys.wifi_saved_networks.len() + sys.wifi_networks.len()) as f32 * 59.0,
             SettingsPage::WifiPreferences => 128.0,
             SettingsPage::Internet => 390.0 + sys.wifi_networks.len() as f32 * 59.0,
@@ -1875,6 +1879,7 @@ impl SettingsApp {
                                         self.wifi_password_visible = false;
                                         self.wifi_password_invalid = false;
                                         self.wifi_advanced_open = false;
+                                        self.focus_wifi_password_pending = true;
                                         push_page = Some(SettingsPage::WifiPassword(network.ssid.clone()));
                                         f.continuous(bounds);
                                     } else {
@@ -1988,9 +1993,9 @@ impl SettingsApp {
                         }
                     }
                     SettingsPage::WifiPassword(_) => {
-                        let height = if self.wifi_advanced_open { 258.0 } else { 188.0 };
+                        let height = if self.wifi_advanced_open { 296.0 } else { 232.0 };
                         action = self.render_wifi_password_page(
-                            f, id_base + 900, Rect { y, height, ..body }, p, now,
+                            f, id_base, id_base + 900, Rect { y, height, ..body }, p, now,
                         );
                     }
                     SettingsPage::Connected => {
@@ -3862,30 +3867,100 @@ impl SettingsApp {
     }
 
     fn render_wifi_password_page(
-        &mut self, f: &mut Frame<'_>, id: u64, card: Rect, p: &Palette, now: f64,
+        &mut self, f: &mut Frame<'_>, id_base: u64, id: u64, card: Rect, p: &Palette, now: f64,
     ) -> SettingsAction {
         let row = |y, height| Rect { x: card.x + 24.0, y: card.y + y, width: card.width - 48.0, height };
-        let line = row(9.0, 42.0);
-        let field = Rect { width: (line.width - 44.0).max(0.0), ..line };
-        let response = f.target(ID_WIFI_PASSWORD, field, "Wi-Fi password", true, Role::TextField);
+        let saved = self.wifi_password_network.as_ref().is_some_and(|network| network.profile.is_some());
+        let box_rect = row(28.0, 56.0);
+        let hit_field = Rect {
+            width: (box_rect.width - 48.0).max(0.0),
+            ..box_rect
+        };
+        let text_field = Rect {
+            x: box_rect.x + 16.0,
+            y: box_rect.y,
+            width: (box_rect.width - 64.0).max(0.0),
+            height: box_rect.height,
+        };
+        let response = f.target(ID_WIFI_PASSWORD, hit_field, "Wi-Fi password", true, Role::TextField);
+        let mut focus_action = false;
+        if self.focus_wifi_password_pending && id_base == 0x4C04_0000_0000_0000 {
+            self.focus_wifi_password_pending = false;
+            f.request_focus(ID_WIFI_PASSWORD);
+            focus_action = true;
+        }
+        let focused = response.focused || f.focused_id() == Some(ID_WIFI_PASSWORD);
+        let mut submit_enter = false;
+        if focused && let Some(key) = f.input().key && key.pressed {
+            match key.key {
+                bhoo::Key::Character('\u{8}' | '\u{7f}') => {
+                    self.wifi_password.pop();
+                    self.wifi_password_invalid = false;
+                }
+                bhoo::Key::Space if self.wifi_password.chars().count() < 64 => {
+                    self.wifi_password.push(' ');
+                    self.wifi_password_invalid = false;
+                }
+                bhoo::Key::Character(ch) if !ch.is_control() && self.wifi_password.chars().count() < 64 => {
+                    self.wifi_password.push(ch);
+                    self.wifi_password_invalid = false;
+                }
+                bhoo::Key::Enter => {
+                    submit_enter = true;
+                }
+                _ => {}
+            }
+        }
+
+        let label_text = if saved { "Password (blank to use saved)" } else { "Password" };
+        let error_color = if p.dark { Color(0xF2, 0xB8, 0xB5, 255) } else { Color(0xB3, 0x26, 0x1E, 255) };
+        let label_color = if self.wifi_password_invalid {
+            error_color
+        } else if focused {
+            p.primary
+        } else {
+            p.on_surface_variant
+        };
+        f.styled_text(row(2.0, 20.0), label_text, label_color, text_style(13.0, 500, 0));
+
+        let border_w = if focused || self.wifi_password_invalid { 2.0 } else { 1.5 };
+        let border_color = if self.wifi_password_invalid {
+            error_color
+        } else if focused {
+            p.primary
+        } else {
+            p.outline
+        };
+        let fill_color = if p.dark { p.surface_container } else { p.card_pure };
+        f.paint_rect(box_rect, 12.0, border_color);
+        f.paint_rect(box_rect.inset(border_w), (12.0 - border_w).max(0.0), fill_color);
+
         let masked = "•".repeat(self.wifi_password.chars().count());
         let displayed = if self.wifi_password_visible { self.wifi_password.as_str() } else { masked.as_str() };
-        let saved = self.wifi_password_network.as_ref().is_some_and(|network| network.profile.is_some());
-        let hint = if saved { "Password (blank to use saved)" } else { "Password" };
-        let text = if displayed.is_empty() && response.focused { "" } else if displayed.is_empty() { hint } else { displayed };
-        f.styled_text(field, text, p.on_surface, text_style(16.0, 400, 0));
-        f.paint_text_caret(field, displayed, text_style(16.0, 400, 0), p.primary, response.focused);
-        let toggle = Rect { x: line.x + line.width - 42.0, width: 42.0, ..line };
+        let placeholder = if saved { "Leave blank to use saved" } else { "Enter password" };
+        let (text, text_color) = if displayed.is_empty() {
+            (placeholder, p.on_surface_variant.opacity(0.75))
+        } else {
+            (displayed, p.on_surface)
+        };
+        f.styled_text(text_field, text, text_color, text_style(16.0, 400, 0));
+        f.paint_text_caret(text_field, displayed, text_style(16.0, 400, 0), p.primary, focused);
+        let toggle = Rect {
+            x: box_rect.x + box_rect.width - 46.0,
+            y: box_rect.y + (box_rect.height - 42.0) * 0.5,
+            width: 42.0,
+            height: 42.0,
+        };
         if f.password_visibility_toggle(id + 55, toggle, &mut self.wifi_password_visible, true, p.on_surface_variant).clicked {
             f.request_focus(ID_WIFI_PASSWORD);
+            focus_action = true;
         }
-        f.paint_line([line.x, line.y + line.height], [line.x + line.width, line.y + line.height], 1.2, p.outline);
         if self.wifi_password_invalid {
-            f.styled_text(row(55.0, 25.0), "Incorrect password. Try again.", p.on_surface_variant, text_style(13.0, 400, 0));
+            f.styled_text(row(88.0, 22.0), "Incorrect password. Try again.", error_color, text_style(13.0, 400, 0));
         }
 
         let advanced_open = self.wifi_advanced_open;
-        let advanced = row(87.0, 44.0);
+        let advanced = row(116.0, 44.0);
         let response = f.target(id + 54, advanced, "Advanced options", true, Role::Button);
         if response.clicked {
             self.wifi_advanced_open = !self.wifi_advanced_open;
@@ -3895,20 +3970,25 @@ impl SettingsApp {
         let label = if advanced_open { "Advanced options  ▴" } else { "Advanced options  ▾" };
         f.styled_text(advanced, label, p.on_surface, text_style(14.0, 500, 0));
         if advanced_open {
-            f.styled_text(row(135.0, 30.0), "Proxy  ·  None", p.on_surface_variant, text_style(14.0, 400, 0));
-            f.styled_text(row(167.0, 30.0), "IP settings  ·  DHCP", p.on_surface_variant, text_style(14.0, 400, 0));
+            f.styled_text(row(164.0, 28.0), "Proxy  ·  None", p.on_surface_variant, text_style(14.0, 400, 0));
+            f.styled_text(row(194.0, 28.0), "IP settings  ·  DHCP", p.on_surface_variant, text_style(14.0, 400, 0));
         }
 
-        let cancel = Rect { x: card.x + card.width - 168.0, y: card.y + card.height - 52.0, width: 72.0, height: 36.0 };
-        let connect = Rect { x: cancel.x + 72.0, width: 82.0, ..cancel };
+        let connect = Rect { x: card.x + card.width - 122.0, y: card.y + card.height - 52.0, width: 98.0, height: 40.0 };
+        let cancel = Rect { x: connect.x - 84.0, y: connect.y, width: 76.0, height: 40.0 };
         let can_connect = saved || !self.wifi_password.is_empty();
-        let cancel_clicked = f.target(id + 52, cancel, "Cancel", true, Role::Button).clicked;
-        let connect_clicked = f.target(id + 53, connect, "Connect", can_connect, Role::Button).clicked;
+        let cancel_resp = f.target(id + 52, cancel, "Cancel", true, Role::Button);
+        f.state_layer(cancel_resp, 20.0, p.primary);
+        let connect_resp = f.target(id + 53, connect, "Connect", can_connect, Role::Button);
+        f.paint_rect(connect, 20.0, if can_connect { p.primary } else { p.surface_container });
+        if can_connect {
+            f.state_layer(connect_resp, 20.0, p.on_primary);
+        }
         f.styled_text(cancel, "Cancel", p.primary, text_style(14.0, 500, 1));
-        f.styled_text(connect, "Connect", if can_connect { p.primary } else { p.on_surface_variant }, text_style(14.0, 600, 1));
-        if cancel_clicked {
+        f.styled_text(connect, "Connect", if can_connect { p.on_primary } else { p.on_surface_variant }, text_style(14.0, 600, 1));
+        if cancel_resp.clicked {
             self.go_back(now);
-        } else if connect_clicked {
+        } else if connect_resp.clicked || (submit_enter && can_connect) {
             let password = std::mem::take(&mut self.wifi_password);
             if let Some(network) = self.wifi_password_network.take() {
                 self.go_back(now);
@@ -3917,7 +3997,11 @@ impl SettingsApp {
             }
             self.wifi_password_invalid = true;
         }
-        SettingsAction::None
+        if focus_action {
+            SettingsAction::FocusWifiPassword
+        } else {
+            SettingsAction::None
+        }
     }
 
     fn render_device_name_dialog(

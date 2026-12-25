@@ -17401,6 +17401,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     settings::SettingsAction::FocusSearch => {
                         ShellAction::FocusTextField(ID_SETTINGS_SEARCH)
                     }
+                    settings::SettingsAction::FocusWifiPassword => {
+                        ShellAction::FocusTextField(ID_WIFI_PASSWORD)
+                    }
                     settings::SettingsAction::JoinWifi(network, password) => ShellAction::JoinWifi(network, password),
                     settings::SettingsAction::ConnectBluetooth(address, connect) => {
                         ShellAction::ConnectBluetooth(address, connect)
