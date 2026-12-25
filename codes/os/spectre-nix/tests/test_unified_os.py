@@ -181,6 +181,9 @@ class UnifiedOSLayoutTest(unittest.TestCase):
         self.assertIn("SHIRAZ_FAST_INSPECT", shiraz_nix)
         self.assertIn("SHIRAZ_CACHE_NATIVE_LIBS", shiraz_nix)
         self.assertIn("shirazSandboxExec", shiraz_nix)
+        self.assertIn("shirazCli", shiraz_nix)
+        self.assertIn("shiraz-preinstall-apks", shiraz_nix)
+        self.assertIn("shirazPreinstalledApks", shiraz_nix)
         self.assertIn("system.activationScripts.shirazRuntime", shiraz_nix)
         self.assertIn("$shiraz_root/build/runs", shiraz_nix)
         self.assertIn("$shiraz_root/build/host-sessions", shiraz_nix)
@@ -193,7 +196,14 @@ class UnifiedOSLayoutTest(unittest.TestCase):
         self.assertIn("libshiraz-warm-pool.so", shiraz_pkg)
         self.assertIn("shiraz-sandbox-exec", shiraz_pkg)
         self.assertIn("shirazPackage = pkgs.callPackage ./common/shiraz-pkg.nix", default_nix)
+        self.assertIn("shirazPreinstalledApks = pkgs.callPackage ./common/shiraz-preinstalled-apks.nix", default_nix)
         self.assertIn("${config.spectre.shiraz.root}", wisp_nix)
+
+        preinstalled = (ROOT / "common/shiraz-preinstalled-apks.nix").read_text()
+        self.assertIn("zed.rainxch.githubstore", preinstalled)
+        self.assertIn("Komi-Store-1.9.4.apk", preinstalled)
+        self.assertIn("org.fdroid.fdroid", preinstalled)
+        self.assertIn("org.fdroid.fdroid_2000053.apk", preinstalled)
 
 
 if __name__ == "__main__":

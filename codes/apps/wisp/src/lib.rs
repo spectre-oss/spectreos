@@ -4085,6 +4085,15 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             self.launcher_sub = LauncherSub::WallpaperStyle;
         }
         self.app_anim.snap(1.0);
+        if let Some(d) = self.desktop_registry.find_for_builtin(app)
+            && d.shiraz_package.is_some()
+            && !self.sys.shiraz_enabled
+        {
+            let name = d.name.clone();
+            self.sys.shiraz_enabled = true;
+            self.sys.save_persisted_settings();
+            self.show_toast(format!("Enabling Shiraz for {name}…"), now);
+        }
         if self.native_compositor
             && !matches!(app, AppId::Files | AppId::Calendar | AppId::Wallpaper)
         {

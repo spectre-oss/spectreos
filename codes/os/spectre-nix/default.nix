@@ -97,6 +97,7 @@ import (mobile + "/lib/eval-with-configuration.nix") (evalArgs // {
               else
                 null;
           };
+          shirazPreinstalledApks = pkgs.callPackage ./common/shiraz-preinstalled-apks.nix {};
         };
         nix.settings = lib.mkIf (cacheUrl != "" && cachePublicKey != "") {
           extra-substituters = [ cacheUrl ];

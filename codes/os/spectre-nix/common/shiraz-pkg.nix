@@ -33,13 +33,13 @@
 assert lib.assertMsg stdenv.hostPlatform.isAarch64
   "shiraz-pkg.nix currently packages the aarch64-linux Shiraz runtime.";
 let
-  runtimeVersion = "0.368.9";
+  runtimeVersion = "0.383.0";
 
   pinnedSrc = fetchFromGitHub {
     owner = "spectre-oss";
     repo = "shiraz";
-    rev = "3f97ee8f7abd7ef856af887aae467b4abbc9151f";
-    sha256 = "105l0p2jc8mg2wshykgi0yfz71nns3dczrv09nnkkk29m9z2013c";
+    rev = "485010e2da25ab434416075e2e3be01088c1bc9d";
+    sha256 = "1a305agq63lqyaqk3nbkwzxsp1fpbp8zdm125wp0i9fd290cl159";
   };
 
   srcTree = if shirazSrc != null then shirazSrc else pinnedSrc;
@@ -47,7 +47,7 @@ let
   baseAppImage = fetchurl {
     name = "Shiraz-Browser-Base-${runtimeVersion}-aarch64.AppImage";
     url = "https://github.com/spectre-oss/shiraz/releases/download/v${runtimeVersion}/Shiraz-Browser-Base-${runtimeVersion}-aarch64.AppImage";
-    sha256 = "038e689d1353ca0898ec08df87c4afc3115fcfbace1ffbe21b1b6493bf0b26fc";
+    sha256 = "3d436f8c2013454cb3a33dcbdded9ffd630e995ea72c32ad1d68272a94c2dd48";
   };
 
   shirazRustBins = rustPlatform.buildRustPackage {

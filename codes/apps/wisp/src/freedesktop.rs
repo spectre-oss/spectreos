@@ -653,6 +653,10 @@ impl DesktopRegistry {
                 "deltachat.desktop",
                 "chat.delta.shiraz.desktop",
             ],
+            AppId::FDroid => &[
+                "org.fdroid.fdroid.shiraz.desktop",
+                "org.fdroid.fdroid.desktop",
+            ],
             _ => &[],
         };
         for cand in candidates {
@@ -1872,5 +1876,27 @@ Exec=fooview --gallery
             .find_by_wayland_app_id("net.osmand.plus.Shiraz")
             .expect("must match SDL_VIDEO_WAYLAND_WMCLASS");
         assert_eq!(matched.id, "net.osmand.plus.Shiraz.desktop");
+    }
+
+    #[test]
+    fn maps_builtin_fdroid_to_installed_shiraz_desktop_entry() {
+        let content = "[Desktop Entry]\nType=Application\nVersion=1.5\nName=F-Droid\nExec=shiraz-launch org.fdroid.fdroid\nIcon=org.fdroid.fdroid.Shiraz\nStartupWMClass=org.fdroid.fdroid.Shiraz\nX-Shiraz-Package=org.fdroid.fdroid\n";
+        let app = parse_desktop_entry(
+            "org.fdroid.fdroid.Shiraz.desktop",
+            Path::new("/home/user/.local/share/applications/org.fdroid.fdroid.Shiraz.desktop"),
+            content,
+            "",
+            &["Wisp".into()],
+        )
+        .expect("valid F-Droid Shiraz desktop entry");
+
+        let reg = DesktopRegistry {
+            apps: vec![app],
+            ..DesktopRegistry::default()
+        };
+        let matched = reg
+            .find_for_builtin(AppId::FDroid)
+            .expect("AppId::FDroid must map to org.fdroid.fdroid.Shiraz.desktop");
+        assert_eq!(matched.shiraz_package.as_deref(), Some("org.fdroid.fdroid"));
     }
 }

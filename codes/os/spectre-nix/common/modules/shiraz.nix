@@ -1,5 +1,5 @@
 # Shiraz Android APK compatibility subsystem integration for SpectreOS (Wisp + Freedesktop).
-{ config, lib, pkgs, shirazPackage ? null, ... }:
+{ config, lib, pkgs, shirazPackage ? null, shirazPreinstalledApks ? null, ... }:
 let
   cfg = config.spectre.shiraz;
   ldName =
@@ -115,6 +115,16 @@ let
     export SHIRAZ_CACHE_NATIVE_LIBS="''${SHIRAZ_CACHE_NATIVE_LIBS:-1}"
   '';
 
+  shirazCli = pkgs.writeShellScriptBin "shiraz" ''
+    set -eu
+    ${findShirazRoot}
+    if RUST_BIN="$(find_rust_bin shiraz-cli)"; then
+      exec_rust_bin "$RUST_BIN" "$@"
+    fi
+    echo "Missing Rust binary for Shiraz CLI in $ROOT" >&2
+    exit 1
+  '';
+
   shirazDaemon = pkgs.writeShellScriptBin "shiraz-daemon" ''
     set -eu
     ${findShirazRoot}
@@ -165,6 +175,43 @@ let
     exit 1
   '';
 
+  shirazPreinstallScript = lib.optionalString (shirazPreinstalledApks != null) (pkgs.writeShellScript "shiraz-preinstall-apks" ''
+    set -eu
+    export HOME="/home/spectre"
+    export XDG_DATA_HOME="''${XDG_DATA_HOME:-$HOME/.local/share}"
+    export XDG_CACHE_HOME="''${XDG_CACHE_HOME:-$HOME/.cache}"
+    export PATH="/run/current-system/sw/bin:${shirazInstallApk}/bin:${shirazLaunch}/bin:${shirazCtl}/bin:${pkgs.coreutils}/bin"
+
+    apk_dir="${shirazPreinstalledApks}/share/shiraz/preinstalled-apks"
+    manifest="$apk_dir/manifest.tsv"
+    marker_dir="$XDG_DATA_HOME/shiraz/preinstalled"
+    apps_dir="$XDG_DATA_HOME/applications"
+    mkdir -p "$marker_dir" "$apps_dir"
+
+    while IFS="$(printf '\t')" read -r pkg ver sha filename; do
+      [ -n "$pkg" ] || continue
+      marker="$marker_dir/$pkg.enrolled"
+      desktop="$apps_dir/$pkg.Shiraz.desktop"
+      if [ -f "$marker" ]; then
+        continue
+      fi
+      if [ -f "$desktop" ]; then
+        printf '%s %s existing\n' "$sha" "$ver" > "$marker"
+        continue
+      fi
+      apk_path="$apk_dir/$filename"
+      if [ ! -r "$apk_path" ]; then
+        echo "shiraz-preinstall-apks: missing bundled APK $apk_path" >&2
+        continue
+      fi
+      if shiraz-install-apk --no-aot "$apk_path"; then
+        printf '%s %s\n' "$sha" "$ver" > "$marker"
+      else
+        echo "shiraz-preinstall-apks: failed to enroll $pkg ($apk_path)" >&2
+      fi
+    done < "$manifest"
+  '');
+
   # Freedesktop Desktop Entry v1.5 + MIME Apps v1.0.1 association for `.apk` files.
   shirazMimePkg = pkgs.runCommand "spectreos-shiraz-freedesktop" {} ''
     mkdir -p "$out/share/applications"
@@ -202,6 +249,11 @@ in {
       default = "/opt/shiraz";
       description = "Default path to the Shiraz runtime tree on the device.";
     };
+    preinstallApks = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Automatically enroll bundled Komi Store and F-Droid APKs into Shiraz on boot.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -211,13 +263,14 @@ in {
 
     environment.systemPackages = [
       pkgs.bubblewrap
+      shirazCli
       shirazDaemon
       shirazLaunch
       shirazCtl
       shirazInstallApk
       shirazSandboxExec
       shirazMimePkg
-    ];
+    ] ++ lib.optional (shirazPreinstalledApks != null) shirazPreinstalledApks;
 
     # Populate the packaged Shiraz runtime tree at `${cfg.root}` (`/opt/shiraz`)
     # with read-only Nix store symlinks for immutable runtime assets and persistent
@@ -265,7 +318,22 @@ in {
           ${pkgs.coreutils}/bin/chown spectre:users "$wdir"
           ${pkgs.coreutils}/bin/chmod 0700 "$wdir"
         done
+        ${lib.optionalString (shirazPreinstalledApks != null) ''
+          ${pkgs.coreutils}/bin/ln -sfn "${shirazPreinstalledApks}/share/shiraz/preinstalled-apks" "$shiraz_root/preinstalled-apks"
+        ''}
       '';
+    };
+
+    systemd.services.shiraz-preinstall-apks = lib.mkIf (cfg.preinstallApks && shirazPreinstalledApks != null) {
+      description = "Enroll bundled Komi Store and F-Droid APKs into Shiraz";
+      wantedBy = [ "graphical.target" ];
+      after = [ "local-fs.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        User = "spectre";
+        Group = "users";
+        ExecStart = "${shirazPreinstallScript}";
+      };
     };
 
     # Optional systemd --user service (on-demand; Wisp's ShirazService manages start/stop
