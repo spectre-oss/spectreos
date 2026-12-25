@@ -229,6 +229,7 @@ pub struct GenerationInfo {
     pub label: String,
     pub store_path: String,
     pub current: bool,
+    pub next_boot: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -387,6 +388,10 @@ impl UpdaterPage {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CheckOutcome {
+    AlreadyStaged {
+        version: String,
+        toplevel: String,
+    },
     UpToDate {
         checked_at: String,
         note: Option<String>,

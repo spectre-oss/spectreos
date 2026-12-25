@@ -228,13 +228,13 @@ fn probe_linux_system() -> SystemProbe {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".into());
 
-    let current_toplevel = std::fs::read_link("/run/current-system")
+    let current_toplevel = std::fs::canonicalize("/run/current-system")
         .ok()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
     let is_nixos = !current_toplevel.is_empty() || Path::new("/etc/NIXOS").exists();
 
-    let generations = list_nixos_generations(&current_toplevel);
+    let generations = list_nixos_generations(Path::new("/nix/var/nix/profiles"), &current_toplevel);
     let current_generation = generations.iter().find(|g| g.current).map(|g| g.number);
 
     let apps = std::fs::read_to_string("/etc/spectreos/app-versions")
@@ -269,14 +269,13 @@ fn read_os_release_pretty() -> Option<String> {
     None
 }
 
-fn list_nixos_generations(current_toplevel: &str) -> Vec<GenerationInfo> {
-    let profile_dir = Path::new("/nix/var/nix/profiles");
+fn list_nixos_generations(profile_dir: &Path, current_toplevel: &str) -> Vec<GenerationInfo> {
     let Ok(entries) = std::fs::read_dir(profile_dir) else {
         return Vec::new();
     };
     let active_link = std::fs::read_link(profile_dir.join("system"))
         .ok()
-        .map(|p| p.to_string_lossy().to_string())
+        .and_then(|p| p.file_name().map(|name| name.to_string_lossy().into_owned()))
         .unwrap_or_default();
 
     let mut out = Vec::new();
@@ -292,12 +291,17 @@ fn list_nixos_generations(current_toplevel: &str) -> Vec<GenerationInfo> {
             continue;
         };
         let path = entry.path();
-        let store_path = std::fs::read_link(&path)
+        let store_path = std::fs::canonicalize(&path)
             .ok()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
-        let current = (!current_toplevel.is_empty() && store_path == current_toplevel)
-            || active_link == name;
+        // The system profile may already point at the next boot. It is a
+        // fallback only on systems without a running generation symlink.
+        let current = if current_toplevel.is_empty() {
+            active_link == name
+        } else {
+            store_path == current_toplevel
+        };
         let date_label = std::fs::symlink_metadata(&path)
             .and_then(|m| m.modified())
             .ok()
@@ -316,6 +320,7 @@ fn list_nixos_generations(current_toplevel: &str) -> Vec<GenerationInfo> {
             label,
             store_path,
             current,
+            next_boot: !current && active_link == name,
         });
     }
     out.sort_by_key(|a| std::cmp::Reverse(a.number));
@@ -389,26 +394,46 @@ fn check_channel_manifest(
             detail: Some(manifest.channel),
         },
         Ok(manifest) => {
-            if !current_toplevel.is_empty() && manifest.toplevel == current_toplevel {
-                CheckOutcome::UpToDate {
-                    checked_at,
-                    note: Some(format!("Running latest {}", manifest.version)),
-                }
-            } else {
-                CheckOutcome::UpdateAvailable {
-                    delta_hint: format!(
-                        "Signed Nix delta ({}) via cache.spectre.foo",
-                        manifest.short_hash()
-                    ),
-                    manifest,
-                    checked_at,
-                }
-            }
+            // Read both links for every check, including a recheck after an
+            // external install or a live activation while this app was open.
+            let running = std::fs::canonicalize("/run/current-system")
+                .unwrap_or_else(|_| PathBuf::from(current_toplevel));
+            let selected = std::fs::canonicalize("/nix/var/nix/profiles/system").ok();
+            classify_update(manifest, checked_at, &running, selected.as_deref())
         }
         Err(err) => CheckOutcome::Failed {
             message: "Invalid channel manifest received".into(),
             detail: Some(err),
         },
+    }
+}
+
+fn classify_update(
+    manifest: ChannelManifest,
+    checked_at: String,
+    running: &Path,
+    selected: Option<&Path>,
+) -> CheckOutcome {
+    let target = Path::new(&manifest.toplevel);
+    if running == target {
+        CheckOutcome::UpToDate {
+            checked_at,
+            note: Some(format!("Running latest {}", manifest.version)),
+        }
+    } else if selected == Some(target) {
+        CheckOutcome::AlreadyStaged {
+            version: manifest.version,
+            toplevel: manifest.toplevel,
+        }
+    } else {
+        CheckOutcome::UpdateAvailable {
+            delta_hint: format!(
+                "Signed Nix delta ({}) via cache.spectre.foo",
+                manifest.short_hash()
+            ),
+            manifest,
+            checked_at,
+        }
     }
 }
 
@@ -489,6 +514,10 @@ fn install_update(
     let _ = tx.send(WorkerEvent::InstallFinished {
         request_id,
         result: Ok((manifest.version.clone(), manifest.toplevel.clone())),
+    });
+    let _ = tx.send(WorkerEvent::SystemProbed {
+        probe: probe_linux_system(),
+        loaded_prefs: None,
     });
 }
 
@@ -765,6 +794,67 @@ fn format_unix_date(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn profiles_distinguish_running_and_next_boot_offline() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let profiles = std::env::temp_dir().join(format!(
+            "updater-profiles-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&profiles).unwrap();
+        for (number, target) in [(1, "older"), (2, "latest")] {
+            fs::create_dir(profiles.join(target)).unwrap();
+            symlink(target, profiles.join(format!("system-{number}-link"))).unwrap();
+        }
+        symlink("system-2-link", profiles.join("system")).unwrap();
+        let generations = |running: &str| {
+            let path = fs::canonicalize(profiles.join(running)).unwrap();
+            list_nixos_generations(&profiles, path.to_str().unwrap())
+                .into_iter()
+                .map(|g| (g.number, g.current, g.next_boot))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(generations("older"), [(2, false, true), (1, true, false)]);
+        assert_eq!(generations("latest"), [(2, true, false), (1, false, false)]);
+        fs::remove_dir_all(&profiles).unwrap();
+    }
+
+    #[test]
+    fn a_selected_generation_is_not_another_download() {
+        let target = "/nix/store/00000000000000000000000000000001-nixos-system-f1";
+        let previous = Path::new("/nix/store/00000000000000000000000000000000-nixos-system-f1");
+        let check = |running: &Path, selected: Option<&Path>| {
+            let manifest = ChannelManifest {
+                channel: "f1-stable".into(),
+                app: "spectre-f1".into(),
+                version: "1.2.3".into(),
+                arch: "aarch64-linux".into(),
+                toplevel: target.into(),
+                root_store_hash: "00000000000000000000000000000001".into(),
+                cache_url: crate::model::DEFAULT_CACHE_URL.into(),
+                updated_at: 1,
+                updated_at_iso: String::new(),
+            };
+            classify_update(manifest, "now".into(), running, selected)
+        };
+        let latest = Path::new(target);
+        assert!(matches!(check(previous, None), CheckOutcome::UpdateAvailable { .. }));
+        assert!(matches!(check(previous, Some(previous)), CheckOutcome::UpdateAvailable { .. }));
+        assert!(matches!(
+            check(previous, Some(latest)),
+            CheckOutcome::AlreadyStaged { version, toplevel } if version == "1.2.3" && toplevel == target
+        ));
+        assert!(matches!(check(latest, Some(latest)), CheckOutcome::UpToDate { .. }));
+        assert!(matches!(check(latest, None), CheckOutcome::UpToDate { .. }));
+    }
 
     #[test]
     fn detects_trusted_cache_key_and_url_in_nix_conf() {

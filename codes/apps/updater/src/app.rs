@@ -221,6 +221,13 @@ impl UpdaterApp {
                 }
                 self.active_check_id = None;
                 match outcome {
+                    CheckOutcome::AlreadyStaged { version, toplevel } => {
+                        self.phase = UpdatePhase::RebootRequired {
+                            target_version: version,
+                            toplevel,
+                        };
+                        UpdaterAction::None
+                    }
                     CheckOutcome::UpToDate { checked_at, note } => {
                         self.phase = UpdatePhase::UpToDate { checked_at, note };
                         UpdaterAction::None
@@ -318,10 +325,6 @@ impl UpdaterApp {
                 self.pending_rollback_confirm = None;
                 match result {
                     Ok(()) => {
-                        for g in &mut self.system.generations {
-                            g.current = g.number == generation;
-                        }
-                        self.system.current_generation = Some(generation);
                         self.phase = UpdatePhase::RebootRequired {
                             target_version: format!("Generation #{generation}"),
                             toplevel: self
@@ -337,7 +340,7 @@ impl UpdaterApp {
                             now,
                         );
                         UpdaterAction::Notify {
-                            title: format!("Rolled back to generation #{generation}"),
+                            title: format!("Generation #{generation} selected for next boot"),
                             body: "Restart your device to boot the selected NixOS generation.".into(),
                         }
                     }
@@ -1364,8 +1367,16 @@ impl UpdaterApp {
                     };
                     f.paint_rect(card, 18.0, p.surface);
 
+                    let pending = match &self.phase {
+                        UpdatePhase::RebootRequired { toplevel, .. } if !toplevel.is_empty() => {
+                            *toplevel == g.store_path
+                        }
+                        _ => g.next_boot,
+                    };
                     let badge_text = if g.current {
                         format!("#{} · Current", g.number)
+                    } else if pending {
+                        format!("#{} · Next boot", g.number)
                     } else {
                         format!("#{} · {}", g.number, g.date_label)
                     };
@@ -1406,7 +1417,7 @@ impl UpdaterApp {
                         mono_style(11.0, 400, 0),
                     );
 
-                    if !g.current {
+                    if !g.current && !pending {
                         let confirming = self.pending_rollback_confirm == Some(g.number);
                         let btn_label = if confirming { "Confirm" } else { "Roll back" };
                         let btn = Rect {
@@ -2008,6 +2019,26 @@ mod tests {
             2.5,
         );
         assert_eq!(app.phase.slug(), "checking");
+    }
+
+    #[test]
+    fn reopened_staged_update_restores_restart_without_new_notification() {
+        let mut app = UpdaterApp::default();
+        let UpdaterAction::CheckForUpdates { request_id, .. } = app.trigger_check(1.0) else {
+            unreachable!()
+        };
+        let action = app.apply_event(
+            WorkerEvent::CheckFinished {
+                request_id,
+                outcome: CheckOutcome::AlreadyStaged {
+                    version: "1.2.3".into(),
+                    toplevel: "/nix/store/00000000000000000000000000000001-nixos-system-f1".into(),
+                },
+            },
+            2.0,
+        );
+        assert!(matches!(action, UpdaterAction::None));
+        assert_eq!(app.phase.slug(), "reboot_required");
     }
 
     #[test]

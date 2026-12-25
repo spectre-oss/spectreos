@@ -57,6 +57,7 @@ impl WasmDemoBackend {
                         "/nix/store/11111111111111111111111111111111-nixos-system-spectre-p4a-0.2.2"
                             .into(),
                     current: true,
+                    next_boot: false,
                 },
                 GenerationInfo {
                     number: 13,
@@ -66,6 +67,7 @@ impl WasmDemoBackend {
                         "/nix/store/22222222222222222222222222222222-nixos-system-spectre-p4a-0.2.1"
                             .into(),
                     current: false,
+                    next_boot: false,
                 },
                 GenerationInfo {
                     number: 12,
@@ -75,6 +77,7 @@ impl WasmDemoBackend {
                         "/nix/store/33333333333333333333333333333333-nixos-system-spectre-p4a-0.2.0"
                             .into(),
                     current: false,
+                    next_boot: false,
                 },
             ],
             apps: crate::model::demo_app_versions(),
