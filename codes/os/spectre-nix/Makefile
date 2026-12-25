@@ -178,6 +178,7 @@ test:
 	python3 tests/test_dist.py
 	python3 tests/test_release_install.py
 	python3 tests/test_usb_ssh.py
+	python3 tests/test_usb_uplink.py
 	python3 tests/test_uboot.py
 	python3 tests/test_phone_debug.py
 	bash -n scripts/flash.sh scripts/flash-pixel4a.sh scripts/pixel4a-debug.sh scripts/fetch.sh scripts/link-result.sh scripts/nix-cache.sh scripts/build-managed.sh scripts/stage-pixel4a-firmware.sh scripts/build-pixel4a.sh scripts/build-kernel.sh scripts/update-kernel-upstream.sh

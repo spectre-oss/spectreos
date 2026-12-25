@@ -31,11 +31,11 @@ class USBSSH(unittest.TestCase):
         }
         for name, body in mocks.items():
             p = self.bin / name
-            p.write_text('#!/bin/bash\n' + body + '\n')
+            p.write_text('#!/usr/bin/env bash\n' + body + '\n')
             p.chmod(0o755)
         source = (ROOT / 'devices/poco-f1/modules/usb-ssh-start.sh').read_text()
         source = source.replace('export PATH=/run/current-system/sw/bin:/run/wrappers/bin',
-                                f'export PATH={self.bin}:/usr/bin:/bin')
+                                f'export PATH={self.bin}:$PATH')
         source = source.replace('/run/spectre-usb-ssh', str(self.bin))
         source = source.replace('/var/lib/spectre-usb-ssh', str(self.root / 'state'))
         source = source.replace('@iptables@', str(self.bin / 'iptables'))

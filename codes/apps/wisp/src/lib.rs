@@ -489,6 +489,14 @@ enum AppTransition {
         start: f64,
         duration: f64,
     },
+    ClosingDesktop {
+        idx: usize,
+        from_rect: Rect,
+        from_rad: f32,
+        target_icon: Option<Rect>,
+        start: f64,
+        duration: f64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1105,6 +1113,7 @@ pub struct LauncherDemo<E: EmbeddedApps = NoopEmbeddedApps> {
     wayland_shade_frame: Option<Image>,
     wayland_launch_capture_attempted: bool,
     wayland_task_frames: std::collections::HashMap<String, Image>,
+    wayland_exit_frame: Option<(String, Image)>,
     pub(crate) host_commands: Vec<HostCommand>,
     pub(crate) pending_haptics: Vec<services::HapticEffect>,
     pub(crate) pending_touch_id_retry: bool,
@@ -1441,6 +1450,7 @@ impl<E: EmbeddedApps> Default for LauncherDemo<E> {
             wayland_shade_frame: None,
             wayland_launch_capture_attempted: false,
             wayland_task_frames: std::collections::HashMap::new(),
+            wayland_exit_frame: None,
             host_commands: Vec::new(),
             pending_haptics: Vec::new(),
             pending_touch_id_retry: false,
@@ -1870,7 +1880,15 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 .any(|s| s == app.package() || s == app.name())
     }
 
-    fn record_notif_history(&mut self, id: u32, app: &str, title: &str, body: &str, urgency: u8) {
+    fn record_notif_history(
+        &mut self,
+        id: u32,
+        app: &str,
+        title: &str,
+        body: &str,
+        urgency: u8,
+        persist: bool,
+    ) {
         if !self.sys.notification_history_enabled {
             return;
         }
@@ -1899,7 +1917,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 self.notif_history.truncate(80);
             }
         }
-        notifications::save_notification_history(&self.notif_history);
+        // The live entry stays current in memory. Persist the final update
+        // or dismissal instead of rewriting history on each progress tick.
+        if persist {
+            notifications::save_notification_history(&self.notif_history);
+        }
     }
 
     fn mark_history_dismissed(&mut self, id: u32) {
@@ -1960,6 +1982,19 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             None
         };
 
+        // A quiet replacement (for example a download progress update) edits
+        // the shade card. It must not restart its banner or wake the display.
+        // An escalation or an audible new message may still interrupt.
+        let quiet_update = incoming.replaces_id != 0
+            && incoming.urgency < 2
+            && (incoming.suppress_sound || incoming.urgency == 0)
+            && self.notifications.iter().any(|n| {
+                n.from_dbus
+                    && n.id == incoming.replaces_id
+                    && n.app == incoming.app_name
+                    && n.desktop_entry == incoming.desktop_entry
+                    && incoming.urgency <= n.urgency
+            });
         let silent = incoming.urgency == 0 || incoming.suppress_sound;
         let show_heads_up = !self.lockscreen.locked
             && self.shade_stage == 0
@@ -1986,7 +2021,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             .iter()
             .any(|(k, l)| k.eq_ignore_ascii_case("reply") || l.eq_ignore_ascii_case("reply"));
 
-        let item = NotificationItem {
+        let mut item = NotificationItem {
             id: incoming.id,
             app: incoming.app_name.clone(),
             title: incoming.summary.clone(),
@@ -2026,6 +2061,21 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 .iter_mut()
                 .find(|n| n.id == incoming.replaces_id)
         {
+            if quiet_update {
+                item.arrived_at = slot.arrived_at;
+                item.heads_up_until = slot
+                    .heads_up_until
+                    .filter(|&until| until > now && show_heads_up)
+                    .map(|until| expires_at.map_or(until, |expiry| expiry.min(until)));
+                item.expanded = slot.expanded;
+                item.expand_anim = slot.expand_anim;
+                item.controls_open = slot.controls_open;
+                item.controls_anim = slot.controls_anim;
+                item.swipe_anim = slot.swipe_anim;
+                item.dismiss_anim = slot.dismiss_anim;
+                item.dismissing = slot.dismissing;
+                item.snoozed = slot.snoozed;
+            }
             *slot = item;
         } else {
             self.notifications.retain(|n| n.id != incoming.id);
@@ -2039,10 +2089,14 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 &incoming.summary,
                 &incoming.body,
                 incoming.urgency,
+                !quiet_update || incoming.expire_timeout_ms != 0,
             );
         }
 
-        incoming.urgency >= 1 && self.sys.wake_screen_for_notifs && !self.sys.dnd_enabled
+        !quiet_update
+            && incoming.urgency >= 1
+            && self.sys.wake_screen_for_notifs
+            && !self.sys.dnd_enabled
     }
 
     fn resolve_notif_icon_spec(&mut self, spec: &str) -> Option<bhoo::Image> {
@@ -2216,7 +2270,16 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
 
     pub fn remove_wayland_task(&mut self, app: Option<AppId>, desktop_id: Option<&str>) {
         if let Some(id) = desktop_id {
-            self.wayland_task_frames.remove(id);
+            // Keep the last frame for just the exit transition. A new process
+            // must never see the previous window in its launch or task card.
+            if let Some(frame) = self.wayland_task_frames.remove(id)
+                && !self.lockscreen.locked
+                && let Some(idx) = self.desktop_registry.apps.iter().position(|d| d.id == id)
+                && (self.mode == ShellMode::FullscreenDesktop(idx)
+                    || matches!(self.app_transition, AppTransition::ClosingDesktop { idx: i, .. } if i == idx))
+            {
+                self.wayland_exit_frame = Some((id.to_owned(), frame));
+            }
         }
         if let Some(a) = app {
             self.wayland_task_frames.remove(a.package());
@@ -3413,7 +3476,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let id = self.next_notif_id;
         self.next_notif_id += 1;
         let show_hu = !self.lockscreen.locked && self.shade_stage == 0 && !self.sys.dnd_enabled;
-        self.record_notif_history(id, &app, &title, &body, 1);
+        self.record_notif_history(id, &app, &title, &body, 1, true);
         self.notifications.insert(
             0,
             NotificationItem {
@@ -3920,12 +3983,22 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         status_h: f32,
         nav_h: f32,
     ) -> Option<Rect> {
+        self.find_shortcut_rect(&HomeApp::Builtin(app), phone, status_h, nav_h)
+    }
+
+    fn find_shortcut_rect(
+        &self,
+        shortcut: &HomeApp,
+        phone: Rect,
+        status_h: f32,
+        nav_h: f32,
+    ) -> Option<Rect> {
         let dock_h = 84.0;
         let dock_y = phone.y + phone.height - nav_h - dock_h - 4.0;
         let dock_slots = self.visible_dock_slots();
         if let Some(i) = dock_slots
             .iter()
-            .position(|&index| self.home_dock[index] == Some(HomeApp::Builtin(app)))
+            .position(|&index| self.home_dock[index].as_ref() == Some(shortcut))
         {
             let d_cell_w = (phone.width - 16.0) / dock_slots.len().max(1) as f32;
             let d_icon = (d_cell_w * 0.72).clamp(44.0, 56.0);
@@ -3937,13 +4010,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 height: d_icon,
             });
         }
-        if !self.is_app_hidden(app)
+        if !matches!(shortcut, HomeApp::Builtin(app) if self.is_app_hidden(*app))
             && let Some((_, &(raw_c, raw_r, _))) =
                 self.home_icons
                     .iter()
                     .enumerate()
                     .find(|(index, (_, _, candidate))| {
-                        *candidate == HomeApp::Builtin(app)
+                        candidate == shortcut
                             && self.home_icon_pages[*index] == self.home_page
                     })
         {
@@ -4405,6 +4478,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             self.overview_entering_from_home = false;
             self.overview_vertical_settle = None;
         }
+        let closing_desktop = match self.mode {
+            ShellMode::FullscreenDesktop(idx) => Some(idx),
+            _ => None,
+        };
         let closing_app = match self.mode {
             ShellMode::Fullscreen(app) => Some(app),
             ShellMode::Split { top, .. } => Some(top),
@@ -4459,7 +4536,27 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.preview_transition_t = None;
 
         let scale = self.sys.anim_scale();
-        if let Some(app) = closing_app
+        if let Some(idx) = closing_desktop
+            && scale > 0.01
+            && let Some(entry) = self.desktop_registry.apps.get(idx)
+        {
+            let phone = self.last_phone_rect;
+            let (from_rect, from_rad) = from_override.unwrap_or((phone, 12.0));
+            let target_icon = self.find_shortcut_rect(
+                &HomeApp::Desktop(entry.id.clone()),
+                phone,
+                31.0,
+                self.nav_bar_height(),
+            );
+            self.app_transition = AppTransition::ClosingDesktop {
+                idx,
+                from_rect,
+                from_rad,
+                target_icon,
+                start: now,
+                duration: 0.34 * f64::from(scale),
+            };
+        } else if let Some(app) = closing_app
             && scale > 0.01
         {
             let phone = self.last_phone_rect;
@@ -4965,6 +5062,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             ShellAction::None => {}
             ShellAction::OpenApp(app) => self.open_app(app, now),
             ShellAction::JoinWifi(network, password) => {
+                if network.connected || self.sys.wifi_connecting.as_deref() == Some(&network.ssid) {
+                    return;
+                }
+                self.sys.wifi_connecting = Some(network.ssid.clone());
+                self.sys.wifi_error = None;
                 self.host_commands.push(HostCommand::JoinWifi(network, password))
             }
             ShellAction::ConnectBluetooth(address, connect) => self
@@ -7325,7 +7427,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.notifications
             .retain(|n| !(n.dismissing && n.dismiss_anim.value <= 0.005));
         self.finish_app_opening(now, reduced);
-        if matches!(self.app_transition, AppTransition::Closing { .. })
+        if matches!(self.app_transition, AppTransition::Closing { .. } | AppTransition::ClosingDesktop { .. })
             && (self.drawer_open
                 || (self.drawer_anim.value > 0.0
                     && matches!(self.gesture, ActiveGesture::DrawerScrub { .. })))
@@ -7348,7 +7450,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         .clamp(0.0, 1.0),
                 )
             }
-            AppTransition::Closing {
+            AppTransition::ClosingDesktop {
+                start, duration, ..
+            }
+            | AppTransition::Closing {
                 start, duration, ..
             } => {
                 let t = if let Some(pt) = self.preview_transition_t {
@@ -7367,6 +7472,11 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 }
             }
         };
+        if !matches!(self.app_transition, AppTransition::ClosingDesktop { .. })
+            || self.lockscreen.locked
+        {
+            self.wayland_exit_frame = None;
+        }
         if let Some(glide) = self.overview_glide
             && !matches!(self.gesture, ActiveGesture::OverviewHorizontal { .. })
         {
@@ -7440,7 +7550,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     1.0
                 }
             }
-            AppTransition::Closing {
+            AppTransition::ClosingDesktop {
+                start, duration, ..
+            }
+            | AppTransition::Closing {
                 start, duration, ..
             } => {
                 if duration > 0.0 {
@@ -7855,6 +7968,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                                         }
                                     }
                                 }
+                                AppTransition::ClosingDesktop {
+                                    idx, from_rect, from_rad, target_icon, ..
+                                } => self.render_desktop_close_transition(
+                                    f, idx, from_rect, from_rad, target_icon, raw_t, phone,
+                                    status_h, nav_h, now, gmail_text,
+                                ),
                                 AppTransition::Closing {
                                     app,
                                     from_rect,
@@ -8991,11 +9110,120 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
     }
 
-    /// Android 13 Return-to-Icon Close Animation matching `strip-02-close-contacts.png`!
-    /// Window shrinks straight into its exact Home/Dock icon (`ex = emphasized_decelerate`,
-    /// `ey = cubic_bezier(0.06, 0.62, 0.14, 1.0)`), morphing corners `from_rad -> circle` by `+233ms`,
-    /// live app fading completely out (`0.12..0.46`) BEFORE circular clip, real icon glyph fading in
-    /// (`0.22..0.52`) inside the lavender/icon disc, with subtle elastic settle (`1.04 -> 1.00`)!
+    fn returning_desktop_icon(&self, shortcut: &HomeApp) -> bool {
+        let AppTransition::ClosingDesktop {
+            idx,
+            target_icon: Some(_),
+            ..
+        } = self.app_transition
+        else {
+            return false;
+        };
+        matches!(shortcut, HomeApp::Desktop(id)
+            if self.desktop_registry.apps.get(idx).is_some_and(|entry| &entry.id == id))
+    }
+
+    // Keep a single texture throughout the handoff from the navigation
+    // gesture to Home. Minimized clients can stop submitting buffers.
+    #[allow(clippy::too_many_arguments)]
+    fn render_desktop_close_transition(
+        &mut self,
+        f: &mut Frame<'_>,
+        idx: usize,
+        from: Rect,
+        from_rad: f32,
+        target_icon: Option<Rect>,
+        t: f32,
+        phone: Rect,
+        status_h: f32,
+        nav_h: f32,
+        now: f64,
+        gmail_text: &mut String,
+    ) {
+        let p = self.sys.palette();
+        let progress = cubic_bezier(0.18, 0.0, 0.30, 1.0, t);
+        let zoom = lerp(1.05, 1.0, progress);
+        f.push_transform(
+            [phone.x + phone.width * 0.5, phone.y + phone.height * 0.5],
+            [0.0, 0.0],
+            [zoom, zoom],
+            0.0,
+        );
+        self.render_home_layer(f, phone, status_h, nav_h, None, now, gmail_text, None);
+        f.pop_transform();
+        let Some(entry) = self.desktop_registry.apps.get(idx) else {
+            return;
+        };
+        let shortcut = HomeApp::Desktop(entry.id.clone());
+        let dest = target_icon.unwrap_or_else(|| {
+            // Drawer-only apps have no workspace slot. Return toward the
+            // drawer handle and fade out above the dock.
+            let (cols, _) = self.sys.grid_dims();
+            let size = ((phone.width - 16.0) / cols.max(1) as f32 * 0.72).clamp(44.0, 56.0);
+            Rect {
+                x: phone.x + (phone.width - size) * 0.5,
+                y: phone.y + phone.height - nav_h - 88.0 - size * 0.5,
+                width: size,
+                height: size,
+            }
+        });
+        let cur = lerp_rect(from, dest, progress, progress);
+        let radius = lerp(from_rad, dest.width.min(dest.height) * 0.5, progress);
+        let docked = target_icon.is_some();
+        let alpha = if docked {
+            1.0
+        } else {
+            1.0 - smoothstep(0.60, 1.0, t)
+        };
+        let image = self
+            .wayland_task_frame(TaskEntry::Desktop(idx))
+            .or_else(|| {
+                self.wayland_exit_frame
+                    .as_ref()
+                    .and_then(|(id, frame)| (id == &entry.id).then_some(frame))
+            });
+        let icon_mix = if image.is_some() {
+            smoothstep(0.40, 0.78, t)
+        } else {
+            1.0
+        };
+        let window_alpha = (1.0 - icon_mix) * alpha;
+        if window_alpha > 0.001
+            && let Some(image) = image
+        {
+            f.paint_tinted_image(
+                cur,
+                image,
+                ImageFit::Cover,
+                radius,
+                Color(255, 255, 255, 255).opacity(window_alpha),
+            );
+        } else if image.is_none() && t < 0.75 {
+            f.paint_rect(
+                cur,
+                radius,
+                p.settings_bg.opacity(1.0 - smoothstep(0.35, 0.75, t)),
+            );
+        }
+        if icon_mix * alpha > 0.001 {
+            let size = cur.width.min(cur.height).min(dest.width * 1.65);
+            let icon = Rect {
+                x: cur.x + (cur.width - size) * 0.5,
+                y: cur.y + (cur.height - size) * 0.5,
+                width: size,
+                height: size,
+            };
+            if icon_mix * alpha < 0.999 {
+                f.push_layer(icon, icon_mix * alpha);
+            }
+            self.paint_home_shortcut(f, icon, &shortcut, &p);
+            if icon_mix * alpha < 0.999 {
+                f.pop_layer();
+            }
+        }
+    }
+
+    /// Return the app to its home or dock slot as the window fades into the icon.
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn render_app_close_transition(
@@ -10340,7 +10568,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             _ => None,
                         };
                         let name = self.home_shortcut_name(app).to_owned();
-                        let icon_hidden = builtin.is_some() && hidden_app == builtin;
+                        let icon_hidden = (builtin.is_some() && hidden_app == builtin)
+                            || self.returning_desktop_icon(app);
                         let icon_page = pages_snapshot.get(ws_idx).copied().unwrap_or(0);
                         let page_dx = (icon_page as f32 - page_f) * phone.width;
                         let c = raw_c.min(cols.saturating_sub(1));
@@ -10598,7 +10827,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     let drawn_ir = ir.inset(if resp.pressed { 2.5 } else { 0.0 });
                     if landing.is_some_and(|landing| landing.slot == HomeLandingSlot::Dock(i)) {
                         landing_target = Some((app.clone(), to_screen(ir)));
-                    } else if !matches!(app, HomeApp::Builtin(app) if hidden_app == Some(app)) {
+                    } else if !matches!(app, HomeApp::Builtin(app) if hidden_app == Some(app))
+                        && !self.returning_desktop_icon(&app)
+                    {
                         self.paint_home_shortcut(f, drawn_ir, &app, &p);
                     }
                     if resp.clicked {

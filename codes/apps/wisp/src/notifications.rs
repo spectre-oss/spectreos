@@ -973,10 +973,7 @@ mod dbus_server {
                 app_name
             };
 
-            tracing::info!(
-                "Freedesktop Notify id={id} replaces={replaces_id} app='{app_label}' urgency={urgency} summary='{}'",
-                summary.chars().take(60).collect::<String>()
-            );
+            tracing::debug!("Freedesktop Notify id={id} replaces={replaces_id} urgency={urgency}");
 
             state
                 .events

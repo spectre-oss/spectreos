@@ -20,27 +20,58 @@ enum WifiCmd {
 
 pub struct NmcliWifiBackend {
     tx: Option<mpsc::Sender<WifiCmd>>,
-    latest: Arc<Mutex<Option<WifiStatus>>>,
+    updates: Arc<Mutex<WifiUpdates>>,
+}
+
+#[derive(Default)]
+struct WifiUpdates {
+    latest: Option<WifiStatus>,
+    pending: Option<String>,
+}
+
+impl WifiUpdates {
+    fn publish(&mut self, mut status: WifiStatus, finished: Option<String>) {
+        // A scan started before a tap can finish after it. Don't let that
+        // stale result re-enable Connect while the command is still queued.
+        if self.pending == finished {
+            self.pending = None;
+        }
+        if self.pending.is_some() {
+            status.connecting.clone_from(&self.pending);
+        }
+        self.latest = Some(status);
+    }
 }
 
 impl NmcliWifiBackend {
     pub fn start() -> Self {
-        let latest = Arc::new(Mutex::new(None));
+        let updates = Arc::new(Mutex::new(WifiUpdates::default()));
         let Some(nmcli) = find_in_path("nmcli") else {
-            return Self { tx: None, latest };
+            return Self { tx: None, updates };
         };
         let (tx, rx) = mpsc::channel();
-        let status = Arc::clone(&latest);
+        let status = Arc::clone(&updates);
         std::thread::spawn(move || {
             let mut error = None;
+            let mut finished = None;
+            let mut failed_join = None;
             let mut rescan = "no";
             loop {
                 // Publish NetworkManager's cache first, including after a join.
                 // A fresh scan can block for several seconds.
                 let mut snapshot = query_nmcli(&nmcli, rescan);
                 rescan = "no";
+                let active = snapshot.ssid.clone();
+                if finished.is_some() {
+                    failed_join = error.as_ref().and(finished.clone());
+                }
+                // Autoconnect can succeed after nmcli's own wait expires.
+                if snapshot.connected && failed_join.as_ref() == active.as_ref() {
+                    failed_join = None;
+                    error = None;
+                }
                 snapshot.error.clone_from(&error);
-                *status.lock().unwrap() = Some(snapshot);
+                status.lock().unwrap().publish(snapshot, finished.take());
                 let (args, message): (Vec<String>, _) =
                     match rx.recv_timeout(Duration::from_secs(4)) {
                         Ok(WifiCmd::SetEnabled(on)) => (
@@ -60,12 +91,24 @@ impl NmcliWifiBackend {
                             "Could not change cellular radio",
                         ),
                         Ok(WifiCmd::Join(network, Some(password))) => {
+                            finished = Some(network.ssid.clone());
                             error = join_with_password(&nmcli, &network, password)
                                 .err()
-                                .map(|_| "Could not connect. Check the Wi-Fi password and try again.".to_owned());
+                                .map(|_| "Could not connect. Check the signal and network settings.".to_owned());
                             continue;
                         }
                         Ok(WifiCmd::Join(network, None)) => {
+                            finished = Some(network.ssid.clone());
+                            // Re-activating an already active profile disconnects
+                            // the radio. NM may have autoconnected since the tap.
+                            if network.profile.as_deref().map_or_else(
+                                || active.as_ref() == Some(&network.ssid),
+                                |id| profile_in_use(&nmcli, id),
+                            )
+                            {
+                                error = None;
+                                continue;
+                            }
                             let mut args = vec!["--wait".into(), "30".into()];
                             let mut join = match network.profile {
                                 Some(uuid) => {
@@ -95,18 +138,36 @@ impl NmcliWifiBackend {
         });
         Self {
             tx: Some(tx),
-            latest,
+            updates,
         }
     }
 
     fn send(&self, command: WifiCmd) {
-        if let Some(tx) = &self.tx {
-            if let Ok(mut latest) = self.latest.lock() {
-                *latest = None;
+        let Some(tx) = &self.tx else { return };
+        let mut updates = self.updates.lock().unwrap();
+        if let WifiCmd::Join(network, _) = &command {
+            if network.connected || updates.pending.as_ref() == Some(&network.ssid) {
+                return;
             }
-            let _ = tx.send(command);
+            updates.pending = Some(network.ssid.clone());
+        }
+        updates.latest = None;
+        if tx.send(command).is_err() {
+            updates.pending = None;
         }
     }
+}
+
+fn profile_in_use(nmcli: &Path, uuid: &str) -> bool {
+    run_cmd_capture(
+        nmcli,
+        &["-t", "-f", "UUID,STATE", "connection", "show", "--active"],
+    )
+    .is_some_and(|rows| {
+        rows.lines().any(|row| {
+            matches!(row.split_once(':'), Some((id, "activated" | "activating")) if id == uuid)
+        })
+    })
 }
 
 // nmcli reads the secret from a private pipe. Keep its interactive output out of the journal.
@@ -156,13 +217,13 @@ fn fields(line: &str) -> Vec<String> {
 // class, using the active or preferred profile when an SSID has duplicates.
 type Profiles = BTreeMap<(String, bool), String>;
 
-fn saved_profiles(nmcli: &Path) -> Profiles {
+fn saved_profiles(nmcli: &Path) -> (Profiles, Option<String>) {
     let rows = run_cmd_capture(
         nmcli,
         &[
             "-t",
             "-f",
-            "UUID,TYPE,ACTIVE,AUTOCONNECT,AUTOCONNECT-PRIORITY,TIMESTAMP",
+            "UUID,TYPE,STATE,AUTOCONNECT,AUTOCONNECT-PRIORITY,TIMESTAMP",
             "connection",
             "show",
         ],
@@ -171,22 +232,22 @@ fn saved_profiles(nmcli: &Path) -> Profiles {
     let mut ranked: Vec<_> = rows
         .lines()
         .filter_map(|line| {
-            let [uuid, kind, active, auto, priority, last_used]: [&str; 6] =
+            let [uuid, kind, state, auto, priority, last_used]: [&str; 6] =
                 line.split(':').collect::<Vec<_>>().try_into().ok()?;
             if !matches!(kind, "802-11-wireless" | "wifi") {
                 return None;
             }
             let rank = (
-                active == "yes",
+                matches!(state, "activated" | "activating"),
                 auto == "yes",
                 priority.parse::<i32>().unwrap_or(0),
                 last_used.parse::<u64>().unwrap_or(0),
             );
-            Some((rank, uuid))
+            Some((rank, uuid, state))
         })
         .collect();
     if ranked.is_empty() {
-        return Profiles::new();
+        return (Profiles::new(), None);
     }
     // One batched query, restricted to non-secret settings. Insert the most
     // preferred UUID last, independent of the order of the detail records.
@@ -200,7 +261,7 @@ fn saved_profiles(nmcli: &Path) -> Profiles {
         "connection",
         "show",
     ];
-    for &(_, uuid) in &ranked {
+    for &(_, uuid, _) in &ranked {
         args.extend(["uuid", uuid]);
     }
     let details = run_cmd_capture(nmcli, &args).unwrap_or_default();
@@ -226,10 +287,17 @@ fn saved_profiles(nmcli: &Path) -> Profiles {
             by_uuid.insert(uuid, (ssid, secured));
         }
     }
-    ranked
+    let connecting = ranked.iter().find_map(|&(_, uuid, state)| {
+        if state != "activating" {
+            return None;
+        }
+        by_uuid.get(uuid).map(|(ssid, _)| ssid.clone())
+    });
+    let profiles = ranked
         .into_iter()
-        .filter_map(|(_, uuid)| by_uuid.remove(uuid).map(|key| (key, uuid.to_owned())))
-        .collect()
+        .filter_map(|(_, uuid, _)| by_uuid.remove(uuid).map(|key| (key, uuid.to_owned())))
+        .collect();
+    (profiles, connecting)
 }
 
 fn networks(scan: &str, profiles: &Profiles) -> Vec<WifiNetwork> {
@@ -296,12 +364,14 @@ fn query_nmcli(nmcli: &Path, rescan: &str) -> WifiStatus {
         ],
     )
     .unwrap_or_default();
-    let networks = networks(&scan, &saved_profiles(nmcli));
+    let (profiles, connecting) = saved_profiles(nmcli);
+    let networks = networks(&scan, &profiles);
     let active = networks.iter().find(|network| network.connected);
     WifiStatus {
         available,
         enabled,
         connected: active.is_some(),
+        connecting,
         ssid: active.map(|network| network.ssid.clone()),
         signal: active.map_or(0, |network| network.signal),
         networks,
@@ -311,7 +381,7 @@ fn query_nmcli(nmcli: &Path, rescan: &str) -> WifiStatus {
 
 impl WifiBackend for NmcliWifiBackend {
     fn poll(&mut self) -> Option<WifiStatus> {
-        self.latest.lock().ok()?.take()
+        self.updates.lock().ok()?.latest.take()
     }
     fn set_enabled(&mut self, on: bool) {
         self.send(WifiCmd::SetEnabled(on));
@@ -327,6 +397,40 @@ impl WifiBackend for NmcliWifiBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_join_does_not_restart_an_association() {
+        let (tx, rx) = mpsc::channel();
+        let updates = Arc::new(Mutex::new(WifiUpdates::default()));
+        let mut backend = NmcliWifiBackend {
+            tx: Some(tx),
+            updates: Arc::clone(&updates),
+        };
+        let mut network = networks(" :Test AP:50:WPA2", &Profiles::new()).remove(0);
+        backend.join(network.clone(), None);
+        updates.lock().unwrap().publish(WifiStatus::default(), None);
+        assert_eq!(
+            backend.poll().unwrap().connecting.as_deref(),
+            Some("Test AP")
+        );
+        backend.join(network.clone(), None);
+        assert_eq!(rx.try_iter().count(), 1);
+        // A failed attempt can be retried after the worker finishes.
+        updates
+            .lock()
+            .unwrap()
+            .publish(WifiStatus::default(), Some(network.ssid.clone()));
+        assert!(backend.poll().unwrap().connecting.is_none());
+        backend.join(network.clone(), None);
+        assert_eq!(rx.try_iter().count(), 1);
+        updates
+            .lock()
+            .unwrap()
+            .publish(WifiStatus::default(), Some(network.ssid.clone()));
+        network.connected = true;
+        backend.join(network, None);
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     #[ignore = "requires an active NetworkManager Wi-Fi connection"]
@@ -386,8 +490,10 @@ esac
         fs::write(&nmcli, r#"#!/bin/sh
 set -eu
 case "$*" in
-    *"UUID,TYPE,ACTIVE,AUTOCONNECT,AUTOCONNECT-PRIORITY,TIMESTAMP connection show")
-        printf '%s\n' 'active:wifi:yes:yes:10:500' 'stale:wifi:no:no:20:0' 'other:ethernet:no:yes:0:0' ;;
+    *"UUID,TYPE,STATE,AUTOCONNECT,AUTOCONNECT-PRIORITY,TIMESTAMP connection show")
+        printf '%s\n' 'active:wifi:activating:yes:10:500' 'stale:wifi::no:20:0' 'other:ethernet::yes:0:0' ;;
+    *"UUID,STATE connection show --active")
+        printf '%s\n' 'active:activating' 'working:activated' 'old:deactivating' ;;
     *"connection show uuid stale uuid active")
         for id in active stale; do
             printf '%s\n' "connection.uuid:$id" '802-11-wireless.ssid:Lab\:East' \
@@ -397,7 +503,12 @@ case "$*" in
 esac
 "#).unwrap();
         fs::set_permissions(&nmcli, fs::Permissions::from_mode(0o700)).unwrap();
-        let profiles = saved_profiles(&nmcli);
+        let (profiles, connecting) = saved_profiles(&nmcli);
+        assert_eq!(connecting.as_deref(), Some("Lab:East"));
+        assert!(profile_in_use(&nmcli, "active"));
+        assert!(profile_in_use(&nmcli, "working"));
+        assert!(!profile_in_use(&nmcli, "old"));
+        assert!(!profile_in_use(&nmcli, "stale"));
         fs::remove_dir_all(dir).unwrap();
         let scan = " :Lab\\:East:70:WPA2\n :Lab\\:East:98:--\n :Cafe:90:--";
         let entries = networks(scan, &profiles);

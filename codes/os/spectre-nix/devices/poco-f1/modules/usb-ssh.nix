@@ -56,17 +56,9 @@ let
           ip addr replace 172.16.42.1/24 dev usb0 2>/dev/null || true
         }
       fi
-      if ip -4 addr show dev usb0 2>/dev/null | grep -q '172\.16\.42\.1/'; then
-        if ! ip -4 route show default | grep -q 'via 172\.16\.42\.2 dev usb0'; then
-          ip route add default via 172.16.42.2 dev usb0 metric 600 2>/dev/null || true
-        fi
-      fi
     fi
-    # 3. Ensure fallback DNS when using USB uplink
-    if ! grep -qE '^[[:space:]]*nameserver[[:space:]]+[0-9]' /etc/resolv.conf 2>/dev/null; then
-      rm -f /etc/resolv.conf 2>/dev/null || true
-      printf "nameserver 1.1.1.1\nnameserver 8.8.8.8\n" > /etc/resolv.conf 2>/dev/null || true
-    fi
+    # 3. Publish only a live, lower-priority fallback through the system resolver.
+    ${builtins.readFile ./usb-uplink-network.sh}
     # 4. Keep SSH port 22 open on usb0 and tailscale0 across firewall reloads
     if command -v iptables >/dev/null 2>&1; then
       for iface in tailscale0 usb0; do
@@ -133,7 +125,7 @@ in {
   networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ 22 ];
   networking.firewall.trustedInterfaces = [ "tailscale0" ];
 
-  # Persistent USB uplink fallback route (metric 600 so Wi-Fi always takes priority)
+  # Keep a USB recovery link available without competing with Wi-Fi.
   # and Tailscale SSH firewall continuity when using USB internet sharing.
   systemd.services.poco-usb-uplink = {
     description = "Poco F1 USB uplink route, DNS fallback, and Tailscale SSH firewall rule";

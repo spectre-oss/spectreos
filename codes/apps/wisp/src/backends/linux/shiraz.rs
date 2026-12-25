@@ -11,13 +11,56 @@ use spectre_settings::{
     ShirazRuntimeInfo, detect_shiraz_root, load_shiraz_runtime_info, xdg_config_home,
     xdg_runtime_dir,
 };
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
+
+#[derive(Debug, PartialEq, Eq)]
+enum LaunchDispatch {
+    Unavailable,
+    Confirmed,
+    Rejected,
+    Unconfirmed,
+}
+
+// A late reply does not mean the launch failed. Replaying a request could
+// make the daemon stop the new process while its first frame is loading.
+fn dispatch_launch(
+    connection: std::io::Result<UnixStream>,
+    payload: &str,
+    timeout: Duration,
+) -> LaunchDispatch {
+    let Ok(mut stream) = connection else {
+        return LaunchDispatch::Unavailable;
+    };
+    if stream.set_read_timeout(Some(timeout)).is_err()
+        || stream
+            .set_write_timeout(Some(Duration::from_millis(500)))
+            .is_err()
+    {
+        return LaunchDispatch::Unavailable;
+    }
+    if writeln!(stream, "{payload}").is_err() {
+        return LaunchDispatch::Unconfirmed;
+    }
+    let mut reply = String::new();
+    if BufReader::new(stream.take(8192))
+        .read_line(&mut reply)
+        .is_err()
+        || !reply.ends_with('\n')
+    {
+        return LaunchDispatch::Unconfirmed;
+    }
+    match crate::services::fingerprint::json_get_bool(&reply, "ok") {
+        Some(true) => LaunchDispatch::Confirmed,
+        Some(false) => LaunchDispatch::Rejected,
+        None => LaunchDispatch::Unconfirmed,
+    }
+}
 
 pub struct LinuxShirazBackend {
     shiraz_root: Option<PathBuf>,
@@ -338,9 +381,8 @@ impl ShirazBackend for LinuxShirazBackend {
     fn launch_package(&mut self, package: &str, width: u32, height: u32) -> Result<(), String> {
         self.width = width.max(120);
         self.height = height.max(120);
-        // Fast path: dispatch over Unix IPC on a short background thread so the 60 Hz compositor
-        // never stalls waiting for `HostSession.start()`, and give it a generous 3s timeout
-        // before ever falling back to `shiraz-launch` (prevents duplicate launches on ARM64!).
+        // Keep launch I/O off the compositor thread. Fall back only if the
+        // daemon could not receive the request.
         let sock = Self::control_sock_path();
         let pkg = package.to_string();
         let w = self.width;
@@ -354,30 +396,23 @@ impl ShirazBackend for LinuxShirazBackend {
             w,
             h
         );
-        if sock.as_ref().is_some_and(|p| p.exists()) {
+        if let Some(sock) = sock.filter(|p| p.exists()) {
             std::thread::spawn(move || {
-                let ipc_ok = sock.as_ref().is_some_and(|sock_path| {
-                    UnixStream::connect(sock_path)
-                        .and_then(|mut stream| {
-                            let _ = stream.set_read_timeout(Some(Duration::from_millis(3000)));
-                            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                            stream.write_all(payload.as_bytes())?;
-                            stream.write_all(b"\n")?;
-                            stream.flush()?;
-                            let mut reader = BufReader::new(stream);
-                            let mut reply = String::new();
-                            reader.read_line(&mut reply)?;
-                            Ok(reply.contains(r#""ok": true"#) || reply.contains(r#""ok":true"#))
-                        })
-                        .unwrap_or(false)
-                });
-                if ipc_ok {
-                    tracing::info!("Launched Shiraz Android app '{pkg}' via warm daemon");
-                    return;
+                match dispatch_launch(UnixStream::connect(sock), &payload, Duration::from_secs(3)) {
+                    LaunchDispatch::Confirmed => return,
+                    LaunchDispatch::Rejected => {
+                        tracing::warn!("Shiraz daemon rejected launch");
+                        return;
+                    }
+                    LaunchDispatch::Unconfirmed => {
+                        tracing::warn!(
+                            "Shiraz launch reply missing, leaving the request in flight"
+                        );
+                        return;
+                    }
+                    LaunchDispatch::Unavailable => {}
                 }
-                tracing::warn!(
-                    "Shiraz daemon IPC launch failed for '{pkg}', falling back to shiraz-launch"
-                );
+                tracing::warn!("Shiraz socket unavailable, falling back to shiraz-launch");
                 let mut cmd = if let Some(ref bin) = launch_bin {
                     let mut c = Command::new(bin);
                     c.arg(&pkg);
@@ -475,6 +510,37 @@ impl Drop for LinuxShirazBackend {
     fn drop(&mut self) {
         if self.child.is_some() {
             self.shutdown();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_daemon_can_fall_back_to_a_second_launch() {
+        let timeout = Duration::from_millis(40);
+        assert_eq!(
+            dispatch_launch(
+                Err(std::io::ErrorKind::ConnectionRefused.into()),
+                "{}",
+                timeout
+            ),
+            LaunchDispatch::Unavailable
+        );
+        for (response, expected) in [
+            ("{\"ok\":true}\n", LaunchDispatch::Confirmed),
+            ("{\"ok\": false}\n", LaunchDispatch::Rejected),
+            ("broken\n", LaunchDispatch::Unconfirmed),
+            ("", LaunchDispatch::Unconfirmed),
+        ] {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            server.write_all(response.as_bytes()).unwrap();
+            assert_eq!(dispatch_launch(Ok(client), "{}", timeout), expected);
+            let mut request = String::new();
+            server.read_to_string(&mut request).unwrap();
+            assert_eq!(request, "{}\n");
         }
     }
 }

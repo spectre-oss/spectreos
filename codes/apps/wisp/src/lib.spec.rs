@@ -540,6 +540,94 @@ fn fullscreen_wayland_shade_follows_the_swipe_over_the_app() {
 }
 
 #[test]
+fn desktop_return_uses_the_wayland_frame_and_honors_reduced_motion() {
+    let mut ui = Ui::default();
+    let mut demo = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
+    demo.sys.anim_scale_idx = SystemState::ANIMATION_SCALES
+        .iter()
+        .position(|&s| s == 1.0)
+        .unwrap();
+    let id = "org.example.Return.Shiraz.desktop";
+    let app = freedesktop::parse_desktop_entry(
+        id,
+        std::path::Path::new("/tmp/org.example.Return.Shiraz.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Return\nExec=shiraz-launch org.example.Return\n",
+        "",
+        &["Wisp".into()],
+    )
+    .unwrap();
+    let idx = demo.desktop_registry.apps.len();
+    demo.desktop_registry.apps.push(app);
+    demo.wayland_task_frames
+        .insert(id.into(), Image::rgba(3, 5, vec![255; 60]).unwrap());
+    let phone = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 411.0,
+        height: 846.0,
+    };
+    demo.last_phone_rect = phone;
+    demo.set_active_wayland_desktop(Some(id));
+    demo.go_home_now(1.0);
+    assert!(
+        matches!(demo.app_transition, AppTransition::ClosingDesktop {
+        target_icon: None, idx: app, .. } if app == idx)
+    );
+    let input = Input {
+        time: 1.1,
+        ..Input::default()
+    };
+    let commands = ui.frame(input, phone, 0.0, |f| {
+        demo.show(f, phone.width, phone.height, input, &mut String::new());
+    });
+    assert!(
+        commands
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCommand::Image { image, bounds, .. }
+        if image.width() == 3 && image.height() == 5 && bounds.width < phone.width))
+    );
+    step(
+        &mut ui,
+        &mut demo,
+        1.5,
+        None,
+        false,
+        false,
+        PointerKind::Touch,
+    );
+    assert!(matches!(demo.app_transition, AppTransition::None));
+    let shortcut = HomeApp::Desktop(id.into());
+    demo.home_dock[0] = Some(shortcut.clone());
+    demo.set_active_wayland_desktop(Some(id));
+    demo.go_home_with_rect(Some((phone.inset(24.0), 22.0)), 2.0);
+    assert!(demo.returning_desktop_icon(&shortcut));
+    assert!(
+        matches!(demo.app_transition, AppTransition::ClosingDesktop {
+        from_rect, target_icon: Some(_), .. } if from_rect == phone.inset(24.0))
+    );
+    demo.remove_wayland_task(None, Some(id));
+    assert!(!demo.wayland_task_frames.contains_key(id));
+    assert!(demo.wayland_exit_frame.is_some());
+    step(
+        &mut ui,
+        &mut demo,
+        2.4,
+        None,
+        false,
+        false,
+        PointerKind::Touch,
+    );
+    assert!(demo.wayland_exit_frame.is_none());
+    demo.sys.anim_scale_idx = SystemState::ANIMATION_SCALES
+        .iter()
+        .position(|&s| s == 0.0)
+        .unwrap();
+    demo.set_active_wayland_desktop(Some(id));
+    demo.go_home_now(2.5);
+    assert!(matches!(demo.app_transition, AppTransition::None));
+}
+
+#[test]
 fn wayland_activation_preserves_the_icon_launch_until_the_surface_is_ready() {
     let mut ui = Ui::default();
     let mut demo = LauncherDemo::<NoopEmbeddedApps>::default();
@@ -2178,6 +2266,63 @@ fn overview_variable_speed_gradual_deceleration_short_settles_back_fast_coasts_m
         step_px * 2.0,
         demo.overview_scroll
     );
+}
+
+#[test]
+fn quiet_download_updates_do_not_restart_the_banner_or_wake_the_screen() {
+    let mut demo = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
+    demo.set_native_compositor(true);
+    demo.lockscreen.unlock();
+    demo.sys.dnd_enabled = false;
+    demo.sys.wake_screen_for_notifs = true;
+    demo.sys.notification_history_enabled = false;
+    let progress = |replaces_id, percent, urgency| notifications::IncomingNotification {
+        id: 101,
+        replaces_id,
+        app_name: "Downloads".into(),
+        app_icon: String::new(),
+        summary: format!("Downloading ({percent}%)"),
+        body: String::new(),
+        actions: vec![],
+        urgency,
+        category: None,
+        desktop_entry: Some("example.Shiraz".into()),
+        resident: false,
+        transient: false,
+        suppress_sound: true,
+        image_data: None,
+        image_path: None,
+        icon_data: None,
+        expire_timeout_ms: 0,
+    };
+    assert!(demo.push_freedesktop_notification(progress(0, 0, 1), 1.0));
+    let until = demo.notifications[0].heads_up_until.unwrap();
+    demo.notifications[0].expanded = true;
+    assert!(!demo.push_freedesktop_notification(progress(101, 20, 1), 2.0));
+    assert_eq!(demo.notifications[0].heads_up_until, Some(until));
+    assert!(!demo.push_freedesktop_notification(progress(101, 80, 1), until + 0.1));
+    assert_eq!(demo.notifications.len(), 1);
+    assert!(demo.notifications[0].heads_up_until.is_none());
+    assert_eq!(demo.notifications[0].title, "Downloading (80%)");
+    assert!(demo.notifications[0].expanded);
+    demo.lockscreen.lock();
+    assert!(!demo.push_freedesktop_notification(progress(101, 90, 1), until + 0.2));
+    assert!(demo.push_freedesktop_notification(progress(101, 95, 2), until + 0.3));
+    demo.close_freedesktop_notification(101);
+    assert!(demo.notifications.is_empty());
+    demo.lockscreen.unlock();
+    assert!(!demo.push_freedesktop_notification(progress(0, 0, 0), 10.0));
+    for pct in 1..=100 {
+        assert!(!demo.push_freedesktop_notification(progress(101, pct, 0), 10.0 + f64::from(pct)));
+    }
+    assert_eq!(demo.notifications.len(), 1);
+    assert!(demo.notifications[0].heads_up_until.is_none());
+    let mut complete = progress(101, 100, 1);
+    complete.summary = "Download complete".into();
+    complete.expire_timeout_ms = -1;
+    assert!(demo.push_freedesktop_notification(complete, 111.0));
+    assert_eq!(demo.notifications.len(), 1);
+    assert!(demo.notifications[0].heads_up_until.is_some());
 }
 
 #[test]

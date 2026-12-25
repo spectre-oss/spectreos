@@ -17,6 +17,11 @@
   # scans the large .links directory once per file on the build path.
   nix.settings.auto-optimise-store = lib.mkForce false;
 
+  # Reserve Wi-Fi capacity for the shell, DNS and interactive apps during
+  # upgrades. Nix applies the rate per download, independently of build cores.
+  nix.settings.max-substitution-jobs = lib.mkDefault 1;
+  nix.settings.download-speed = lib.mkDefault 2048;
+
   # Let both clusters idle between frames and scale up under load.
   powerManagement.cpuFreqGovernor = "schedutil";
 
@@ -33,6 +38,9 @@
   spectre.wisp.extraEnv.WISP_DISPLAY_CORNER_RADIUS = "26";
   # Avoid continuous TEE verification while the phone is already unlocked.
   spectre.wisp.extraEnv.WISP_FINGERPRINT_PREWARM = "0";
+  # The Goodix TEE shares its secure monitor with the GPU. Permit a
+  # single check per lock-screen tap, including after a failed match.
+  spectre.wisp.extraEnv.WISP_FINGERPRINT_ON_DEMAND = "1";
 
   spectre.sensors.enable = true;
   spectre.phoneDebug.enable = true;

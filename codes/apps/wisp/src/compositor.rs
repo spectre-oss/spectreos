@@ -244,6 +244,7 @@ struct ManagedWaylandApp {
     pid: Option<u32>,
     window: Window,
     has_buffer: bool,
+    snapshot_current: bool,
 }
 
 /// Prefer the most recently mapped matching toplevel that has committed a real buffer,
@@ -390,6 +391,44 @@ mod wake_tests {
     use super::*;
 
     #[test]
+    fn client_flips_use_hardware_time_without_inventing_ui_animations() {
+        let mut perf = FramePerf::new(true);
+        for (sequence, ms) in [(1, 1000), (2, 1017), (4, 1050)] {
+            perf.on_vblank(
+                Some(DrmEventMetadata {
+                    time: DrmEventTime::Monotonic(Duration::from_millis(ms)),
+                    sequence,
+                }),
+                16.67,
+                0,
+            );
+        }
+        assert_eq!(perf.flips, 3);
+        assert_eq!(perf.flip_intervals_ms, [17.0, 33.0]);
+        assert_eq!(perf.continuous_frames, 0);
+        assert_eq!(perf.dropped_vblanks, 0);
+    }
+
+    #[test]
+    fn animation_flip_gap_counts_the_missed_deadline() {
+        let mut perf = FramePerf::new(true);
+        perf.inflight_was_continuous = true;
+        for (sequence, ms) in [(u32::MAX, 1000), (1, 1033)] {
+            perf.on_vblank(
+                Some(DrmEventMetadata {
+                    time: DrmEventTime::Monotonic(Duration::from_millis(ms)),
+                    sequence,
+                }),
+                16.67,
+                0,
+            );
+        }
+        assert_eq!(perf.vblank_samples_ms, [33.0]);
+        assert_eq!(perf.dropped_vblanks, 1);
+        assert_eq!(perf.missed_deadlines, 1);
+    }
+
+    #[test]
     fn skipped_wake_retries_once_per_interval_and_waits_for_in_flight_frames() {
         let start = Instant::now();
         let due = start + Duration::from_millis(200);
@@ -510,11 +549,14 @@ struct FramePerf {
     window_cpu_start_ms: f64,
     last_vblank_seq: Option<u32>,
     last_vblank_at: Option<Instant>,
+    last_flip_time: Option<Duration>,
     /// True once the previous VBlank already belonged to a continuous animation stream.
     in_continuous_stream: bool,
     /// True if the frame currently in-flight on the CRTC was scheduled directly from the previous VBlank.
     inflight_was_continuous: bool,
     frames: u32,
+    flips: u32,
+    flip_intervals_ms: Vec<f64>,
     continuous_frames: u32,
     dropped_vblanks: u32,
     missed_deadlines: u32,
@@ -544,9 +586,12 @@ impl FramePerf {
             window_cpu_start_ms: if enabled { process_cpu_ms() } else { 0.0 },
             last_vblank_seq: None,
             last_vblank_at: None,
+            last_flip_time: None,
             in_continuous_stream: false,
             inflight_was_continuous: false,
             frames: 0,
+            flips: 0,
+            flip_intervals_ms: Vec::with_capacity(128),
             continuous_frames: 0,
             dropped_vblanks: 0,
             missed_deadlines: 0,
@@ -576,9 +621,23 @@ impl FramePerf {
         gpu_mhz: u32,
     ) {
         let now = Instant::now();
-        if self.inflight_was_continuous && self.in_continuous_stream {
-            if let Some(prev) = self.last_vblank_at {
-                let dt_ms = prev.elapsed().as_secs_f64() * 1000.0;
+        // Use the display's timestamps, even if the event loop drained several
+        // callbacks together. Client-driven flips are independent of UI animation.
+        let flip_time = match metadata.map(|meta| meta.time) {
+            Some(DrmEventTime::Monotonic(t)) => Some(t),
+            _ => None,
+        };
+        if let Some(prev) = self.last_vblank_at {
+            let interval = flip_time
+                .zip(self.last_flip_time)
+                .and_then(|(next, last)| next.checked_sub(last))
+                .filter(|value| !value.is_zero())
+                .unwrap_or_else(|| now.saturating_duration_since(prev));
+            let dt_ms = interval.as_secs_f64() * 1000.0;
+            if self.flips > 0 {
+                self.flip_intervals_ms.push(dt_ms);
+            }
+            if self.inflight_was_continuous && self.in_continuous_stream {
                 self.continuous_frames += 1;
                 if self.enabled {
                     self.vblank_samples_ms.push(dt_ms);
@@ -617,31 +676,33 @@ impl FramePerf {
         }
         self.in_continuous_stream = self.inflight_was_continuous;
         self.last_vblank_at = Some(now);
-        if let Some(meta) = metadata {
-            self.last_vblank_seq = Some(meta.sequence);
-        }
+        self.last_flip_time = flip_time;
+        self.last_vblank_seq = metadata.map(|meta| meta.sequence);
+        self.flips += 1;
 
         if self.enabled && self.frames > 0 && self.window_start.elapsed() >= Duration::from_secs(1)
         {
             let elapsed = self.window_start.elapsed().as_secs_f64().max(0.001);
             let cpu_now_ms = process_cpu_ms();
             let cpu_delta_ms = (cpu_now_ms - self.window_cpu_start_ms).max(0.0);
-            let fps = self.frames as f64 / elapsed;
+            let fps = self.flips as f64 / elapsed;
             let n = self.frames as f64;
             let vb_avg = if self.continuous_frames > 0 {
                 self.vblank_sum_ms / self.continuous_frames as f64
             } else {
-                frame_period_ms
+                0.0
             };
-            let eff_fps = if vb_avg > 0.1 { 1000.0 / vb_avg } else { fps };
+            let eff_fps = if vb_avg > 0.1 { 1000.0 / vb_avg } else { 0.0 };
+            self.flip_intervals_ms.sort_by(f64::total_cmp);
+            let flip_p95 = percentile_sorted(&self.flip_intervals_ms, 0.95);
             self.vblank_samples_ms
                 .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             let p50 = percentile_sorted(&self.vblank_samples_ms, 0.50);
             let p95 = percentile_sorted(&self.vblank_samples_ms, 0.95);
             let p99 = percentile_sorted(&self.vblank_samples_ms, 0.99);
             tracing::info!(
-                "PERF anim_fps={eff_fps:.2} total_fps={fps:.1} frames={} missed={} dropped={} vblank={vb_avg:.2}ms(p50={p50:.2} p95={p95:.2} p99={p99:.2} max={:.2}ms budget={frame_period_ms:.2}ms) cpu={cpu_delta_ms:.1}ms({:.2}ms/f) ui={:.2}ms(max {:.2}ms) gl+drm={:.2}ms(max {:.2}ms) cmds={} quads={} flushes={} layers={} list(iter={} built={} meas={} hits={}) gpu={}MHz",
-                self.frames,
+                "PERF anim_fps={eff_fps:.2} total_fps={fps:.1} frames={} missed={} dropped={} vblank={vb_avg:.2}ms(p50={p50:.2} p95={p95:.2} p99={p99:.2} max={:.2}ms budget={frame_period_ms:.2}ms) cpu={cpu_delta_ms:.1}ms({:.2}ms/f) ui={:.2}ms(max {:.2}ms) gl+drm={:.2}ms(max {:.2}ms) cmds={} quads={} flushes={} layers={} list(iter={} built={} meas={} hits={}) gpu={}MHz flip_p95={flip_p95:.2}ms anim_samples={}",
+                self.flips,
                 self.missed_deadlines,
                 self.dropped_vblanks,
                 self.vblank_max_ms,
@@ -659,10 +720,13 @@ impl FramePerf {
                 self.list_rows_measured,
                 self.list_measure_hits,
                 gpu_mhz,
+                self.continuous_frames,
             );
             self.window_start = now;
             self.window_cpu_start_ms = cpu_now_ms;
             self.frames = 0;
+            self.flips = 0;
+            self.flip_intervals_ms.clear();
             self.continuous_frames = 0;
             self.dropped_vblanks = 0;
             self.missed_deadlines = 0;
@@ -867,6 +931,19 @@ impl CompositorHandler for WispCompositorState {
         let mut newly_buffered_idx: Option<usize> = None;
         for (idx, app) in self.wayland_apps.iter_mut().enumerate() {
             app.window.on_commit();
+            if app.snapshot_current {
+                let mut root = surface.clone();
+                while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+                    root = parent;
+                }
+                if app
+                    .window
+                    .toplevel()
+                    .is_some_and(|t| t.wl_surface() == &root)
+                {
+                    app.snapshot_current = false;
+                }
+            }
             let is_this_toplevel = app
                 .window
                 .toplevel()
@@ -1016,6 +1093,7 @@ impl XdgShellHandler for WispCompositorState {
             pid,
             window,
             has_buffer,
+            snapshot_current: false,
         });
         let idx = self.wayland_apps.len() - 1;
         self.active_wayland_idx = Some(idx);
@@ -1043,6 +1121,12 @@ impl XdgShellHandler for WispCompositorState {
                 .toplevel()
                 .is_some_and(|t| t.wl_surface().id() == target_id)
         }) {
+            if self.active_wayland_idx == Some(pos)
+                && self.shell.is_wayland_passthrough()
+                && self.shell.sys.anim_scale() > 0.01
+            {
+                self.save_active_wayland_frame();
+            }
             let removed = self.wayland_apps.remove(pos);
             self.space.unmap_elem(&removed.window);
             self.active_popup = None;
@@ -2850,9 +2934,7 @@ impl WispCompositorState {
         if self.input.touch.is_none() {
             if on_status_bar && self.shell.is_wayland_passthrough() {
                 self.capture_wayland_shade_frame();
-            } else if self.shell.sys.nav_mode == crate::NavMode::Gestural
-                && pos.y >= (logical_h - nav_touch_height) as f64
-                && self.shell.tasks.len() > 1
+            } else if pos.y >= (logical_h - nav_touch_height) as f64
                 && self.shell.is_wayland_passthrough()
             {
                 self.save_active_wayland_frame();
@@ -3042,10 +3124,15 @@ impl WispCompositorState {
     }
 
     fn save_active_wayland_frame(&mut self) {
+        let Some(idx) = self.active_wayland_idx else {
+            return;
+        };
+        // A navigation gesture and its MinimizeAll command can both request
+        // this frame. Only read back again after the client commits new content.
         let Some(app) = self
-            .active_wayland_idx
-            .and_then(|idx| self.wayland_apps.get(idx))
-            .filter(|app| app.has_buffer)
+            .wayland_apps
+            .get(idx)
+            .filter(|app| app.has_buffer && !app.snapshot_current)
         else {
             return;
         };
@@ -3054,6 +3141,10 @@ impl WispCompositorState {
         if (builtin.is_some() || desktop_id.is_some())
             && let Some(frame) = self.capture_wayland_window(&window)
         {
+            // Multiple toplevels can use one desktop entry and snapshot slot.
+            for (i, app) in self.wayland_apps.iter_mut().enumerate() {
+                app.snapshot_current = i == idx;
+            }
             if let Some(app) = builtin {
                 self.shell
                     .wayland_task_frames
@@ -3096,6 +3187,20 @@ impl WispCompositorState {
             .map(|app| app.window.clone())
         {
             self.shell.wayland_shade_frame = self.capture_wayland_window(&window);
+        }
+    }
+
+    fn recover_scanout(&mut self) {
+        if let Err(err) = self.drm_compositor.reset_state() {
+            tracing::warn!("DRM scanout reset failed: {err}");
+        }
+        self.waiting_for_vblank = false;
+        self.waiting_for_vblank_since = None;
+        // A recovery gap is not part of a continuous animation.
+        self.perf.in_continuous_stream = false;
+        self.perf.inflight_was_continuous = false;
+        if self.screen_on {
+            self.needs_render = true;
         }
     }
 
@@ -3467,9 +3572,7 @@ impl WispCompositorState {
                     };
                     if let Err(err) = self.drm_compositor.queue_frame(Some(frame)) {
                         tracing::warn!("drm queue_frame error: {err}");
-                        self.drm_compositor.reset_state();
-                        self.waiting_for_vblank = false;
-                        self.waiting_for_vblank_since = None;
+                        self.recover_scanout();
                     } else {
                         self.waiting_for_vblank = true;
                         self.waiting_for_vblank_since = Some(Instant::now());
@@ -3482,9 +3585,7 @@ impl WispCompositorState {
             }
             Err(err) => {
                 tracing::warn!("drm render_frame error: {err}");
-                self.drm_compositor.reset_state();
-                self.waiting_for_vblank = false;
-                self.waiting_for_vblank_since = None;
+                self.recover_scanout();
             }
         }
         let drm_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -3873,6 +3974,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     let bench_enabled = std::env::var("WISP_BENCH").as_deref() == Ok("1");
     let perf_enabled = bench_enabled || std::env::var("WISP_PERF").as_deref() == Ok("1");
+    let fingerprint_on_demand = std::env::var("WISP_FINGERPRINT_ON_DEMAND").as_deref() == Ok("1");
     if bench_enabled || std::env::var("WISP_UNLOCKED").as_deref() == Ok("1") {
         shell.lockscreen.locked = false;
     } else {
@@ -4048,15 +4150,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     loop_handle.insert_source(drm_notifier, |event, metadata, state| match event {
         DrmEvent::VBlank(_crtc) => {
-            let presented_wake = state
+            let submitted = state
                 .drm_compositor
                 .frame_submitted()
                 .ok()
                 .flatten()
-                .flatten()
-                .and_then(|frame| {
-                    frame.presented(*metadata, Duration::from_secs_f64(state.frame_period_s))
-                });
+                .flatten();
+            let completed = submitted.is_some();
+            let presented_wake = submitted.and_then(|frame| {
+                frame.presented(*metadata, Duration::from_secs_f64(state.frame_period_s))
+            });
             state.waiting_for_vblank = false;
             state.waiting_for_vblank_since = None;
             if state.screen_on
@@ -4076,7 +4179,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             // Reading the GPU frequency touches sysfs. Keep it off the normal
             // presentation path when no performance recording is requested.
-            if state.perf.enabled {
+            if state.perf.enabled && completed {
                 let gpu_mhz = state.hw.current_gpu_mhz();
                 state
                     .perf
@@ -4144,12 +4247,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         DrmEvent::Error(err) => {
             tracing::error!("DRM error (recovering scanout): {err}");
-            state.drm_compositor.reset_state();
-            state.waiting_for_vblank = false;
-            state.waiting_for_vblank_since = None;
-            if state.screen_on {
-                state.needs_render = true;
-            }
+            state.recover_scanout();
         }
     })?;
 
@@ -4298,7 +4396,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // VBlank backlight fallback, pre-warming, pending closes, GPU boost release, battery poll & auto-lock.
     loop_handle.insert_source(
         Timer::from_duration(Duration::from_millis(50)),
-        |_, _, state| {
+        move |_, _, state| {
             #[cfg(feature = "remote_control")]
             state.poll_remote_control();
 
@@ -4317,12 +4415,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 tracing::warn!(
                     "DRM VBlank watchdog timeout (>500ms); resetting compositor scanout"
                 );
-                state.drm_compositor.reset_state();
-                state.waiting_for_vblank = false;
-                state.waiting_for_vblank_since = None;
-                if state.screen_on {
-                    state.needs_render = true;
-                }
+                state.recover_scanout();
             }
 
             if state
@@ -4462,7 +4555,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // Poll platform-agnostic hardware connectors (always-on Touch ID even while screen OFF,
             // Notification/Charging LED, ALS, Wi-Fi, Bluetooth, Battery)
             let has_unread = state.shell.has_unread_notifications();
-            let pause_fp = state.shell.is_fingerprint_lab_foreground();
+            let pause_fp = state.shell.is_fingerprint_lab_foreground()
+                || (fingerprint_on_demand
+                    && (!state.screen_on || state.screen_off_transition.is_some()));
             let (hw_changed, hw_events) = state.hw.poll(
                 &mut state.shell.sys,
                 state.screen_on,

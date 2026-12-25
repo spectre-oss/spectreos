@@ -8,6 +8,8 @@ pub struct WifiStatus {
     pub available: bool,
     pub enabled: bool,
     pub connected: bool,
+    /// Either a join waiting on the worker or a NetworkManager activation.
+    pub connecting: Option<String>,
     pub ssid: Option<String>,
     /// Signal strength `0..=100` when connected.
     pub signal: u8,
@@ -66,6 +68,7 @@ impl WifiService {
         let prev_en = sys.wifi_enabled;
         let discovery_changed = sys.wifi_available != wifi.available
             || sys.wifi_networks != wifi.networks
+            || sys.wifi_connecting != wifi.connecting
             || sys.wifi_error != wifi.error;
         apply_wifi_status(sys, &wifi);
         self.last_enabled = Some(sys.wifi_enabled);
@@ -98,6 +101,7 @@ fn apply_wifi_status(sys: &mut SystemState, wifi: &WifiStatus) {
     sys.wifi_error.clone_from(&wifi.error);
     sys.wifi_enabled = wifi.enabled;
     sys.wifi_connected = wifi.connected;
+    sys.wifi_connecting.clone_from(&wifi.connecting);
     sys.wifi_signal = wifi.signal;
     if let Some(ref ssid) = wifi.ssid
         && !ssid.is_empty()
