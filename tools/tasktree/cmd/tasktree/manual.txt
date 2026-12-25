@@ -1,5 +1,20 @@
 TASKTREE MANUAL
 
+INTERACTIVE PYTHON
+  Run make install-python in the Tasktree source directory with Python
+  3.10 or newer. In python3, open an existing project and inspect it.
+
+    from tasktree import Tasktree
+    client = Tasktree()
+    project = client["sunfish"]
+    project.progress
+    project.current.info
+    project.next()
+
+  Use help(project) and help(project.current) to explore the operations.
+  Edits use the installed CLI and its usual notification and sharing settings.
+  The README includes installation, examples and a list of methods.
+
 USE TASKTREE THROUGHOUT THE WORKFLOW
   Track all project work in Tasktree, including the work an AI agent does.
   Use the tree before starting, while working, and when handing off. Every
@@ -37,6 +52,13 @@ PROJECT HANDOFF AND GUIDES
   its latest note, objectives and dependencies. Ready work and blockers
   precede the full guides and earlier project notes, newest first. Use
   resume or tree for the guide index and task hierarchy.
+
+  Use tasktree sunfish details --json for a structured snapshot. Fields
+  include current, done, total, project_state, project_description,
+  project_notes, project_attachments, guides and tasks. Each live task
+  includes its numeric id. Deleting a task leaves other IDs unchanged.
+  Progress excludes the root. The snapshot omits notification settings.
+  Treat descriptions, notes, guides and paths as private project data.
 
   Keep durable conventions in named guides. Include setup commands, paths,
   verification steps and constraints. Quote names containing spaces. Names
@@ -91,6 +113,11 @@ NAVIGATE AND CREATE TASKS
   new-task requires -title. It defaults to the selected parent, an empty
   description, pending state, and normal priority. Override with -parent,
   -description, -state, or -priority. After an explicit task ID, new-task always uses that ID as parent.
+
+  To capture the numeric ID of a saved task, use -print-id with either
+  form of new-task. The usual tree output is suppressed.
+    id=$(tasktree sunfish 2 new-task -title "Test the panel" -print-id)
+    tasktree sunfish "$id" state in_progress
 
 TASK PRIORITY
   tasktree sunfish 2 priority

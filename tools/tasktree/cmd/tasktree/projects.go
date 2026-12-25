@@ -15,7 +15,7 @@ var projectID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 var commandHelp = map[string]string{
 	"git":                     gitHelp,
 	"guide":                   guideHelp,
-	"details":                 "details\n  Read the full project handoff, selected task, ready work, blockers, guides and project notes.",
+	"details":                 "details [--json]\n  Read the project handoff. Use --json for project data and live tasks with stable IDs, excluding notification settings.",
 	"webxdc-pack":             "webxdc-pack <output.xdc>\n  Export the bundled Tasktree webxdc.",
 	"state":                   "state [<state>]\n  Show or change the project state. The default is pending.",
 	"description":             "description [append] [<text> | --file path | --stdin]\n  Show, replace, or append to the project description. Use an empty string to clear it.",
@@ -28,7 +28,7 @@ var commandHelp = map[string]string{
 	"next":                    "next\n  List open tasks and their unfinished dependencies.",
 	"bash-completion-install": "bash-completion-install\n  Enable Tasktree completion in future Bash sessions.",
 	"attach":                  "attach <task-id> <file> [<file> ...]\n  Save attachment paths on a task. With a project and no task ID, add or list project attachments.",
-	"new-task":                "new-task -title <title> [-parent <task-id>] [-description <text>] [-state <state>] [-priority <priority>]\n  Create a task. Defaults are the selected parent, an empty description, pending state, and normal priority.",
+	"new-task":                "new-task -title <title> [-parent <task-id>] [-description <text>] [-state <state>] [-priority <priority>] [-print-id]\n  Create a task. Defaults are the selected parent, an empty description, pending state, and normal priority. Use -print-id for just the saved ID.",
 	"list":                    "list\n  Show all saved task trees, or the selected project tree.",
 	"init":                    "init <title> [-drive-path <directory>] [--sigma-bin <path> --sigma-responsible-alias <alias>]\n  Create a plan. The optional Sigma pair enables notifications for task state changes.",
 	"tree":                    "tree\n  Show the task tree and its selected task.",
@@ -204,7 +204,7 @@ func dispatch(args []string) error {
 			sub = append([]string{action, id}, sub[2:]...)
 		case len(sub) > 1 && sub[1] == "new-task":
 			if wantsHelp(sub[2:]) {
-				fmt.Printf("Usage: tasktree %s %s new-task -title <title> [-description <text>] [-state <state>] [-priority <priority>]\n  Create a child of task %s. State defaults to pending and priority to normal.\n", name, id, id)
+				fmt.Printf("Usage: tasktree %s %s new-task -title <title> [-description <text>] [-state <state>] [-priority <priority>] [-print-id]\n  Create a child of task %s. State defaults to pending and priority to normal. Use -print-id for just the saved ID.\n", name, id, id)
 				return nil
 			}
 			sub = append([]string{"new-child", id}, sub[2:]...)
@@ -236,7 +236,7 @@ func dispatch(args []string) error {
 
 Usage:
   tasktree %[2]s %[1]s                 Show details, attachments, and the subtask tree.
-  tasktree %[2]s %[1]s new-task -title <title> [-description <text>] [-state <state>] [-priority <priority>]
+  tasktree %[2]s %[1]s new-task -title <title> [-description <text>] [-state <state>] [-priority <priority>] [-print-id]
                                      Create a child of this task.
   tasktree %[2]s %[1]s list            Show this task and all its descendants.
   tasktree %[2]s %[1]s note <text> | --file <path> | --stdin
@@ -336,7 +336,7 @@ Commands:
   <task-id>                                 Show task details without changing selection.
   tree, list                                 Show the full tree. > marks the selected task.
   add <title> [--subtask <title>]...          Add a child and optionally give it subtasks.
-  new-task -title <title> [-parent <task-id>] [-description <text>] [-state <state>] [-priority <priority>]
+  new-task -title <title> [-parent <task-id>] [-description <text>] [-state <state>] [-priority <priority>] [-print-id]
                                              Add a child. Only the title is required.
   <task-id> priority                        Show or set task priority.
   <task-id> objective                       Manage the task objectives checklist.
@@ -358,13 +358,14 @@ Commands:
   notification webxdc [start | sync | stop]  Share and update the phone-friendly project viewer.
   git [status | init | remote | commit | log | push | fetch | pull | clone]
                                              Manage Git storage. Use git --help for syntax.
-  details                                    Read the full handoff including guides and project notes.
+  details [--json]                           Read the full handoff or a structured snapshot.
   guide [list]                               List guides. Use guide --help to add, read, update or delete.
   resume                                     Show the selected task and latest handoff.
   next                                       Show ready and blocked work.
   switch <task-id>                           Select a task by its numeric ID.
 
 Running without a command shows the tree. The add command uses the selected task as parent.
+Use -print-id on new-task for only the new ID once saved.
 For new-task, the parent defaults to the selected task, the description
 is empty by default, and the state defaults to pending. The selection is saved between sessions.
 

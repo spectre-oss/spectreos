@@ -89,6 +89,7 @@ func runPlanWithSigma(args []string, path string, sigma *sigmaSettings) error {
 			return err
 		}
 	}
+	var printID bool
 	switch args[0] {
 	case "new-task", "new-child":
 		parentID := p.Current
@@ -103,6 +104,7 @@ func runPlanWithSigma(args []string, path string, sigma *sigmaSettings) error {
 		}
 		options := flag.NewFlagSet("new-task", flag.ContinueOnError)
 		options.SetOutput(io.Discard)
+		options.BoolVar(&printID, "print-id", false, "Print only the saved task ID")
 		title := options.String("title", "", "Task title")
 		if args[0] == "new-task" {
 			options.IntVar(&parentID, "parent", parentID, "Parent task ID")
@@ -145,8 +147,11 @@ func runPlanWithSigma(args []string, path string, sigma *sigmaSettings) error {
 	case "guide":
 		return p.guideCommand(path, args[1:])
 	case "details":
+		if len(args) == 2 && args[1] == "--json" {
+			return p.writeSnapshot(os.Stdout)
+		}
 		if len(args) != 1 {
-			return errors.New("usage: details")
+			return errors.New("usage: details [--json]")
 		}
 		fmt.Print(p.handoff(projectIDFromPath(path)))
 		return nil
@@ -271,9 +276,37 @@ func runPlanWithSigma(args []string, path string, sigma *sigmaSettings) error {
 		if err := p.save(path); err != nil {
 			return err
 		}
+		if printID {
+			_, err := fmt.Println(len(p.Tasks))
+			return err
+		}
 	}
 	fmt.Print(p.projectDetails(), p.tree())
 	return nil
+}
+
+// Keep local transport settings out of exported project data. IDs refer to
+// the original task positions even when a deleted row is omitted.
+func (p plan) writeSnapshot(w io.Writer) error {
+	type row struct {
+		ID int `json:"id"`
+		task
+	}
+	tasks := make([]row, 0, len(p.Tasks))
+	for i, t := range p.Tasks {
+		if t.Deleted {
+			continue
+		}
+		t.Priority = t.priority()
+		tasks = append(tasks, row{i + 1, t})
+	}
+	done, total := p.progress()
+	return json.NewEncoder(w).Encode(map[string]any{
+		"current": p.Current, "done": done, "total": total, "tasks": tasks,
+		"project_state": p.projectState(), "project_description": p.ProjectDescription,
+		"project_notes": p.ProjectNotes, "project_attachments": p.ProjectAttachments,
+		"guides": p.Guides,
+	})
 }
 
 func (p *plan) add(args []string) error {

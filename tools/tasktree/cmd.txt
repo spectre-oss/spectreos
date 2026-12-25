@@ -36,8 +36,8 @@ tasktree <new-project-id> git clone <url>
   Import a dedicated Tasktree repository into an unused local project ID.
 
 # Project handoff and guides
-tasktree <project-id> details
-  Read the full description, state, progress, selected task, ready work, blockers, guides, project notes and attachment paths.
+tasktree <project-id> details [--json]
+  Read the full description, state, progress, selected task, ready work, blockers, guides, project notes and attachment paths. Use --json for project data and all live tasks without notification settings.
 tasktree <project-id> guide [list]
   List guide names in creation order. Names are unique within each project ignoring case.
 tasktree <project-id> guide add "<name>" <text | --file path | --stdin>
@@ -56,16 +56,16 @@ tasktree init <project-id> [-drive-path <directory>] [--sigma-bin <path> --sigma
   Create a project using its ID as the root title.
 tasktree [tree]
   Show the task tree. The > marker indicates the selected task.
-tasktree [<project-id>] new-task -title <title> [-parent <task-id>] [-description <text>] [-state <state>] [-priority <priority>]
-  Create a child. Defaults are the selected parent, an empty description, pending state, and normal priority.
+tasktree [<project-id>] new-task -title <title> [-parent <task-id>] [-description <text>] [-state <state>] [-priority <priority>] [-print-id]
+  Create a child. Defaults are the selected parent, an empty description, pending state, and normal priority. Use -print-id to print only the saved ID.
 tasktree [<project-id>] add <title> [--subtask <title>]...
   Add a child under the selected task. Repeat --subtask to add children to the new task.
 tasktree <project-id> <task-id> list
   Show the task and its descendants with note previews, dependencies, and file paths.
 tasktree <project-id> <task-id> --help
   Show task commands and an attachment example using the given project and task ID.
-tasktree <project-id> <task-id> new-task -title <title> [-description <text>] [-state <state>] [-priority <priority>]
-  Create a child under the given task ID. State defaults to pending.
+tasktree <project-id> <task-id> new-task -title <title> [-description <text>] [-state <state>] [-priority <priority>] [-print-id]
+  Create a child under the given task ID. State defaults to pending. Use -print-id to print only the saved ID.
 tasktree <project-id> <task-id> state [<state>]
   Print the current state as state : <value>, or save a new one and show the updated task. Tasks without a saved state default to pending.
 tasktree <project-id> <task-id> attach <file> [<file> ...]

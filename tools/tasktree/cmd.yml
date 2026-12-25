@@ -37,8 +37,8 @@ groups:
         summary: Import a dedicated Tasktree repository into an unused local project ID.
   - name: Project handoff and guides
     commands:
-      - usage: tasktree <project-id> details
-        summary: Read the full description, state, progress, selected task, ready work, blockers, guides, project notes and attachment paths.
+      - usage: tasktree <project-id> details [--json]
+        summary: Read the full description, state, progress, selected task, ready work, blockers, guides, project notes and attachment paths. Use --json for project data and all live tasks without notification settings.
       - usage: tasktree <project-id> guide [list]
         summary: List guide names in creation order. Names are unique within each project ignoring case.
       - usage: tasktree <project-id> guide add "<name>" <text | --file path | --stdin>
@@ -57,16 +57,16 @@ groups:
         summary: Create a project using its ID as the root title.
       - usage: tasktree [tree]
         summary: Show the task tree. The > marker indicates the selected task.
-      - usage: tasktree [<project-id>] new-task -title <title> [-parent <task-id>] [-description <text>] [-state <state>] [-priority <priority>]
-        summary: Create a child. Defaults are the selected parent, an empty description, pending state, and normal priority.
+      - usage: tasktree [<project-id>] new-task -title <title> [-parent <task-id>] [-description <text>] [-state <state>] [-priority <priority>] [-print-id]
+        summary: Create a child. Defaults are the selected parent, an empty description, pending state, and normal priority. Use -print-id to print only the saved ID.
       - usage: tasktree [<project-id>] add <title> [--subtask <title>]...
         summary: Add a child under the selected task. Repeat --subtask to add children to the new task.
       - usage: tasktree <project-id> <task-id> list
         summary: Show the task and its descendants with note previews, dependencies, and file paths.
       - usage: tasktree <project-id> <task-id> --help
         summary: Show task commands and an attachment example using the given project and task ID.
-      - usage: tasktree <project-id> <task-id> new-task -title <title> [-description <text>] [-state <state>] [-priority <priority>]
-        summary: Create a child under the given task ID. State defaults to pending.
+      - usage: tasktree <project-id> <task-id> new-task -title <title> [-description <text>] [-state <state>] [-priority <priority>] [-print-id]
+        summary: Create a child under the given task ID. State defaults to pending. Use -print-id to print only the saved ID.
       - usage: tasktree <project-id> <task-id> state [<state>]
         summary: "Print the current state as state : <value>, or save a new one and show the updated task. Tasks without a saved state default to pending."
       - usage: tasktree <project-id> <task-id> attach <file> [<file> ...]

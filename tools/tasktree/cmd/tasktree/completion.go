@@ -100,7 +100,9 @@ const completion = `_tasktree_complete() {
         elif [[ $first == add || ${COMP_WORDS[2]} == add ]]; then
             commands+=" --subtask"
         elif [[ $first == new-task || ${COMP_WORDS[2]} == new-task ]]; then
-            commands+=" -title -description -parent -state -priority"
+            commands+=" -title -description -parent -state -priority -print-id"
+        elif [[ ${COMP_WORDS[2]} == details ]]; then
+            commands+=" --json"
         elif [[ ${COMP_WORDS[3]} == delete ]]; then
             commands+=" --recursive"
         elif [[ ${COMP_WORDS[3]} == blockers ]]; then
@@ -112,7 +114,7 @@ const completion = `_tasktree_complete() {
         elif [[ ${COMP_WORDS[3]} == edit ]]; then
             commands+=" -title -description"
         elif [[ ${COMP_WORDS[3]} == new-task ]]; then
-            commands+=" -title -description -state -priority"
+            commands+=" -title -description -state -priority -print-id"
         fi
     elif (( COMP_CWORD == 1 )); then
         commands+=" $("${COMP_WORDS[0]}" list-projects)"
