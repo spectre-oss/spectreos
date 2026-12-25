@@ -5,6 +5,8 @@
 //! with Wisp via `~/.config/wisp/{settings,lock}.conf`, and invokes `org.freedesktop.Notifications`
 //! over D-Bus for live notification testing.
 
+mod install_confirm;
+
 use bhoo::{
     Color, Rect,
     window::{self, FrameAction, WindowOptions},
@@ -178,6 +180,12 @@ fn load_history_file() -> Vec<NotificationHistoryEntry> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut start_page = SettingsPage::Home;
     let args: Vec<String> = std::env::args().collect();
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "--confirm-shiraz-install")
+    {
+        std::process::exit(install_confirm::run(&args[2..])?);
+    }
     #[cfg(target_os = "linux")]
     if args.get(1).is_some_and(|arg| arg == "--restore-device-hostname") {
         spectre_settings::restore_hostname()?;
