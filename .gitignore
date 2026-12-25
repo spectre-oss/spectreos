@@ -10,6 +10,7 @@ codes/libs/libbhoo/docs/reviews/state.json
 .review.lock
 
 # Local device/build validation evidence (recordings, screenshots, compiler logs, host env dumps)
+*.nmconnection
 codes/apps/wisp/docs/remote_control/evidence/
 codes/utils/wisp_remote_viewer/evidence/
 

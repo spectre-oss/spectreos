@@ -32,7 +32,7 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmNode, NodeType,
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, NodeType,
             compositor::DrmCompositor, exporter::gbm::GbmFramebufferExporter,
         },
         egl::{EGLContext, EGLDisplay, context::ContextPriority},
@@ -55,12 +55,13 @@ use smithay::{
     },
     delegate_compositor, delegate_data_control, delegate_data_device, delegate_dmabuf,
     delegate_fractional_scale, delegate_input_method_manager, delegate_layer_shell,
-    delegate_output, delegate_seat, delegate_shm, delegate_text_input_manager, delegate_viewporter,
+    delegate_output, delegate_presentation, delegate_seat, delegate_shm, delegate_text_input_manager, delegate_viewporter,
     delegate_virtual_keyboard_manager, delegate_xdg_shell,
     desktop::{
         LayerSurface as DesktopLayerSurface, PopupKind, PopupManager, Space, Window,
         WindowSurfaceType, find_popup_root_surface, get_popup_toplevel_coords,
         layer_map_for_output,
+        utils::{OutputPresentationFeedback, surface_presentation_feedback_flags_from_states},
     },
     input::{
         Seat, SeatHandler, SeatState,
@@ -77,7 +78,10 @@ use smithay::{
         drm::control::{Device as ControlDevice, connector, crtc},
         input::Libinput,
         rustix::fs::OFlags,
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols::{
+            wp::presentation_time::server::wp_presentation_feedback::Kind as PresentationKind,
+            xdg::shell::server::xdg_toplevel,
+        },
         wayland_protocols_wlr::foreign_toplevel::v1::server::zwlr_foreign_toplevel_manager_v1::{
             self, ZwlrForeignToplevelManagerV1,
         },
@@ -91,12 +95,14 @@ use smithay::{
         },
     },
     utils::{
-        Buffer as BufferCoords, DeviceFd, Logical, Physical, Point, Rectangle, SERIAL_COUNTER,
-        Scale, Size, Transform,
+        Buffer as BufferCoords, Clock, DeviceFd, Logical, Monotonic, Physical, Point, Rectangle,
+        SERIAL_COUNTER, Scale, Size, Transform,
     },
     wayland::{
         buffer::BufferHandler,
-        compositor::{CompositorClientState, CompositorHandler, CompositorState, with_states},
+        compositor::{
+            CompositorClientState, CompositorHandler, CompositorState, SurfaceData, with_states,
+        },
         dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{
             FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale,
@@ -105,6 +111,7 @@ use smithay::{
             InputMethodHandler, InputMethodManagerState, PopupSurface as InputMethodPopupSurface,
         },
         output::{OutputHandler, OutputManagerState},
+        presentation::{PresentationState, Refresh},
         selection::{
             SelectionHandler, SelectionTarget,
             data_device::{
@@ -363,12 +370,77 @@ fn find_in_path(bin: &str) -> Option<PathBuf> {
 enum BacklightWake {
     LockScreen(Instant),
     Fingerprint(Instant),
+    Retry(Instant),
+}
+
+impl BacklightWake {
+    // A black first frame can be identical to the parked frame. In that case
+    // DRM may skip the flip and never send the event that starts the reveal.
+    // Retry without the fade, keeping the panel dark until a fresh scanout.
+    fn retry_due(self, now: Instant, flip_pending: bool) -> bool {
+        let requested = match self {
+            Self::LockScreen(t) | Self::Fingerprint(t) | Self::Retry(t) => t,
+        };
+        !flip_pending && now.saturating_duration_since(requested) >= Duration::from_millis(200)
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+
+    #[test]
+    fn skipped_wake_retries_once_per_interval_and_waits_for_in_flight_frames() {
+        let start = Instant::now();
+        let due = start + Duration::from_millis(200);
+        for wake in [
+            BacklightWake::LockScreen(start),
+            BacklightWake::Fingerprint(start),
+        ] {
+            assert!(!wake.retry_due(start, false));
+            assert!(!wake.retry_due(due, true));
+            assert!(wake.retry_due(due, false));
+            let retry = BacklightWake::Retry(due);
+            assert_ne!(retry, wake);
+            assert!(!retry.retry_due(due, false));
+            assert!(retry.retry_due(due + Duration::from_millis(200), false));
+        }
+    }
+}
+
+// Keep feedback with the exact flip it describes. Dropping a failed or
+// superseded frame discards its pending Wayland callbacks through Smithay.
+#[derive(Debug)]
+struct SubmittedFrame {
+    wake: Option<BacklightWake>,
+    feedback: OutputPresentationFeedback,
+}
+
+impl SubmittedFrame {
+    fn presented(
+        mut self,
+        metadata: Option<DrmEventMetadata>,
+        period: Duration,
+    ) -> Option<BacklightWake> {
+        let mut flags = PresentationKind::Vsync | PresentationKind::HwCompletion;
+        let time = match metadata.map(|meta| meta.time) {
+            Some(DrmEventTime::Monotonic(timestamp)) => {
+                flags |= PresentationKind::HwClock;
+                timestamp.into()
+            }
+            _ => Clock::<Monotonic>::new().now(),
+        };
+        let sequence = metadata.map_or(0, |meta| u64::from(meta.sequence));
+        self.feedback
+            .presented(time, Refresh::Fixed(period), sequence, flags);
+        self.wake
+    }
 }
 
 type WispDrmCompositor = DrmCompositor<
     GbmAllocator<DrmDeviceFd>,
     GbmFramebufferExporter<DrmDeviceFd>,
-    Option<BacklightWake>,
+    Option<SubmittedFrame>,
     DrmDeviceFd,
 >;
 
@@ -693,6 +765,7 @@ struct WispCompositorState {
     data_control_state: DataControlState,
     #[allow(dead_code)]
     output_manager_state: OutputManagerState,
+    _presentation_state: PresentationState,
     #[allow(dead_code)]
     fractional_scale_manager_state: FractionalScaleManagerState,
     #[allow(dead_code)]
@@ -1456,6 +1529,7 @@ delegate_seat!(WispCompositorState);
 delegate_data_device!(WispCompositorState);
 delegate_data_control!(WispCompositorState);
 delegate_output!(WispCompositorState);
+delegate_presentation!(WispCompositorState);
 delegate_fractional_scale!(WispCompositorState);
 delegate_viewporter!(WispCompositorState);
 delegate_text_input_manager!(WispCompositorState);
@@ -3363,7 +3437,35 @@ impl WispCompositorState {
         match render_result {
             Ok(res) => {
                 if !res.is_empty {
-                    if let Err(err) = self.drm_compositor.queue_frame(self.pending_backlight_on) {
+                    let mut feedback = OutputPresentationFeedback::new(&self.output);
+                    let output_for = |surface: &WlSurface, _: &SurfaceData| {
+                        res.states
+                            .element_was_presented(surface)
+                            .then(|| self.output.clone())
+                    };
+                    let flags_for = |surface: &WlSurface, _: &SurfaceData| {
+                        surface_presentation_feedback_flags_from_states(surface, &res.states)
+                    };
+                    for (layer, _) in visible_layers.iter().chain(&bg_layers) {
+                        layer.take_presentation_feedback(&mut feedback, output_for, flags_for);
+                    }
+                    if !opaque
+                        && self.shell.shows_wayland_surface()
+                        && let Some(managed) = self
+                            .active_wayland_idx
+                            .and_then(|idx| self.wayland_apps.get(idx))
+                    {
+                        managed.window.take_presentation_feedback(
+                            &mut feedback,
+                            output_for,
+                            flags_for,
+                        );
+                    }
+                    let frame = SubmittedFrame {
+                        wake: self.pending_backlight_on,
+                        feedback,
+                    };
+                    if let Err(err) = self.drm_compositor.queue_frame(Some(frame)) {
                         tracing::warn!("drm queue_frame error: {err}");
                         self.drm_compositor.reset_state();
                         self.waiting_for_vblank = false;
@@ -3387,10 +3489,17 @@ impl WispCompositorState {
         }
         let drm_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let stats = self.bhoo_renderer.borrow().last_stats();
-        let was_continuous = self.continuous_anim;
-        let apps_perf = self.shell.settings_app.apps_list_perf();
-        self.perf
-            .record_frame(ui_ms, drm_ms, cmd_count, stats, apps_perf, was_continuous);
+        if self.perf.enabled {
+            let apps_perf = self.shell.settings_app.apps_list_perf();
+            self.perf.record_frame(
+                ui_ms,
+                drm_ms,
+                cmd_count,
+                stats,
+                apps_perf,
+                self.continuous_anim,
+            );
+        }
         if ui_ms + drm_ms > 15.0 {
             tracing::warn!(
                 "slow frame: ui={ui_ms:.2}ms gl+drm={drm_ms:.2}ms cmds={cmd_count} quads={} flushes={} layers={}",
@@ -3692,6 +3801,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     let output_manager_state =
         OutputManagerState::new_with_xdg_output::<WispCompositorState>(&display_handle);
+    let presentation_state = PresentationState::new::<WispCompositorState>(
+        &display_handle,
+        Clock::<Monotonic>::new().id() as u32,
+    );
     let fractional_scale_manager_state =
         FractionalScaleManagerState::new::<WispCompositorState>(&display_handle);
     let viewporter_state = ViewporterState::new::<WispCompositorState>(&display_handle);
@@ -3801,6 +3914,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         data_device_state,
         data_control_state,
         output_manager_state,
+        _presentation_state: presentation_state,
         fractional_scale_manager_state,
         viewporter_state,
         space,
@@ -3939,7 +4053,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .frame_submitted()
                 .ok()
                 .flatten()
-                .flatten();
+                .flatten()
+                .and_then(|frame| {
+                    frame.presented(*metadata, Duration::from_secs_f64(state.frame_period_s))
+                });
             state.waiting_for_vblank = false;
             state.waiting_for_vblank_since = None;
             if state.screen_on
@@ -3957,10 +4074,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     state.needs_render = true;
                 }
             }
-            let gpu_mhz = state.hw.current_gpu_mhz();
-            state
-                .perf
-                .on_vblank(*metadata, state.frame_period_s * 1000.0, gpu_mhz);
+            // Reading the GPU frequency touches sysfs. Keep it off the normal
+            // presentation path when no performance recording is requested.
+            if state.perf.enabled {
+                let gpu_mhz = state.hw.current_gpu_mhz();
+                state
+                    .perf
+                    .on_vblank(*metadata, state.frame_period_s * 1000.0, gpu_mhz);
+            }
             if state
                 .screen_off_transition
                 .as_ref()
@@ -4129,9 +4250,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         state.last_activity = Instant::now();
                         state.power_pressed_at = Some(Instant::now());
                         state.power_long_handled = false;
-                        if !state.screen_on {
+                        if !state.screen_on || state.screen_off_transition.is_some() {
                             state.wake_to_lockscreen();
                             state.power_long_handled = true;
+                        } else if state.pending_backlight_on.is_some() {
+                            // A second press while the display is still dark
+                            // must not put a pending wake back to sleep.
+                            state.power_long_handled = true;
+                            state.needs_render = true;
                         } else if state.screen_dimmed {
                             state.screen_dimmed = false;
                             state.hw.set_backlight_on();
@@ -4139,9 +4265,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     (116 | 124, KeyState::Released) => {
                         let long = state.power_long_handled;
-                        state.power_pressed_at = None;
+                        let pressed = state.power_pressed_at.take().is_some();
                         state.power_long_handled = false;
-                        if !long && state.screen_on {
+                        if pressed && !long && state.screen_on {
                             state.begin_screen_off("power key");
                         }
                     }
@@ -4219,14 +4345,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 state.prewarm_user_services();
             }
 
-            // Safety fallback for VBlank-gated backlight wake (in case DRM skipped an identical flip)
+            let now = Instant::now();
             if state.screen_on
-                && let Some(BacklightWake::LockScreen(t_req)) = state.pending_backlight_on
-                && (state.lock_fade.is_none() || state.shell.sys.anim_scale() == 0.0)
-                && t_req.elapsed() >= Duration::from_millis(45)
+                && state
+                    .pending_backlight_on
+                    .is_some_and(|wake| wake.retry_due(now, state.waiting_for_vblank))
             {
-                state.pending_backlight_on = None;
-                state.hw.set_backlight_on();
+                state.pending_backlight_on = Some(BacklightWake::Retry(now));
+                state.drm_compositor.reset_buffers();
+                state.needs_render = true;
             }
 
             // Enforce graceful SIGTERM fallback for apps that ignored xdg_toplevel.close

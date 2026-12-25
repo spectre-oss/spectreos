@@ -13,7 +13,26 @@
 
   networking.hostName = "specrte-nix-f1";
 
+  # The phone image has no ext4 dir_index. Deduplicating on every import
+  # scans the large .links directory once per file on the build path.
+  nix.settings.auto-optimise-store = lib.mkForce false;
+
+  # Let both clusters idle between frames and scale up under load.
+  powerManagement.cpuFreqGovernor = "schedutil";
+
+  # On WCN3990 an association timeout can take 25 seconds. Try another
+  # eligible profile sooner and keep the radio awake while associated.
+  networking.networkmanager = {
+    wifi.powersave = false;
+    settings.main.autoconnect-retries-default = 2;
+    # Mutable profiles stay on the persistent root filesystem. Only the
+    # directory name enters the Nix store, never a network or credential.
+    settings.keyfile.path = "/etc/NetworkManager/system-connections";
+  };
+
   spectre.wisp.extraEnv.WISP_DISPLAY_CORNER_RADIUS = "26";
+  # Avoid continuous TEE verification while the phone is already unlocked.
+  spectre.wisp.extraEnv.WISP_FINGERPRINT_PREWARM = "0";
 
   spectre.sensors.enable = true;
   spectre.phoneDebug.enable = true;

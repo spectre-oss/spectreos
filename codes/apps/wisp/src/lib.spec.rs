@@ -45,7 +45,7 @@ fn slow_mo_notification_bar_scrub_and_collapse() {
     );
     assert_eq!(demo.shade_stage, 0);
 
-    // Press top status bar and slowly pull down ("slow mo") through Stage 1 -> Stage 2!
+    // Each pull can traverse one shade stage.
     step(
         &mut ui,
         &mut demo,
@@ -70,7 +70,7 @@ fn slow_mo_notification_bar_scrub_and_collapse() {
         "expected continuous slow-mo Stage 1 fraction, got {mid_s1}"
     );
 
-    // Keep dragging slowly past Stage 1 into Stage 2 morph (~1.45)!
+    // Drag beyond the compact stage. The first gesture should stop there.
     step(
         &mut ui,
         &mut demo,
@@ -80,33 +80,29 @@ fn slow_mo_notification_bar_scrub_and_collapse() {
         false,
         PointerKind::Mouse,
     );
-    let mid_s2 = demo.shade_anim.value;
-    assert!(
-        mid_s2 > 1.25 && mid_s2 < 1.85,
-        "expected continuous slow-mo Stage 1->2 morph fraction, got {mid_s2}"
-    );
+    assert_eq!(demo.shade_anim.value, 1.0);
 
     // Drag BACK UP in slow-mo while still holding finger down!
     step(
         &mut ui,
         &mut demo,
         0.55,
-        Some([200.0, 260.0]),
+        Some([200.0, 180.0]),
         false,
         false,
         PointerKind::Mouse,
     );
     assert!(
-        demo.shade_anim.value < mid_s2 - 0.3,
+        (0.50..0.70).contains(&demo.shade_anim.value),
         "expected dragging back up to reverse slow-mo morph smoothly"
     );
 
-    // Release at ~0.85 -> settles to Stage 1
+    // Release at ~0.58 -> settles to Stage 1
     step(
         &mut ui,
         &mut demo,
         0.75,
-        Some([200.0, 260.0]),
+        Some([200.0, 180.0]),
         false,
         true,
         PointerKind::Mouse,
@@ -141,17 +137,18 @@ fn slow_mo_notification_bar_scrub_and_collapse() {
         &mut ui,
         &mut demo,
         1.44,
-        Some([200.0, 260.0]),
+        Some([200.0, 360.0]),
         false,
         false,
         PointerKind::Touch,
     );
-    assert!(demo.shade_anim.value > 1.35);
+    // The full sheet follows the finger through the remaining screen height.
+    assert!((1.35..1.45).contains(&demo.shade_anim.value));
     step(
         &mut ui,
         &mut demo,
         1.48,
-        Some([200.0, 380.0]),
+        Some([200.0, 480.0]),
         false,
         true,
         PointerKind::Touch,
@@ -186,7 +183,7 @@ fn slow_mo_notification_bar_scrub_and_collapse() {
         &mut ui,
         &mut demo,
         2.35,
-        Some([200.0, 420.0]),
+        Some([200.0, 300.0]),
         false,
         false,
         PointerKind::Mouse,
@@ -196,7 +193,7 @@ fn slow_mo_notification_bar_scrub_and_collapse() {
         &mut ui,
         &mut demo,
         2.55,
-        Some([200.0, 350.0]),
+        Some([200.0, 250.0]),
         false,
         true,
         PointerKind::Mouse,
@@ -221,7 +218,7 @@ fn overview_drag_right_moves_older_cards_into_center_and_swipe_up_dismisses() {
     );
     assert_eq!(demo.overview_scroll, 0.0);
 
-    // Drag RIGHT (x: 110 -> 340) -> overview_scroll MUST INCREASE so Clock on the LEFT slides into center!
+    // A moderate swipe moves one card. Faster flicks coast across multiple cards.
     step(
         &mut ui,
         &mut demo,
@@ -234,7 +231,7 @@ fn overview_drag_right_moves_older_cards_into_center_and_swipe_up_dismisses() {
     step(
         &mut ui,
         &mut demo,
-        0.12,
+        0.22,
         Some([220.0, 420.0]),
         false,
         false,
@@ -248,7 +245,7 @@ fn overview_drag_right_moves_older_cards_into_center_and_swipe_up_dismisses() {
     step(
         &mut ui,
         &mut demo,
-        0.20,
+        0.40,
         Some([340.0, 420.0]),
         false,
         true,
@@ -258,7 +255,7 @@ fn overview_drag_right_moves_older_cards_into_center_and_swipe_up_dismisses() {
         step(
             &mut ui,
             &mut demo,
-            0.20 + i as f64 * 0.02,
+            0.40 + i as f64 * 0.02,
             None,
             false,
             false,
@@ -298,6 +295,16 @@ fn overview_drag_right_moves_older_cards_into_center_and_swipe_up_dismisses() {
         Some([205.0, 220.0]),
         false,
         true,
+        PointerKind::Mouse,
+    );
+    assert_eq!(demo.tasks.len(), initial_tasks);
+    step(
+        &mut ui,
+        &mut demo,
+        1.40,
+        None,
+        false,
+        false,
         PointerKind::Mouse,
     );
     assert_eq!(demo.tasks.len(), initial_tasks - 1);
@@ -871,6 +878,8 @@ fn first_notification_pull_moves_the_rounded_edge_with_the_finger() {
                 _ => None,
             })
             .expect("opaque top panel");
+        // The backdrop overlaps the sheet by one pixel to avoid a hairline.
+        let edge = cap - 1.0;
         let tint = commands
             .iter()
             .find_map(|command| match command {
@@ -878,13 +887,13 @@ fn first_notification_pull_moves_the_rounded_edge_with_the_finger() {
                     bounds: rect,
                     color,
                     ..
-                } if rect.y == cap && rect.width == bounds.width => Some(color.3),
+                } if rect.y == edge && rect.width == bounds.width => Some(color.3),
                 _ => None,
             })
             .expect("tint only below the panel");
         assert!(commands.iter().any(|command| matches!(command,
-            DrawCommand::Image { bounds, .. } if bounds.x == 0.0 && bounds.y == cap)));
-        (cap, tint)
+            DrawCommand::Image { bounds, .. } if bounds.x == 0.0 && bounds.y == edge)));
+        (edge, tint)
     };
     let (early_edge, early_tint) = edge(0.1, 42.0);
     let (later_edge, later_tint) = edge(0.2, 105.0);
@@ -1197,7 +1206,8 @@ fn qs_page_horizontal_swipe_and_notification_swipe_to_dismiss() {
         PointerKind::Mouse,
     );
     assert!(demo2.notifications[0].dismissing);
-    for i in 1..=20 {
+    // Swipe-out takes up to 240 ms, followed by 360 ms of list reflow.
+    for i in 1..=31 {
         step(
             &mut ui,
             &mut demo2,

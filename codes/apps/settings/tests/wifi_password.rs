@@ -80,7 +80,7 @@ fn tap(
 }
 
 #[test]
-fn secured_network_opens_native_password_field_and_submits_typed_credential() {
+fn saved_network_reuses_profile_and_allows_explicit_password_edit() {
     for profile in [None, Some("saved-profile".to_owned())] {
         let mut ui = Ui::default();
         let mut app = SettingsApp::default();
@@ -108,7 +108,21 @@ fn secured_network_opens_native_password_field_and_submits_typed_credential() {
         app.navigate(SettingsPage::Internet, 0.);
         let mut now = 1.;
 
-        tap("Test AP", &mut ui, &mut app, &mut sys, &ctx, &mut now);
+        let (action, _, _) = tap("Test AP", &mut ui, &mut app, &mut sys, &ctx, &mut now);
+        if sys.wifi_networks[0].profile.is_some() {
+            let SettingsAction::JoinWifi(network, None) = action else {
+                panic!("expected direct activation of the saved profile");
+            };
+            assert_eq!(network.profile.as_deref(), Some("saved-profile"));
+            tap(
+                "Edit Wi-Fi password",
+                &mut ui,
+                &mut app,
+                &mut sys,
+                &ctx,
+                &mut now,
+            );
+        }
         let (entry_action, _, cmds) =
             run_frame(&mut ui, &mut app, &mut sys, &ctx, &mut now, Input::default());
         assert!(matches!(entry_action, SettingsAction::FocusWifiPassword));

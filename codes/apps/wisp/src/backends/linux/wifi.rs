@@ -33,8 +33,12 @@ impl NmcliWifiBackend {
         let status = Arc::clone(&latest);
         std::thread::spawn(move || {
             let mut error = None;
+            let mut rescan = "no";
             loop {
-                let mut snapshot = query_nmcli(&nmcli);
+                // Publish NetworkManager's cache first, including after a join.
+                // A fresh scan can block for several seconds.
+                let mut snapshot = query_nmcli(&nmcli, rescan);
+                rescan = "no";
                 snapshot.error.clone_from(&error);
                 *status.lock().unwrap() = Some(snapshot);
                 let (args, message): (Vec<String>, _) =
@@ -77,7 +81,10 @@ impl NmcliWifiBackend {
                             args.append(&mut join);
                             (args, "Could not connect to this network")
                         }
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            rescan = "auto";
+                            continue;
+                        }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     };
                 let args: Vec<_> = args.iter().map(String::as_str).collect();
@@ -145,14 +152,87 @@ fn fields(line: &str) -> Vec<String> {
     result
 }
 
-fn networks(scan: &str, profiles: &str) -> Vec<WifiNetwork> {
-    let profiles: BTreeMap<_, _> = profiles
+// A profile's display name is editable. Match the actual SSID and security
+// class, using the active or preferred profile when an SSID has duplicates.
+type Profiles = BTreeMap<(String, bool), String>;
+
+fn saved_profiles(nmcli: &Path) -> Profiles {
+    let rows = run_cmd_capture(
+        nmcli,
+        &[
+            "-t",
+            "-f",
+            "UUID,TYPE,ACTIVE,AUTOCONNECT,AUTOCONNECT-PRIORITY,TIMESTAMP",
+            "connection",
+            "show",
+        ],
+    )
+    .unwrap_or_default();
+    let mut ranked: Vec<_> = rows
         .lines()
         .filter_map(|line| {
-            let [uuid, kind, name]: [String; 3] = fields(line).try_into().ok()?;
-            (kind == "802-11-wireless" || kind == "wifi").then_some((name, uuid))
+            let [uuid, kind, active, auto, priority, last_used]: [&str; 6] =
+                line.split(':').collect::<Vec<_>>().try_into().ok()?;
+            if !matches!(kind, "802-11-wireless" | "wifi") {
+                return None;
+            }
+            let rank = (
+                active == "yes",
+                auto == "yes",
+                priority.parse::<i32>().unwrap_or(0),
+                last_used.parse::<u64>().unwrap_or(0),
+            );
+            Some((rank, uuid))
         })
         .collect();
+    if ranked.is_empty() {
+        return Profiles::new();
+    }
+    // One batched query, restricted to non-secret settings. Insert the most
+    // preferred UUID last, independent of the order of the detail records.
+    ranked.sort_unstable();
+    let mut args = vec![
+        "-t",
+        "-m",
+        "multiline",
+        "-f",
+        "connection.uuid,802-11-wireless.ssid,802-11-wireless.mode,802-11-wireless-security.key-mgmt",
+        "connection",
+        "show",
+    ];
+    for &(_, uuid) in &ranked {
+        args.extend(["uuid", uuid]);
+    }
+    let details = run_cmd_capture(nmcli, &args).unwrap_or_default();
+    let mut by_uuid = BTreeMap::new();
+    for block in details.split("\n\n") {
+        let mut uuid = String::new();
+        let mut ssid = String::new();
+        let mut secured = false;
+        let mut mode = String::new();
+        for line in block.lines() {
+            let Ok([key, value]) = <[String; 2]>::try_from(fields(line)) else {
+                continue;
+            };
+            match key.as_str() {
+                "connection.uuid" => uuid = value,
+                "802-11-wireless.ssid" => ssid = value,
+                "802-11-wireless.mode" => mode = value,
+                "802-11-wireless-security.key-mgmt" => secured = !value.is_empty(),
+                _ => {}
+            }
+        }
+        if !ssid.is_empty() && matches!(mode.as_str(), "" | "infrastructure") {
+            by_uuid.insert(uuid, (ssid, secured));
+        }
+    }
+    ranked
+        .into_iter()
+        .filter_map(|(_, uuid)| by_uuid.remove(uuid).map(|key| (key, uuid.to_owned())))
+        .collect()
+}
+
+fn networks(scan: &str, profiles: &Profiles) -> Vec<WifiNetwork> {
     let mut discovered: BTreeMap<String, WifiNetwork> = BTreeMap::new();
     for line in scan.lines() {
         let Ok([active, ssid, signal, security]) = <[String; 4]>::try_from(fields(line)) else {
@@ -161,15 +241,17 @@ fn networks(scan: &str, profiles: &str) -> Vec<WifiNetwork> {
         if ssid.is_empty() {
             continue;
         }
+        let secured = !matches!(security.trim(), "" | "--");
         let network = WifiNetwork {
-            profile: profiles.get(&ssid).cloned(),
+            profile: profiles.get(&(ssid.clone(), secured)).cloned(),
             ssid: ssid.clone(),
             signal: signal.parse::<u8>().unwrap_or(0).min(100),
-            secured: !matches!(security.trim(), "" | "--"),
+            secured,
             connected: active == "*",
         };
         let best = discovered.entry(ssid).or_insert_with(|| network.clone());
-        if (network.connected, network.signal) > (best.connected, best.signal) {
+        let rank = |ap: &WifiNetwork| (ap.connected, ap.profile.is_some(), ap.signal);
+        if rank(&network) > rank(best) {
             *best = network;
         }
     }
@@ -177,6 +259,7 @@ fn networks(scan: &str, profiles: &str) -> Vec<WifiNetwork> {
     result.sort_by_key(|network| {
         (
             std::cmp::Reverse(network.connected),
+            std::cmp::Reverse(network.profile.is_some()),
             std::cmp::Reverse(network.signal),
         )
     });
@@ -184,7 +267,7 @@ fn networks(scan: &str, profiles: &str) -> Vec<WifiNetwork> {
     result
 }
 
-fn query_nmcli(nmcli: &Path) -> WifiStatus {
+fn query_nmcli(nmcli: &Path, rescan: &str) -> WifiStatus {
     let Some(radios) = run_cmd_capture(nmcli, &["-t", "-f", "WIFI-HW,WIFI", "radio"]) else {
         return WifiStatus::default();
     };
@@ -209,13 +292,11 @@ fn query_nmcli(nmcli: &Path) -> WifiStatus {
             "wifi",
             "list",
             "--rescan",
-            "auto",
+            rescan,
         ],
     )
     .unwrap_or_default();
-    let profiles = run_cmd_capture(nmcli, &["-t", "-f", "UUID,TYPE,NAME", "connection", "show"])
-        .unwrap_or_default();
-    let networks = networks(&scan, &profiles);
+    let networks = networks(&scan, &saved_profiles(nmcli));
     let active = networks.iter().find(|network| network.connected);
     WifiStatus {
         available,
@@ -248,6 +329,26 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires an active NetworkManager Wi-Fi connection"]
+    fn cached_scan_recognizes_active_profile() {
+        let nmcli = find_in_path("nmcli").expect("nmcli");
+        let status = query_nmcli(&nmcli, "no");
+        let active = run_cmd_capture(
+            &nmcli,
+            &["-t", "-f", "UUID", "connection", "show", "--active"],
+        )
+        .expect("active connections");
+        // Do not include private network identifiers in failure messages.
+        assert!(status.networks.iter().any(|network| {
+            network.connected
+                && network
+                    .profile
+                    .as_deref()
+                    .is_some_and(|uuid| active.lines().any(|line| line == uuid))
+        }));
+    }
+
+    #[test]
     fn password_is_piped_for_new_and_saved_connections() {
         use std::{fs, os::unix::fs::PermissionsExt};
 
@@ -265,7 +366,7 @@ case "$*" in
 esac
 "#).unwrap();
         fs::set_permissions(&nmcli, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut network = networks(" :Test AP:50:WPA2", "").remove(0);
+        let mut network = networks(" :Test AP:50:WPA2", &Profiles::new()).remove(0);
         for profile in [None, Some("sample-uuid".to_string())] {
             network.profile = profile;
             let password = WifiPassword("example passphrase".into());
@@ -276,9 +377,45 @@ esac
     }
 
     #[test]
+    fn saved_profiles_match_ssid_and_prefer_working_networks() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let dir = std::env::temp_dir().join(format!("wisp-profiles-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let nmcli = dir.join("nmcli");
+        fs::write(&nmcli, r#"#!/bin/sh
+set -eu
+case "$*" in
+    *"UUID,TYPE,ACTIVE,AUTOCONNECT,AUTOCONNECT-PRIORITY,TIMESTAMP connection show")
+        printf '%s\n' 'active:wifi:yes:yes:10:500' 'stale:wifi:no:no:20:0' 'other:ethernet:no:yes:0:0' ;;
+    *"connection show uuid stale uuid active")
+        for id in active stale; do
+            printf '%s\n' "connection.uuid:$id" '802-11-wireless.ssid:Lab\:East' \
+                '802-11-wireless.mode:infrastructure' '802-11-wireless-security.key-mgmt:wpa-psk' ''
+        done ;;
+    *) exit 1 ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&nmcli, fs::Permissions::from_mode(0o700)).unwrap();
+        let profiles = saved_profiles(&nmcli);
+        fs::remove_dir_all(dir).unwrap();
+        let scan = " :Lab\\:East:70:WPA2\n :Lab\\:East:98:--\n :Cafe:90:--";
+        let entries = networks(scan, &profiles);
+        assert_eq!(entries[0].profile.as_deref(), Some("active"));
+        assert!(entries[0].secured);
+        assert_eq!(entries[0].signal, 70);
+        assert!(
+            networks(" :Lab\\:East:98:--", &profiles)[0]
+                .profile
+                .is_none()
+        );
+    }
+
+    #[test]
     fn active_access_point_wins_and_profiles_match_escaped_names() {
         let scan = "*:Lab\\:East:40:WPA2\n :Lab\\:East:99:WPA2\n :Cafe:50:--";
-        let entries = networks(scan, "saved-uuid:802-11-wireless:Lab\\:East");
+        let profiles = Profiles::from([(("Lab:East".into(), true), "saved-uuid".into())]);
+        let entries = networks(scan, &profiles);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].profile.as_deref(), Some("saved-uuid"));
         assert_eq!(entries[0].signal, 40);

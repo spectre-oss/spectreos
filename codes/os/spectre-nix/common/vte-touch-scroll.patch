@@ -1,0 +1,29 @@
+# Let GTK's scrolling container arbitrate touchscreen drags before VTE
+# starts selection. Only a tap that survives gesture arbitration sends a
+# mouse press/release pair. Real mouse devices have a null sequence.
+#
+# Based on VTE 0.84.0, src/widget.cc (LGPL-3.0-or-later)
+# Copyright © 2008, 2009, 2010, 2018, 2019, 2020, 2021 Christian Persch
+# Copyright © 2001-2004,2009,2010 Red Hat, Inc.
+--- a/src/widget.cc
++++ b/src/widget.cc
+@@ -1361,4 +1361,8 @@ Widget::gesture_click_pressed(GtkGestureClick* gesture,
+         gtk_widget_grab_focus(gtk());
+
++        // Wait for release so that GtkScrolledWindow can claim the swipe.
++        if (gtk_gesture_single_get_current_sequence(GTK_GESTURE_SINGLE(gesture)))
++                return;
++
+         auto const event = mouse_event_from_gesture_click(EventBase::Type::eMOUSE_PRESS,
+                                                           gesture,
+@@ -1389,4 +1393,10 @@ Widget::gesture_click_released(GtkGestureClick* gesture,
+                 return;
+
++        if (sequence) {
++                auto const press = mouse_event_from_gesture_click(EventBase::Type::eMOUSE_PRESS,
++                                                                 gesture, press_count, x, y);
++                terminal()->widget_mouse_press(press);
++        }
++
+         auto const event = mouse_event_from_gesture_click(EventBase::Type::eMOUSE_RELEASE,
+                                                           gesture,

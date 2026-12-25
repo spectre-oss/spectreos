@@ -131,7 +131,7 @@ in {
     # notification CLI, icons, and helpers shared across all devices.
     environment.systemPackages = (with pkgs; [
       epiphany
-      gnome-console
+      (import ../terminal-pkg.nix { inherit pkgs; })
       gnome-control-center
       adwaita-icon-theme
       hicolor-icon-theme

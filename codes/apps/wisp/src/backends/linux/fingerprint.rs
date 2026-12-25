@@ -227,6 +227,10 @@ impl FingerprintBackend for SpectreFingerprintBackend {
     }
 
     fn set_keep_warm(&mut self, keep_warm: bool) {
+        // Some devices share their secure monitor with GPU initialization.
+        // Explicit lock-screen listening remains independent of prewarming.
+        let keep_warm =
+            keep_warm && std::env::var("WISP_FINGERPRINT_PREWARM").as_deref() != Ok("0");
         self.keep_warm.store(keep_warm, Ordering::Relaxed);
         if keep_warm && let Some(tx) = &self.tx {
             let _ = tx.send(FpCmd::Wake);

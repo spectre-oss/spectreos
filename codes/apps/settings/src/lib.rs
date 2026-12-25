@@ -1870,10 +1870,21 @@ impl SettingsApp {
                                     else if network.profile.is_some() { "Saved" }
                                     else if network.secured { "Secured" } else { "Open network" };
                                 let subtitle = format!("{state}  ·  {}%", network.signal);
-                                if paint_pref_row(f, id_base + 4010 + i as u64, Rect { x, y, width: w, height: 58.0 }, &network.ssid, &subtitle, p)
-                                    && sys.wifi_connecting.as_deref() != Some(&network.ssid)
-                                {
-                                    if network.secured && (!cfg!(target_arch = "wasm32") || network.profile.is_none()) {
+                                let saved = network.profile.is_some();
+                                let can_edit = saved && network.secured && !cfg!(target_arch = "wasm32");
+                                let width = if can_edit { (w - 48.0).max(0.0) } else { w };
+                                let join = paint_pref_row(f, id_base + 4010 + i as u64,
+                                    Rect { x, y, width, height: 58.0 }, &network.ssid, &subtitle, p);
+                                let mut edit = false;
+                                if can_edit {
+                                    let button = Rect { x: x + w - 44.0, y: y + 7.0, width: 44.0, height: 44.0 };
+                                    let response = f.target(id_base + 4200 + i as u64, button, "Edit Wi-Fi password", true, Role::Button);
+                                    f.state_layer(response, 22.0, p.on_surface);
+                                    f.paint_system_icon(button.inset(11.0), SystemIcon::Edit, p.on_surface_variant);
+                                    edit = response.clicked;
+                                }
+                                if (join || edit) && sys.wifi_connecting.as_deref() != Some(&network.ssid) {
+                                    if edit || (network.secured && !saved) {
                                         self.wifi_password_network = Some(network.clone());
                                         self.wifi_password.clear();
                                         self.wifi_password_visible = false;
