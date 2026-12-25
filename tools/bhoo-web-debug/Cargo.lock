@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "spectre-updater"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libbhoo 0.5.0",
 ]
