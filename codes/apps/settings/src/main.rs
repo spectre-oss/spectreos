@@ -62,7 +62,7 @@ fn build_installed_apps(sys: &SystemState) -> Vec<InstalledAppInfo> {
             id: "org.spectreos.Settings.desktop".into(),
             name: "SpectreOS Settings".into(),
             package: "org.spectreos.Settings".into(),
-            version: "0.1.0".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
             storage_mb: 12,
             builtin_idx: None,
             desktop_id: Some("org.spectreos.Settings.desktop".into()),
@@ -109,6 +109,18 @@ fn build_installed_apps(sys: &SystemState) -> Vec<InstalledAppInfo> {
             is_android: false,
         },
     ];
+    if let Some(version) = &sys.shiraz.version {
+        apps.push(InstalledAppInfo {
+            id: "org.spectreos.ShirazManager.desktop".into(),
+            name: "Shiraz".into(),
+            package: "org.spectreos.ShirazManager".into(),
+            version: version.clone(),
+            storage_mb: 0,
+            builtin_idx: None,
+            desktop_id: Some("org.spectreos.ShirazManager.desktop".into()),
+            is_android: false,
+        });
+    }
     for aapp in &sys.shiraz.installed_apps {
         apps.push(InstalledAppInfo {
             id: aapp.desktop_id.clone(),
@@ -180,6 +192,7 @@ fn load_history_file() -> Vec<NotificationHistoryEntry> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut start_page = SettingsPage::Home;
     let args: Vec<String> = std::env::args().collect();
+    let manager = args.get(1).is_some_and(|arg| arg == "--shiraz");
     if args
         .get(1)
         .is_some_and(|arg| arg == "--confirm-shiraz-install")
@@ -199,8 +212,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut sys = SystemState::default();
     let device = DeviceRuntimeInfo::probe();
-    let mut app = SettingsApp::default();
-    if start_page != SettingsPage::Home {
+    let mut app = if manager {
+        SettingsApp::shiraz_manager()
+    } else {
+        SettingsApp::default()
+    };
+    if !manager && start_page != SettingsPage::Home {
         app.navigate(start_page, 0.0);
     }
 
@@ -212,8 +229,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     window::run(
         WindowOptions {
-            title: "SpectreOS Settings".into(),
-            app_id: Some("org.spectreos.Settings".into()),
+            title: if manager { "Shiraz" } else { "SpectreOS Settings" }.into(),
+            app_id: Some(if manager {
+                "org.spectreos.ShirazManager"
+            } else {
+                "org.spectreos.Settings"
+            }.into()),
             size: [400, 765],
             decorations: false,
             capture: std::env::var_os("BHOO_CAPTURE").map(Into::into),
@@ -237,9 +258,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(k) = f.input().key
                 && k.pressed
                 && matches!(k.key, bhoo::Key::Escape)
-                && app.go_back(now)
             {
-                return FrameAction::Redraw;
+                if manager && app.current_page() == SettingsPage::Shiraz && !app.is_dialog_open() {
+                    return FrameAction::Exit;
+                }
+                if app.go_back(now) {
+                    return FrameAction::Redraw;
+                }
+            }
+            if app.current_page() == SettingsPage::Shiraz {
+                f.wake_at(last_shiraz_poll + 0.75);
             }
 
             let vp = f.viewport();
@@ -272,6 +300,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &ctx,
             );
 
+            if manager && app.current_page() == SettingsPage::Home {
+                return FrameAction::Exit;
+            }
             match act {
                 SettingsAction::ShowToast(msg) => {
                     toast = Some((msg, now + 2.4));

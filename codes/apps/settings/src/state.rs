@@ -238,6 +238,7 @@ pub struct ShirazInstalledApp {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShirazRuntimeInfo {
     pub available: bool,
+    pub version: Option<String>,
     pub state: ShirazRuntimeState,
     pub daemon_pid: Option<u32>,
     pub warm_ram_mb: u32,
@@ -1139,7 +1140,10 @@ pub fn load_shiraz_runtime_info() -> ShirazRuntimeInfo {
     #[cfg(all(not(target_arch = "wasm32"), not(test)))]
     {
         let mut info = ShirazRuntimeInfo::default();
-        info.available = detect_shiraz_root().is_some();
+        if let Some(root) = detect_shiraz_root() {
+            info.available = true;
+            info.version = installed_shiraz_version(&root);
+        }
 
         // 1. Read live daemon telemetry from `$XDG_RUNTIME_DIR/shiraz/status.json` (XDG BaseDir v0.8)
         if let Some(rt) = xdg_runtime_dir() {
@@ -1175,6 +1179,30 @@ pub fn load_shiraz_runtime_info() -> ShirazRuntimeInfo {
             .sort_by(|a, b| a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase()));
         info
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn installed_shiraz_version(root: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(root.join("VERSION")).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > 32 {
+        return None;
+    }
+    let mut buffer = String::new();
+    file.take(33).read_to_string(&mut buffer).ok()?;
+    if buffer.len() > 32 {
+        return None;
+    }
+    let version = buffer.trim();
+    let mut parts = version.split('.');
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if part.is_empty() || part.len() > 6 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    parts.next().is_none().then(|| version.to_owned())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1506,6 +1534,33 @@ pub fn save_lock_config(method: LockMethod, secret: &str, auto_lock: bool, timeo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn shiraz_version_comes_from_the_installed_runtime() {
+        let root = std::env::temp_dir().join(format!("shiraz-version-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("VERSION");
+        assert_eq!(installed_shiraz_version(&root), None);
+        std::fs::write(&path, "0.383.5\n").unwrap();
+        assert_eq!(installed_shiraz_version(&root).as_deref(), Some("0.383.5"));
+        for invalid in [
+            "", "v1", "1.2", "1.2.3.4", "1.2.3\nother", "1.2.3456789",
+            "1.2.3                             other",
+        ] {
+            std::fs::write(&path, invalid).unwrap();
+            assert_eq!(installed_shiraz_version(&root), None);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn shiraz_manager_starts_on_its_own_page() {
+        let manager = crate::SettingsApp::shiraz_manager();
+        assert_eq!(manager.current_page(), crate::SettingsPage::Shiraz);
+        assert_eq!(crate::SettingsApp::default().current_page(), crate::SettingsPage::Home);
+    }
 
     #[test]
     fn parses_shiraz_status_json_fields_and_apps() {

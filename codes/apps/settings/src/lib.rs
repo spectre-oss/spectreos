@@ -577,6 +577,14 @@ const ANIM_LABELS: &[&str] = &[
     "Animation scale 10x",
 ];
 impl SettingsApp {
+    /// The app drawer opens Android app management as its own root window.
+    pub fn shiraz_manager() -> Self {
+        Self {
+            page: SettingsPage::Shiraz,
+            ..Self::default()
+        }
+    }
+
     pub fn is_dialog_open(&self) -> bool {
         self.dialog != SettingsDialog::None
     }
@@ -2123,6 +2131,11 @@ impl SettingsApp {
                                         &mut self.apps_subtitle_buf,
                                         format_args!("Android (Shiraz) · v{}", app.version),
                                     );
+                                } else if app.package == "org.spectreos.ShirazManager" {
+                                    let _ = std::fmt::Write::write_fmt(
+                                        &mut self.apps_subtitle_buf,
+                                        format_args!("Android runtime · v{}", app.version),
+                                    );
                                 } else {
                                     let _ = std::fmt::Write::write_fmt(
                                         &mut self.apps_subtitle_buf,
@@ -2136,7 +2149,11 @@ impl SettingsApp {
                                     text_style(12.5, 400, 0),
                                 );
                                 if r.clicked {
-                                    push_page = Some(SettingsPage::AppInfo(i));
+                                    push_page = Some(if app.package == "org.spectreos.ShirazManager" {
+                                        SettingsPage::Shiraz
+                                    } else {
+                                        SettingsPage::AppInfo(i)
+                                    });
                                 }
                             }
                         }
@@ -2313,6 +2330,9 @@ impl SettingsApp {
                         f.paint_rect(pill_r, 13.0, pill_bg);
                         f.styled_text(pill_r, status_label, pill_fg, text_style(11.5, 600, 1));
 
+                        let runtime_title = sys.shiraz.version.as_ref()
+                            .map(|v| format!("Shiraz {v}"))
+                            .unwrap_or_else(|| "Shiraz Runtime".into());
                         f.styled_text(
                             Rect {
                                 x: hero.x + 74.0,
@@ -2320,7 +2340,7 @@ impl SettingsApp {
                                 width: hero.width - 74.0 - pill_w - 22.0,
                                 height: 22.0,
                             },
-                            "Shiraz Runtime",
+                            &runtime_title,
                             p.on_surface,
                             text_style(17.0, 600, 0),
                         );
@@ -2352,7 +2372,7 @@ impl SettingsApp {
                         let launch_suffix = sys
                             .shiraz
                             .last_launch_ms
-                            .map(|ms| format!(" · Last launch {ms} ms"))
+                            .map(|ms| format!(" · Daemon {ms} ms"))
                             .unwrap_or_default();
                         let sub_line_2 = format!(
                             "{} Android apps · {} running{}",
