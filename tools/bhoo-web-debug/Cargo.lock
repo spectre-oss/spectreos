@@ -45,7 +45,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "bhoo-web-debug"
 version = "0.1.0"
 dependencies = [
- "libbhoo 0.4.0",
+ "libbhoo 0.5.0",
  "spectre-calendar",
  "spectre-files",
  "spectre-keyboard",
@@ -612,7 +612,7 @@ dependencies = [
  "chrono-tz",
  "iana-time-zone",
  "ical",
- "libbhoo 0.4.0",
+ "libbhoo 0.5.0",
  "libc",
  "rrule",
  "serde",
@@ -625,7 +625,7 @@ name = "spectre-files"
 version = "0.3.0"
 dependencies = [
  "image",
- "libbhoo 0.4.0",
+ "libbhoo 0.5.0",
  "libc",
  "zip",
 ]
@@ -634,7 +634,7 @@ dependencies = [
 name = "spectre-keyboard"
 version = "0.4.0"
 dependencies = [
- "libbhoo 0.4.0",
+ "libbhoo 0.5.0",
  "serde",
  "serde_json",
 ]
@@ -657,21 +657,21 @@ version = "0.1.0"
 name = "spectre-settings"
 version = "0.4.1"
 dependencies = [
- "libbhoo 0.4.0",
+ "libbhoo 0.5.0",
 ]
 
 [[package]]
 name = "spectre-updater"
 version = "0.3.0"
 dependencies = [
- "libbhoo 0.4.0",
+ "libbhoo 0.5.0",
 ]
 
 [[package]]
 name = "spectre-wallpaper"
 version = "0.2.0"
 dependencies = [
- "libbhoo 0.4.0",
+ "libbhoo 0.5.0",
  "spectre-files",
 ]
 
@@ -888,7 +888,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "image",
- "libbhoo 0.4.0",
+ "libbhoo 0.5.0",
  "png",
  "spectre-calendar",
  "spectre-files",
