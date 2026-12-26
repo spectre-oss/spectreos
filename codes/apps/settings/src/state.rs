@@ -1252,13 +1252,62 @@ fn installed_shiraz_version(root: &std::path::Path) -> Option<String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn is_shiraz_root(p: &std::path::Path) -> bool {
-    p.join("bin-rust/shiraz-daemon").is_file()
-        || p.join("bin/shiraz-daemon").is_file()
-        || p.join("bin-rust/shiraz-cli").is_file()
-        || p.join("bin/shiraz-cli").is_file()
-        || p.join("src/shiraz/spectre_daemon.py").is_file()
-        || p.join("src/shiraz/cli.py").is_file()
+fn shiraz_binary(root: &std::path::Path, executable: &str) -> Option<std::path::PathBuf> {
+    ["bin-rust", "bin"].into_iter().map(|dir| root.join(dir).join(executable)).find(|path| {
+        if !path.is_file() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::io::Read;
+            use std::os::unix::fs::PermissionsExt;
+            let mut magic = [0; 4];
+            path.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+                && std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic)).is_ok()
+                && &magic == b"\x7fELF"
+        }
+        #[cfg(not(target_os = "linux"))]
+        true
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_shiraz_root(root: &std::path::Path) -> bool {
+    shiraz_binary(root, "shiraz-cli").is_some() && shiraz_binary(root, "shiraz-daemon").is_some()
+}
+
+/// Use the Nix launch environment, including the native approval dialog, when
+/// installed. A standalone Rust deployment has the same CLI subcommands.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn shiraz_command(root: &std::path::Path, args: &[&str]) -> Option<std::process::Command> {
+    shiraz_program(root, args, std::path::Path::new("/run/current-system/sw/bin"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shiraz_program(
+    root: &std::path::Path,
+    args: &[&str],
+    system_bin: &std::path::Path,
+) -> Option<std::process::Command> {
+    let (wrapper, binary, direct) = match args.first().copied()? {
+        "daemon" => ("shiraz-daemon", "shiraz-daemon", &args[1..]),
+        "launch-app" => ("shiraz-launch", "shiraz-cli", args),
+        "ctl" => ("shiraz-ctl", "shiraz-cli", args),
+        _ => return None,
+    };
+    let native = shiraz_binary(root, binary)?;
+    let installed = system_bin.join(wrapper);
+    let mut cmd = if installed.is_file() && installed.canonicalize().is_ok_and(|p| p.starts_with("/nix/store")) {
+        let mut c = std::process::Command::new(installed);
+        c.args(&args[1..]);
+        c
+    } else {
+        let mut c = std::process::Command::new(native);
+        c.args(direct);
+        c
+    };
+    cmd.env("SHIRAZ_HOME", root);
+    Some(cmd)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1580,6 +1629,38 @@ pub fn save_lock_config(method: LockMethod, secret: &str, auto_lock: bool, timeo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_os = "linux")]
+    fn rust_runtime_ignores_scripts_and_routes_native_commands() {
+        use std::{fs, os::unix::fs::symlink};
+        let root = std::env::temp_dir().join(format!("shiraz tools-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let sys = root.join("system");
+        let bin = root.join("bin-rust");
+        fs::create_dir(&bin).unwrap();
+        fs::create_dir_all(root.join("src/shiraz")).unwrap();
+        fs::write(root.join("src/shiraz/cli.py"), "").unwrap();
+        fs::write(bin.join("shiraz-cli"), "#!/bin/sh\n").unwrap();
+        assert!(!is_shiraz_root(&root));
+        fs::remove_file(bin.join("shiraz-cli")).unwrap();
+        for name in ["shiraz-cli", "shiraz-daemon"] {
+            symlink(std::env::current_exe().unwrap(), bin.join(name)).unwrap();
+        }
+        assert!(is_shiraz_root(&root));
+        let args = ["launch-app", "example.application", "--width", "400"];
+        let launch = shiraz_program(&root, &args, &sys).unwrap();
+        assert_eq!(launch.get_program(), bin.join("shiraz-cli"));
+        assert!(launch.get_args().eq(args));
+        let ctl = shiraz_program(&root, &["ctl", "refresh"], &sys).unwrap();
+        assert!(ctl.get_args().eq(["ctl", "refresh"]));
+        let daemon = shiraz_program(&root, &["daemon", "--no-aot"], &sys).unwrap();
+        assert_eq!(daemon.get_program(), bin.join("shiraz-daemon"));
+        assert!(daemon.get_args().eq(["--no-aot"]));
+        assert!(shiraz_program(&root, &["unknown"], &sys).is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     #[cfg(not(target_arch = "wasm32"))]

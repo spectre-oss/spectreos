@@ -5,11 +5,10 @@
 //! (`$XDG_CONFIG_HOME/autostart/org.spectreos.Shiraz.desktop`), and reads live telemetry
 //! from `$XDG_RUNTIME_DIR/shiraz/status.json`.
 
-use crate::backends::linux::find_in_path;
 use crate::services::shiraz::{ShirazBackend, ShirazConfig};
 use spectre_settings::{
-    ShirazRuntimeInfo, detect_shiraz_root, load_shiraz_runtime_info, xdg_config_home,
-    xdg_runtime_dir,
+    ShirazRuntimeInfo, detect_shiraz_root, load_shiraz_runtime_info, shiraz_command,
+    xdg_config_home, xdg_runtime_dir,
 };
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -64,8 +63,6 @@ fn dispatch_launch(
 
 pub struct LinuxShirazBackend {
     shiraz_root: Option<PathBuf>,
-    daemon_bin: Option<PathBuf>,
-    launch_bin: Option<PathBuf>,
     child: Option<Child>,
     status_request: mpsc::SyncSender<()>,
     status_result: mpsc::Receiver<ShirazRuntimeInfo>,
@@ -79,18 +76,6 @@ pub struct LinuxShirazBackend {
 impl LinuxShirazBackend {
     pub fn discover() -> Self {
         let shiraz_root = detect_shiraz_root();
-        let daemon_bin = find_in_path("shiraz-daemon").or_else(|| {
-            shiraz_root
-                .as_ref()
-                .map(|r| r.join("bin/shiraz-daemon"))
-                .filter(|p| p.is_file())
-        });
-        let launch_bin = find_in_path("shiraz-launch").or_else(|| {
-            shiraz_root
-                .as_ref()
-                .map(|r| r.join("bin/shiraz-launch"))
-                .filter(|p| p.is_file())
-        });
         let (status_request, requests) = mpsc::sync_channel(1);
         let (results, status_result) = mpsc::channel();
         let _ = std::thread::Builder::new()
@@ -104,8 +89,6 @@ impl LinuxShirazBackend {
             });
         Self {
             shiraz_root,
-            daemon_bin,
-            launch_bin,
             child: None,
             status_request,
             status_result,
@@ -153,50 +136,9 @@ impl LinuxShirazBackend {
                 .is_ok()
     }
 
-    fn apply_base_env(&self, cmd: &mut Command) {
-        cmd.env_remove("LD_LIBRARY_PATH")
-            .env_remove("BHOO_FONT")
-            .env_remove("RUST_LOG")
-            .env("SHIRAZ_FORM_FACTOR", "mobile")
-            .env("SHIRAZ_SINGLE_WINDOW", "1")
-            .env("XDG_SESSION_TYPE", "wayland")
-            .env("SDL_VIDEODRIVER", "wayland")
-            .env("XDG_CURRENT_DESKTOP", "Wisp:SpectreOS:GNOME");
-        if let Some(ref wd) = self.wayland_display {
-            cmd.env("WAYLAND_DISPLAY", wd);
-        }
-        if let Some(ref root) = self.shiraz_root {
-            cmd.env("SHIRAZ_HOME", root);
-            let py_src = root.join("src");
-            let existing = std::env::var("PYTHONPATH").unwrap_or_default();
-            let py_path = if existing.is_empty() {
-                py_src.display().to_string()
-            } else {
-                format!("{}:{existing}", py_src.display())
-            };
-            cmd.env("PYTHONPATH", py_path);
-        }
-    }
-
     fn refresh_discovery(&mut self) {
         if self.shiraz_root.is_none() {
             self.shiraz_root = detect_shiraz_root();
-        }
-        if self.daemon_bin.is_none() {
-            self.daemon_bin = find_in_path("shiraz-daemon").or_else(|| {
-                self.shiraz_root
-                    .as_ref()
-                    .map(|r| r.join("bin/shiraz-daemon"))
-                    .filter(|p| p.is_file())
-            });
-        }
-        if self.launch_bin.is_none() {
-            self.launch_bin = find_in_path("shiraz-launch").or_else(|| {
-                self.shiraz_root
-                    .as_ref()
-                    .map(|r| r.join("bin/shiraz-launch"))
-                    .filter(|p| p.is_file())
-            });
         }
     }
 
@@ -209,12 +151,13 @@ impl LinuxShirazBackend {
         if self.daemon_alive() {
             return;
         }
-        let mut cmd = if let Some(ref bin) = self.daemon_bin {
-            Command::new(bin)
-        } else {
-            let mut c = Command::new("python3");
-            c.args(["-m", "shiraz", "daemon"]);
-            c
+        let Some(mut cmd) = self
+            .shiraz_root
+            .as_deref()
+            .and_then(|root| shiraz_command(root, &["daemon"]))
+        else {
+            tracing::warn!("Rust Shiraz daemon unavailable");
+            return;
         };
         if !cfg.prewarm_memory {
             cmd.arg("--no-prewarm");
@@ -235,7 +178,7 @@ impl LinuxShirazBackend {
             "--scale",
             &format!("{:.2}", self.scale),
         ]);
-        self.apply_base_env(&mut cmd);
+        apply_mobile_env(&mut cmd, self.wayland_display.as_deref());
         let stderr_cfg = xdg_runtime_dir()
             .map(|d| d.join("shiraz"))
             .and_then(|dir| {
@@ -301,17 +244,22 @@ impl LinuxShirazBackend {
             return;
         }
         let _ = std::fs::create_dir_all(&autostart_dir);
-        let exec = if let Some(ref bin) = self.daemon_bin {
-            bin.display().to_string()
-        } else if let Some(ref root) = self.shiraz_root {
-            format!(
-                "env SHIRAZ_HOME={} PYTHONPATH={} python3 -m shiraz daemon",
-                root.display(),
-                root.join("src").display()
-            )
-        } else {
-            "shiraz-daemon".to_string()
+        let Some(root) = self.shiraz_root.as_deref() else {
+            return;
         };
+        let Some(cmd) = shiraz_command(root, &["daemon"]) else {
+            return;
+        };
+        let Some(exec) = cmd.get_program().to_str().and_then(desktop_arg) else {
+            return;
+        };
+        let Some(home) = root
+            .to_str()
+            .and_then(|p| desktop_arg(&format!("SHIRAZ_HOME={p}")))
+        else {
+            return;
+        };
+        let exec = format!("env {home} {exec}");
         let body = format!(
             "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Shiraz Android Runtime\nComment=Pre-warm Shiraz Android compatibility runtime in memory\nExec={exec}\nHidden=false\nX-GNOME-Autostart-enabled=true\nOnlyShowIn=Wisp;SpectreOS;Phosh;\n"
         );
@@ -320,6 +268,42 @@ impl LinuxShirazBackend {
             let _ = std::fs::rename(&tmp, &path);
         }
     }
+}
+
+fn apply_mobile_env(cmd: &mut Command, display: Option<&str>) {
+    cmd.env_remove("LD_LIBRARY_PATH")
+        .env_remove("BHOO_FONT")
+        .env_remove("RUST_LOG")
+        .env("SHIRAZ_FORM_FACTOR", "mobile")
+        .env("SHIRAZ_SINGLE_WINDOW", "1")
+        .env("XDG_SESSION_TYPE", "wayland")
+        .env("SDL_VIDEODRIVER", "wayland")
+        .env("XDG_CURRENT_DESKTOP", "Wisp:SpectreOS:GNOME");
+    if let Some(wd) = display {
+        cmd.env("WAYLAND_DISPLAY", wd);
+    }
+}
+
+// XDG Exec is not a shell. Escape reserved characters for both desktop
+// string parsing and argument parsing, including literal field-code markers.
+fn desktop_arg(value: &str) -> Option<String> {
+    if value.chars().any(char::is_control) {
+        return None;
+    }
+    let mut result = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '\\' => result.push_str("\\\\\\\\"),
+            '"' | '$' | '\x60' => {
+                result.push_str("\\\\");
+                result.push(c);
+            }
+            '%' => result.push_str("%%"),
+            _ => result.push(c),
+        }
+    }
+    result.push('"');
+    Some(result)
 }
 
 fn escape_json(s: &str) -> String {
@@ -373,8 +357,7 @@ impl ShirazBackend for LinuxShirazBackend {
         info.available = self.is_available();
         if !info.available && self.config.enabled {
             info.state = spectre_settings::ShirazRuntimeState::Error;
-            info.error_message =
-                Some("Shiraz runtime not deployed (/home/spectre/shiraz or /opt/shiraz)".into());
+            info.error_message = Some("The Rust Shiraz runtime is not installed.".into());
         }
         Some(info)
     }
@@ -388,95 +371,64 @@ impl ShirazBackend for LinuxShirazBackend {
         let pkg = package.to_string();
         let w = self.width;
         let h = self.height;
-        let launch_bin = self.launch_bin.clone();
-        let shiraz_root = self.shiraz_root.clone();
-        let wayland_display = self.wayland_display.clone();
+        let root = self.shiraz_root.clone();
+        let display = self.wayland_display.clone();
         let payload = format!(
             r#"{{"cmd":"launch","package":"{}","width":{},"height":{}}}"#,
             escape_json(package),
             w,
             h
         );
-        if let Some(sock) = sock.filter(|p| p.exists()) {
-            std::thread::spawn(move || {
-                match dispatch_launch(UnixStream::connect(sock), &payload, Duration::from_secs(3)) {
-                    LaunchDispatch::Confirmed => return,
-                    LaunchDispatch::Rejected => {
-                        tracing::warn!("Shiraz daemon rejected launch");
-                        return;
+        // Resolving a wrapper, checking the socket and waiting for a cold
+        // launcher all involve I/O. None belongs on the compositor thread.
+        std::thread::Builder::new()
+            .name("shiraz-launch".into())
+            .spawn(move || {
+                if let Some(sock) = sock {
+                    match dispatch_launch(
+                        UnixStream::connect(sock),
+                        &payload,
+                        Duration::from_secs(3),
+                    ) {
+                        LaunchDispatch::Confirmed => return,
+                        LaunchDispatch::Rejected => {
+                            tracing::warn!("Shiraz daemon rejected launch");
+                            return;
+                        }
+                        LaunchDispatch::Unconfirmed => {
+                            tracing::warn!(
+                                "Shiraz launch reply missing, leaving the request in flight"
+                            );
+                            return;
+                        }
+                        LaunchDispatch::Unavailable => {}
                     }
-                    LaunchDispatch::Unconfirmed => {
-                        tracing::warn!(
-                            "Shiraz launch reply missing, leaving the request in flight"
-                        );
-                        return;
-                    }
-                    LaunchDispatch::Unavailable => {}
                 }
-                tracing::warn!("Shiraz socket unavailable, falling back to shiraz-launch");
-                let mut cmd = if let Some(ref bin) = launch_bin {
-                    let mut c = Command::new(bin);
-                    c.arg(&pkg);
-                    c
-                } else if shiraz_root.is_some() {
-                    let mut c = Command::new("python3");
-                    c.args(["-m", "shiraz", "launch-app", &pkg]);
-                    c
-                } else {
+                let args = [
+                    "launch-app",
+                    &pkg,
+                    "--width",
+                    &w.to_string(),
+                    "--height",
+                    &h.to_string(),
+                ];
+                let Some(mut cmd) = root.as_deref().and_then(|p| shiraz_command(p, &args)) else {
+                    tracing::warn!("Rust Shiraz launcher unavailable");
                     return;
                 };
-                cmd.args(["--width", &w.to_string(), "--height", &h.to_string()])
-                    .env_remove("LD_LIBRARY_PATH")
-                    .env_remove("BHOO_FONT")
-                    .env_remove("RUST_LOG")
-                    .env("SHIRAZ_FORM_FACTOR", "mobile")
-                    .env("SHIRAZ_SINGLE_WINDOW", "1")
-                    .env("XDG_SESSION_TYPE", "wayland")
-                    .env("SDL_VIDEODRIVER", "wayland")
-                    .env("XDG_CURRENT_DESKTOP", "Wisp:SpectreOS:GNOME");
-                if let Some(ref wd) = wayland_display {
-                    cmd.env("WAYLAND_DISPLAY", wd);
-                }
-                if let Some(ref root) = shiraz_root {
-                    cmd.env("SHIRAZ_HOME", root);
-                    cmd.env("PYTHONPATH", root.join("src"));
-                }
-                let _ = cmd
+                apply_mobile_env(&mut cmd, display.as_deref());
+                if !cmd
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
-                    .spawn();
-            });
-            return Ok(());
-        }
-
-        // Cold/warming fallback: spawn `shiraz-launch` detached so compositor stays 60Hz smooth
-        let mut cmd = if let Some(ref bin) = self.launch_bin {
-            let mut c = Command::new(bin);
-            c.arg(package);
-            c
-        } else if self.shiraz_root.is_some() {
-            let mut c = Command::new("python3");
-            c.args(["-m", "shiraz", "launch-app", package]);
-            c
-        } else {
-            return Err("Shiraz runtime is not installed".into());
-        };
-        cmd.args([
-            "--width",
-            &self.width.to_string(),
-            "--height",
-            &self.height.to_string(),
-        ]);
-        self.apply_base_env(&mut cmd);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        cmd.spawn()
-            .map(|_| {
-                tracing::info!("Spawned shiraz-launch for '{package}'");
+                    .status()
+                    .is_ok_and(|status| status.success())
+                {
+                    tracing::warn!("Rust Shiraz launcher failed");
+                }
             })
-            .map_err(|e| format!("spawn shiraz-launch failed: {e}"))
+            .map(|_| ())
+            .map_err(|e| format!("Cannot start Shiraz launch worker: {e}"))
     }
 
     fn stop_package(&mut self, package: &str) {
@@ -519,6 +471,13 @@ impl Drop for LinuxShirazBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autostart_quotes_rust_paths_and_rejects_extra_lines() {
+        assert_eq!(desktop_arg("a b%u").as_deref(), Some("\"a b%%u\""));
+        assert_eq!(desktop_arg("$dir").as_deref(), Some("\"\\\\$dir\""));
+        assert_eq!(desktop_arg("a\nExec=b"), None);
+    }
 
     #[test]
     fn only_a_missing_daemon_can_fall_back_to_a_second_launch() {

@@ -19,41 +19,11 @@ use spectre_settings::{
 use std::process::{Command, Stdio};
 
 fn run_shiraz_cli(args: &[&str]) {
-    // Prefer native Rust Shiraz wrappers (`shiraz-launch` / `shiraz-ctl`) over Python.
-    let (bin, forwarded) = match args {
-        ["launch-app", rest @ ..] => ("shiraz-launch", rest),
-        ["ctl", rest @ ..] => ("shiraz-ctl", rest),
-        _ => ("shiraz-ctl", args),
-    };
-    if Command::new(bin)
-        .args(forwarded)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
-    {
-        return;
-    }
-    if let Some(root) = detect_shiraz_root() {
-        let py_src = root.join("src");
-        let existing = std::env::var("PYTHONPATH").unwrap_or_default();
-        let py_path = if existing.is_empty() {
-            py_src.display().to_string()
-        } else {
-            format!("{}:{existing}", py_src.display())
-        };
-        let mut cmd = Command::new("python3");
-        cmd.arg("-m")
-            .arg("shiraz")
-            .args(args)
-            .env("PYTHONPATH", py_path)
-            .env("SHIRAZ_HOME", &root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let _ = cmd.spawn();
-    }
+    let Some(root) = detect_shiraz_root() else { return };
+    let Some(mut cmd) = spectre_settings::shiraz_command(&root, args) else { return };
+    let _ = std::thread::Builder::new().name("settings-shiraz".into()).spawn(move || {
+        let _ = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    });
 }
 
 fn build_installed_apps(sys: &SystemState) -> Vec<InstalledAppInfo> {

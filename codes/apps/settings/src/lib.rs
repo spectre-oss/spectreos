@@ -51,7 +51,7 @@ pub use state::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use state::{
-    detect_shiraz_root, parse_shiraz_status_json, xdg_config_home, xdg_data_home, xdg_runtime_dir,
+    detect_shiraz_root, parse_shiraz_status_json, shiraz_command, xdg_config_home, xdg_data_home, xdg_runtime_dir,
 };
 pub use widgets::{
     emphasized_decelerate, lerp, paint_h_slider, paint_lock_notif_figure, paint_navigation_figure,
