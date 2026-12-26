@@ -105,6 +105,18 @@ motion interval ends with the swap following the last animated frame. Whole-wind
 rates also include idle time, so use a continuous gesture or a selected time range
 to assess pacing. Stage timings can overlap. No screen pixels are recorded.
 
+On Linux, `startup.request_to_first_swap_ms` includes the time from the Rust
+daemon receiving a launch to the first SDL swap when the runtime recorded a
+request timestamp. The `startup.stage_ms` entries measure successive intervals
+after Java entry. A missing stage contributes to the next recorded interval.
+The first input or a visibility change ends this measurement.
+
+For a page change within one activity, inspect the action’s `peak_stages`.
+It identifies the longest callback, dispatch, decode, scaling and upload
+durations with each submission time relative to touch release. Frame rows
+include the dimensions of the largest recorded image operations. These
+intervals can overlap. Use the actual swap and display times to assess pacing.
+
 The separate Wisp animation and list benchmarks report `refresh_source` for the
 frame budget. They prefer `wp_presentation`, then `wl_output`, then `assumed_60hz`
 when neither reports a period. Check `output_refresh_assumed` before treating the

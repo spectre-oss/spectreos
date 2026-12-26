@@ -24,7 +24,17 @@ from itertools import pairwise
 from pathlib import Path
 
 MAX_EVENTS = 200_000
+STARTUP_STAGES = {
+    "display_ready",
+    "process_ready",
+    "app_attached",
+    "providers_ready",
+    "app_created",
+    "activity_created",
+    "surface_ready",
+}
 KINDS = {
+    *STARTUP_STAGES,
     "start",
     "down",
     "up",
@@ -47,6 +57,13 @@ MOTIONS = {
     "drawer_close",
 }
 COUNTERS = (
+    "decodes",
+    "decode_w",
+    "decode_h",
+    "scaled_w",
+    "scaled_h",
+    "upload_w",
+    "upload_h",
     "measures",
     "shapes",
     "uncached",
@@ -62,6 +79,7 @@ COUNTERS = (
 )
 FIELDS = {
     "t_us",
+    "request_us",
     "launch_us",
     "layout_us",
     "setup_us",
@@ -92,6 +110,8 @@ FIELDS = {
     "render_us",
     "progress",
     *COUNTERS,
+    "decode_us",
+    "scale_us",
     "upload_us",
     "flush_us",
     "copy_us",
@@ -219,6 +239,37 @@ def pacing(times, hz):
     return report
 
 
+def startup(events, entry):
+    """Split startup into non-overlapping intervals up to the first SDL swap."""
+    start = previous = entry["t_us"]
+    request = entry.get("request_us")
+    report = {}
+    if request is not None and 0 < request <= start:
+        report["request_to_activity_entry_ms"] = ms(start - request)
+    phases = {}
+    for event in events:
+        time = event["t_us"]
+        if time < start:
+            continue
+        kind = event["event"]
+        if kind in {"down", "up", "hidden", "shown"}:
+            break
+        if kind in STARTUP_STAGES or kind in {"submit", "swap"}:
+            if kind in phases:
+                continue
+            phases[kind] = ms(time - previous)
+            previous = time
+            if kind in {"submit", "swap"}:
+                report["activity_entry_to_first_" + kind + "_ms"] = ms(time - start)
+                if "request_to_activity_entry_ms" in report:
+                    report["request_to_first_" + kind + "_ms"] = ms(time - request)
+            if kind == "swap":
+                break
+    if phases:
+        report["stage_ms"] = phases
+    return report
+
+
 def background_windows(events):
     """Keep inactive time out of frame pacing and measure the next repaint."""
     windows = []
@@ -328,6 +379,19 @@ def actions(events, hz, window_us, display_times=()):
         if draws:
             keys = ("setup_us", "layout_us", "draw_us", "compose_us", "post_us")
             longest = max(draws, key=lambda e: sum(e.get(k, 0) for k in keys))
+            # Compose can change screens without an Activity launch. Keep the
+            # slowest callback, upload or decode visible even when that work
+            # happens after the first response and before the next layout.
+            peaks = {}
+            for key in ("callbacks_us", "dispatch_us", "decode_us", "scale_us", "upload_us"):
+                peak = max(draws, key=lambda e: e.get(key, 0))
+                if peak.get(key):
+                    peaks[key.removesuffix("_us")] = {
+                        "duration_ms": ms(peak[key]),
+                        "submit_ms": ms(peak["t_us"] - start),
+                    }
+            if peaks:
+                row["peak_stages"] = peaks
             for name, frame in (("first_frame", draws[0]), ("longest_render", longest)):
                 row[name] = {
                     k.removesuffix("_us") + "_ms": ms(frame[k])
@@ -450,6 +514,8 @@ def frame_stats(lines, hz, start_ms, duration_ms, limit=0):
 
 
 FRAME_STAGES = (
+    "decode_us",
+    "scale_us",
     "upload_us",
     "flush_us",
     "copy_us",
@@ -693,22 +759,12 @@ def main():
         flips = [e["t_us"] for e in wisp if e["event"] == "flip"]
     if args.app:
         events, legacy, _ = parse(read_lines(args.app))
-        starts = [e["t_us"] for e in events if e["event"] == "start"]
+        starts = [e for e in events if e["event"] == "start"]
         if len(starts) > 1:
             parser.error("select a single app run")
         report["background"] = background_windows(events)
         if starts:
-            report["startup"] = {}
-            for event in events:
-                if event["t_us"] < starts[0]:
-                    continue
-                if event["event"] in {"down", "up", "hidden", "shown"}:
-                    break
-                if event["event"] in {"submit", "swap"}:
-                    report["startup"].setdefault(
-                        "activity_entry_to_first_" + event["event"] + "_ms",
-                        ms(event["t_us"] - starts[0]),
-                    )
+            report["startup"] = startup(events, starts[0])
         if args.timeline:
             report["app_frames"] = app_timeline(
                 events,

@@ -15,6 +15,46 @@ def samples(*rows, wisp=False):
 
 
 class AnimationAnalysis(unittest.TestCase):
+    def test_same_activity_reports_work_after_first_response(self):
+        events = samples(
+            "up t_us=5",
+            "submit t_us=15 dispatch_us=2",
+            "swap t_us=25",
+            "submit t_us=160005 dispatch_us=50000 decode_us=17000 scale_us=60000 "
+            "decode_w=256 decode_h=512 scaled_w=512 scaled_h=1024 upload_us=8000 "
+            "upload_w=512 upload_h=1024 decodes=1 filename=private",
+            "swap t_us=162005",
+        )
+        action = PROFILE["actions"](events, 60, 900000)[0]
+        self.assertNotIn("launch_ms", action)
+        self.assertEqual(action["first_swap_ms"], 0.02)
+        self.assertEqual(action["peak_stages"]["dispatch"], {"duration_ms": 50, "submit_ms": 160})
+        self.assertEqual(action["peak_stages"]["upload"]["duration_ms"], 8)
+        row = PROFILE["app_timeline"](events, 60, 900000, 10)["frames"][1]
+        self.assertEqual((row["decode_ms"], row["scale_ms"]), (17, 60))
+        self.assertEqual((row["decode_w"], row["upload_h"]), (256, 1024))
+        self.assertNotIn("filename", row)
+
+    def test_request_to_swap_counts_each_startup_interval_once(self):
+        events = samples(
+            "start t_us=3000 request_us=1000",
+            "display_ready t_us=5000",
+            "app_created t_us=9000",
+            "submit t_us=18000",
+            "submit t_us=19000",
+            "swap t_us=21000",
+            "swap t_us=28000",
+        )
+        report = PROFILE["startup"](events, events[0])
+        self.assertEqual(report["request_to_activity_entry_ms"], 2)
+        self.assertEqual(report["activity_entry_to_first_swap_ms"], 18)
+        self.assertEqual(report["request_to_first_submit_ms"], 17)
+        self.assertEqual(report["request_to_first_swap_ms"], 20)
+        self.assertEqual(report["stage_ms"]["submit"], 9)
+        self.assertEqual(sum(report["stage_ms"].values()), 18)
+        events = samples("start t_us=10 request_us=11", "down t_us=12", "swap t_us=14")
+        self.assertEqual(PROFILE["startup"](events, events[0]), {})
+
     def test_inactive_time_never_counts_as_dropped_animation_frames(self):
         events = samples(
             "up t_us=5",
