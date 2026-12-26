@@ -1945,6 +1945,7 @@ impl WispCompositorState {
     }
 
     fn begin_screen_off(&mut self, reason: &str) {
+        self.shell.viewfinder.stop();
         if self.screen_off_transition.is_some() {
             return;
         }
@@ -1979,6 +1980,7 @@ impl WispCompositorState {
     }
 
     fn sleep_and_lock(&mut self, reason: &str) {
+        self.shell.viewfinder.stop();
         self.shell.settings_app.clear_wifi_share(&mut self.shell.sys);
         self.keyboard_frame.clear();
         self.keyboard_slide = KeyboardSlide::default();
@@ -4064,6 +4066,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut shell = Box::new(WispShell::<NoopEmbeddedApps>::default());
     shell.set_native_compositor(true);
+    shell.viewfinder.configure();
     let mut hw = SystemServices::new(crate::backends::discover(), &mut shell.sys);
     shell.time_service = hw.time.clone();
     hw.boost_gpu(Duration::from_millis(1200));

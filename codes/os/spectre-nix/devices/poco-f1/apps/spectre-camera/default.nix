@@ -12,14 +12,16 @@ stdenv.mkDerivation {
   '';
   cmakeFlags = [ "-DQT_HOST_PATH=${qtHost}" "-DQT_HOST_PATH_CMAKE_DIR=${qtHost}/lib/cmake" ];
   postFixup = ''
-    wrapProgram $out/bin/spectre-capture-probe \
-      --set LIBCAMERA_IPA_MODULE_PATH "${libcamera}/lib/libcamera/ipa" \
-      --set LIBCAMERA_IPA_PROXY_PATH "${libcamera}/libexec/libcamera" \
-      --set LIBCAMERA_IPA_CONFIG_PATH "${libcamera}/share/libcamera/ipa" \
-      --set-default SPECTRE_IMX363_FULL_SENSOR 1 \
-      --set-default SPECTRE_IMX363_RAW_DENOISE 1 \
-      --set-default SPECTRE_IMX363_SHADING colour \
-      --set-default SPECTRE_IMX363_SUNNY_DEFECTS 1
+    for tool in spectre-capture-probe spectre-wisp-camera; do
+      wrapProgram "$out/bin/$tool" \
+        --set LIBCAMERA_IPA_MODULE_PATH "${libcamera}/lib/libcamera/ipa" \
+        --set LIBCAMERA_IPA_PROXY_PATH "${libcamera}/libexec/libcamera" \
+        --set LIBCAMERA_IPA_CONFIG_PATH "${libcamera}/share/libcamera/ipa" \
+        --set-default SPECTRE_IMX363_FULL_SENSOR 1 \
+        --set-default SPECTRE_IMX363_RAW_DENOISE 1 \
+        --set-default SPECTRE_IMX363_SHADING colour \
+        --set-default SPECTRE_IMX363_SUNNY_DEFECTS 1
+    done
     wrapProgram $out/bin/spectre-camera \
       --prefix QT_PLUGIN_PATH : "${qt6.qtbase}/${qt6.qtbase.qtPluginPrefix}:${qt6.qtwayland}/${qt6.qtbase.qtPluginPrefix}" \
       --prefix QML_IMPORT_PATH : "${qt6.qtdeclarative}/${qt6.qtbase.qtQmlPrefix}" \

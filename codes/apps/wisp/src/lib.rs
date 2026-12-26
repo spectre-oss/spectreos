@@ -15,6 +15,8 @@ pub use spectre_settings::{
 };
 
 mod apps;
+#[cfg(feature = "compositor")]
+mod viewfinder;
 mod home_layout;
 mod icons;
 mod settings_apps;
@@ -1156,6 +1158,8 @@ pub struct LauncherDemo<E: EmbeddedApps = NoopEmbeddedApps> {
     time_service: TimeService,
     clock: ClockReading,
     builtin_apps: Box<apps::BuiltInApps>,
+    #[cfg(feature = "compositor")]
+    viewfinder: viewfinder::Viewfinder,
 
     // Launcher states
     home_icons: Vec<HomeCell>,
@@ -1497,6 +1501,8 @@ impl<E: EmbeddedApps> Default for LauncherDemo<E> {
             clock: time_service.now(),
             time_service,
             builtin_apps: Box::default(),
+            #[cfg(feature = "compositor")]
+            viewfinder: viewfinder::Viewfinder::default(),
             home_icons: vec![
                 (1, 0, HomeApp::Builtin(AppId::ArcaneChat)),
                 (0, 4, HomeApp::Builtin(AppId::FDroid)),
@@ -4182,6 +4188,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.wayland_launch_frame = self.wayland_task_frame(TaskEntry::Single(app)).cloned();
         self.wayland_launch_capture_attempted = false;
         self.mode = ShellMode::Fullscreen(app);
+        #[cfg(feature = "compositor")]
+        if app == AppId::Camera && self.sys.camera_access && !self.lockscreen.locked {
+            self.viewfinder.open();
+        }
         if app == AppId::Wallpaper {
             self.launcher_sub = LauncherSub::WallpaperStyle;
         }
@@ -7161,6 +7171,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         input: Input,
         gmail_text: &mut String,
     ) {
+        #[cfg(feature = "compositor")]
+        self.viewfinder.visible(
+            self.mode == ShellMode::Fullscreen(AppId::Camera)
+                && self.sys.camera_access && !self.lockscreen.locked
+                && self.shade_stage == 0 && !self.power_open,
+        );
         self.status_layout_bounds.fill(None);
         f.set_system_font(bhoo::SystemFont::from_index(self.sys.font_style));
         self.clock = self.time_service.now();
@@ -17669,6 +17685,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         gmail_text: &mut String,
     ) -> ShellAction {
         match app {
+            #[cfg(feature = "compositor")]
+            AppId::Camera if self.viewfinder.available() => {
+                let foreground = self.mode == ShellMode::Fullscreen(AppId::Camera)
+                    && !self.lockscreen.locked && self.shade_stage == 0 && !self.power_open;
+                self.viewfinder.draw(f, bounds, id_base, self.sys.camera_access, foreground);
+                ShellAction::None
+            }
             AppId::Wallpaper => {
                 let phone = self.last_phone_rect;
                 let nav_h = self.nav_bar_height();
