@@ -186,6 +186,10 @@ impl AppId {
         Self::Telegram,
     ];
 
+    fn uses_wisp_screen(self) -> bool {
+        matches!(self, Self::Files | Self::Calendar | Self::Wallpaper | Self::Settings | Self::Phone | Self::Camera)
+    }
+
     fn is_launcher_placeholder(self) -> bool {
         matches!(
             self,
@@ -313,6 +317,24 @@ impl AppId {
 #[allow(dead_code)]
 pub use bhoo::SystemIcon as SysIcon;
 
+/// A validated dial action must never expose the number in a command trace.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DialTarget(String);
+
+impl DialTarget {
+    fn new(number: &str) -> Option<Self> {
+        let digits = number.strip_prefix('+').unwrap_or(number);
+        (!digits.is_empty() && number.len() <= 16 && digits.bytes().all(|d| d.is_ascii_digit()))
+            .then(|| Self(format!("tel:{number}")))
+    }
+}
+
+impl std::fmt::Debug for DialTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DialTarget(<private>)")
+    }
+}
+
 #[allow(dead_code)]
 /// Commands emitted by `WispShell` to the native Wayland compositor host for real app lifecycle
 /// and Freedesktop Desktop Notifications v1.3 D-Bus signals.
@@ -320,6 +342,7 @@ pub use bhoo::SystemIcon as SysIcon;
 pub enum HostCommand {
     LaunchOrFocus(AppId),
     JoinWifi(settings::state::WifiNetwork, Option<settings::state::WifiPassword>),
+    ManageWifi(settings::state::WifiNetwork, settings::state::WifiOperation),
     ConnectBluetooth(String, bool),
     OpenFile(std::path::PathBuf),
     LaunchFilesWindow(Option<std::path::PathBuf>),
@@ -329,6 +352,7 @@ pub enum HostCommand {
     },
     ShareFiles(Vec<std::path::PathBuf>),
     LaunchDesktopApp(String, Option<&'static str>),
+    Dial(String, DialTarget),
     ShirazLaunchPackage {
         package: String,
         desktop_id: Option<String>,
@@ -358,11 +382,14 @@ pub enum ShellAction {
     FocusTextField(u64),
     BlurTextField,
     JoinWifi(settings::state::WifiNetwork, Option<settings::state::WifiPassword>),
+    ManageWifi(settings::state::WifiNetwork, settings::state::WifiOperation),
     ConnectBluetooth(String, bool),
     OpenFile(std::path::PathBuf),
     LaunchFilesWindow(Option<std::path::PathBuf>),
     ShareFiles(Vec<std::path::PathBuf>),
     OpenDesktopApp(usize),
+    OpenSystemTool(AppId),
+    Dial(String),
     AdvancedRadioSettings(&'static str),
     OpenSettingsSub(settings::SettingsPage),
     OpenAppInfo(AppId),
@@ -1834,6 +1861,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
 
     pub fn set_native_compositor(&mut self, enabled: bool) {
         self.native_compositor = enabled;
+        self.builtin_apps.on_device = enabled;
         if enabled {
             #[cfg(not(target_arch = "wasm32"))]
             if let Ok(value) = std::env::var("WISP_DISPLAY_CORNER_RADIUS")
@@ -3709,7 +3737,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
 
     fn home_shortcut_index(&self, app: &HomeApp) -> Option<usize> {
         let desktop_backend = match app {
-            HomeApp::Builtin(app @ (AppId::Phone | AppId::Messaging)) => {
+            HomeApp::Builtin(app @ (AppId::Phone | AppId::Camera | AppId::Messaging)) => {
                 self.desktop_registry.find_for_builtin(*app)
             }
             _ => None,
@@ -4167,9 +4195,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             self.sys.save_persisted_settings();
             self.show_toast(format!("Enabling Shiraz for {name}…"), now);
         }
-        if self.native_compositor
-            && !matches!(app, AppId::Files | AppId::Calendar | AppId::Wallpaper)
-        {
+        if self.native_compositor && !app.uses_wisp_screen() {
             self.host_commands.push(HostCommand::LaunchOrFocus(app));
         }
 
@@ -4302,6 +4328,27 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         from_overview: bool,
         now: f64,
     ) {
+        // A persisted pin can predate Wisp's own launcher entries. Use
+        // Wisp for icon taps. An existing window in recents still refers
+        // to that window, including a deliberately opened system tool.
+        if !from_overview && argument.is_none()
+            && let Some(app) = self.desktop_registry.apps.get(idx).and_then(|d| d.wisp_tool())
+        {
+            self.open_app_from(app, origin, origin.is_some(), false, false, now);
+            return;
+        }
+        self.open_desktop_window(idx, argument, None, origin, from_overview, now);
+    }
+
+    fn open_desktop_window(
+        &mut self,
+        idx: usize,
+        argument: Option<&'static str>,
+        dial: Option<DialTarget>,
+        origin: Option<Rect>,
+        from_overview: bool,
+        now: f64,
+    ) {
         let Some(entry) = self.desktop_registry.apps.get(idx) else {
             return;
         };
@@ -4375,8 +4422,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 });
             }
         } else if self.native_compositor {
-            self.host_commands
-                .push(HostCommand::LaunchDesktopApp(desktop_id, argument));
+            self.host_commands.push(match dial {
+                Some(target) => HostCommand::Dial(desktop_id, target),
+                None => HostCommand::LaunchDesktopApp(desktop_id, argument),
+            });
         }
     }
 
@@ -4481,6 +4530,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     }
 
     fn go_home(&mut self, now: f64) {
+        self.settings_app.clear_wifi_share(&mut self.sys);
         self.go_home_with_rect(None, now);
     }
 
@@ -4622,6 +4672,20 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 hold,
             ),
         )
+    }
+
+    // Wayland clients exclude shell-owned status and navigation bars. Size
+    // both the painted card and its input/occlusion bounds to that viewport.
+    fn overview_client_rect(&self, task: TaskEntry, slot: Rect) -> Rect {
+        let Some(frame) = self.wayland_task_frame(task) else { return slot };
+        let (w,h) = (frame.width() as f32, frame.height() as f32);
+        if w <= 0.0 || h <= 0.0 || slot.width <= 0.0 || slot.height <= 0.0 {
+            return slot;
+        }
+        let scale = (slot.width/w).min(slot.height/h);
+        let width=w*scale;
+        let height=h*scale;
+        Rect { x:slot.x+(slot.width-width)*0.5, y:slot.y+(slot.height-height)*0.5, width, height }
     }
 
     fn overview_card_size(phone: Rect, content_top: f32, nav_h: f32) -> [f32; 2] {
@@ -4813,6 +4877,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     }
 
     fn open_overview_from(&mut self, entry: Option<OverviewEntry>, now: f64) {
+        self.settings_app.clear_wifi_share(&mut self.sys);
         let from_home = self.mode == ShellMode::Home;
         self.overview_focus_task = self.fullscreen_task();
         let from_empty_home = from_home && self.tasks.is_empty();
@@ -5076,6 +5141,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         match action {
             ShellAction::None => {}
             ShellAction::OpenApp(app) => self.open_app(app, now),
+            ShellAction::ManageWifi(network, op) => {
+                self.sys.wifi_error = None;
+                self.host_commands.push(HostCommand::ManageWifi(network, op))
+            }
             ShellAction::JoinWifi(network, password) => {
                 if network.connected || self.sys.wifi_connecting.as_deref() == Some(&network.ssid) {
                     return;
@@ -5119,6 +5188,30 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 self.show_toast(message, now);
             }
             ShellAction::OpenDesktopApp(idx) => self.open_desktop_app(idx, now),
+            ShellAction::Dial(number) => {
+                if let Some(target) = DialTarget::new(&number)
+                    && let Some(provider) = self.desktop_registry.find_default_for_uri(&target.0)
+                        .or_else(|| self.desktop_registry.find_for_builtin(AppId::Phone))
+                    && provider.shiraz_package.is_none() && !provider.exec_argv.is_empty()
+                    && let Some(idx) = self.desktop_registry.apps.iter().position(|d| d.id == provider.id)
+                {
+                    self.open_desktop_window(idx, None, Some(target), None, false, now);
+                } else {
+                    self.show_toast("No phone provider for this number", now);
+                }
+            }
+            ShellAction::OpenSystemTool(app) => {
+                if app == AppId::Camera && !self.sys.camera_access {
+                    self.show_toast("Camera access is off", now);
+                } else if matches!(app, AppId::Phone | AppId::Camera)
+                    && let Some(index) = self.desktop_registry.apps.iter()
+                        .position(|entry| entry.wisp_tool() == Some(app))
+                {
+                    self.open_desktop_window(index, None, None, None, false, now);
+                } else {
+                    self.show_toast("System tool unavailable", now);
+                }
+            }
             ShellAction::OpenSettingsSub(page) => {
                 self.settings_app.navigate(page, now);
                 self.open_app(AppId::Settings, now);
@@ -8714,7 +8807,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         };
         if let Some(frame) = self.wayland_task_frame(TaskEntry::Single(app)) {
             f.paint_rect(card, radius, backdrop);
-            f.paint_image(card, frame, ImageFit::Contain, radius);
+            f.paint_image(card, frame, ImageFit::Cover, radius);
         } else if app == AppId::Settings
             && let Some(snapshot) = &self.settings_return_snapshot
         {
@@ -8809,14 +8902,19 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
 
         let progress = cubic_bezier(0.22, 0.0, 0.12, 1.0, raw_t);
-        let card = lerp_rect(origin, phone, progress, progress);
+        let end = if self.wayland_launch_frame.is_some() { app_rect } else { phone };
+        let card = lerp_rect(origin, end, progress, progress);
         let radius = lerp(
             self.display_corner_radius * (1.0 - self.overview_reopen_progress),
             0.0,
             progress,
         );
+        if let Some(frame) = &self.wayland_launch_frame {
+            f.paint_image(card, frame, ImageFit::Cover, radius);
+            return;
+        }
         match target {
-            LaunchTarget::Builtin(app) if self.wayland_launch_frame.is_none() => {
+            LaunchTarget::Builtin(app) => {
                 self.paint_overview_app(f, app, phone, app_rect, card, radius, gmail_text);
             }
             _ => {
@@ -11494,6 +11592,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         // PNG/SVG icons) alongside Wisp built-in apps (avoiding duplicates when a built-in app
         // maps to a discovered `.desktop` entry).
         let phone_backend = self.desktop_registry.find_for_builtin(AppId::Phone);
+        let camera_backend = self.desktop_registry.find_for_builtin(AppId::Camera);
         let messages_backend = self.desktop_registry.find_for_builtin(AppId::Messaging);
         let mut drawer_items: Vec<DrawerItem> = Vec::new();
         for &a in AppId::ALL.iter() {
@@ -11503,12 +11602,14 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             // Phone and Messages share their launcher identities with the dock.
             let backend = match a {
                 AppId::Phone => phone_backend,
+                AppId::Camera => camera_backend,
                 AppId::Messaging => messages_backend,
                 AppId::Settings | AppId::Files | AppId::Calendar => None,
                 _ if self.desktop_registry.find_for_builtin(a).is_some() => continue,
                 _ => None,
             };
             if q.is_empty()
+                || (a == AppId::Phone && "calls".contains(&q))
                 || a.name().to_ascii_lowercase().contains(&q)
                 || backend.is_some_and(|entry| entry.matches_query(&q))
             {
@@ -11521,10 +11622,8 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             .map(|app| app.id.as_str());
         for (idx, dapp) in self.desktop_registry.apps.iter().enumerate() {
             // Fingerprint Lab is a hardware diagnostic, separate from launcher apps.
-            if ![phone_backend, messages_backend]
-                .into_iter()
-                .flatten()
-                .any(|entry| entry.id == dapp.id)
+            if dapp.wisp_tool().is_none()
+                && messages_backend.is_none_or(|entry| entry.id != dapp.id)
                 && Some(dapp.id.as_str()) != other_files_id
                 && dapp.id != "org.spectreos.Files.desktop"
                 && !dapp
@@ -15929,6 +16028,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 width: card_w,
                 height: card_h,
             };
+            let drawn = self.overview_client_rect(entry, drawn);
             let py = card_rad + 2.0;
             let raw = Rect {
                 x: drawn.x + 1.0,
@@ -16135,6 +16235,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 width: card.width - 2.0 * inset_x,
                 height: card.height - 2.0 * inset_y,
             };
+            let base_drawn = self.overview_client_rect(entry, base_drawn);
             let (mut drawn, mut card_rad) = if let Some(entry) = self.overview_enter_from {
                 let offset = i as f32 - (self.overview_scroll / step).round();
                 let x = if offset >= 1.0 {
@@ -16610,7 +16711,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     TaskEntry::Desktop(idx) => {
                         if let Some(frame) = self.wayland_task_frame(entry) {
                             f.paint_rect(target, card_rad, p.card_elevated);
-                            f.paint_image(target, frame, ImageFit::Contain, card_rad);
+                            f.paint_image(target, frame, ImageFit::Cover, card_rad);
                         } else if let Some(entry) = self.desktop_registry.apps.get(idx).cloned() {
                             f.paint_rect(target, card_rad, p.card_elevated);
                             let icon_img = self.desktop_registry.icon_for(&entry.id);
@@ -17662,6 +17763,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         ShellAction::FocusTextField(ID_WIFI_PASSWORD)
                     }
                     settings::SettingsAction::JoinWifi(network, password) => ShellAction::JoinWifi(network, password),
+                    settings::SettingsAction::ManageWifi(network, op) => ShellAction::ManageWifi(network, op),
                     settings::SettingsAction::ConnectBluetooth(address, connect) => {
                         ShellAction::ConnectBluetooth(address, connect)
                     }

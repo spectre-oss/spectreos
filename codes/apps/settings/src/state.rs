@@ -393,6 +393,45 @@ impl std::fmt::Debug for WifiPassword {
     }
 }
 
+/// A short-lived NetworkManager snapshot. No credentials enter this model.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WifiLink {
+    pub security: String,
+    pub frequency: String,
+    pub channel: String,
+    pub rate: String,
+    pub device: String,
+    pub ipv4: Vec<String>,
+    pub ipv6: Vec<String>,
+    pub gateway: Vec<String>,
+    pub dns: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiOperation {
+    Disconnect,
+    Forget,
+    Share(u64),
+}
+
+/// Encoded matrix only. Keep this out of diagnostics and persisted state.
+#[derive(PartialEq, Eq)]
+pub struct WifiQr {
+    pub request: u64,
+    pub side: usize,
+    pub modules: Vec<u8>,
+}
+impl std::fmt::Debug for WifiQr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[private Wi-Fi QR]")
+    }
+}
+impl Drop for WifiQr {
+    fn drop(&mut self) {
+        self.modules.fill(0);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WifiNetwork {
     pub ssid: String,
@@ -400,6 +439,7 @@ pub struct WifiNetwork {
     pub secured: bool,
     pub connected: bool,
     pub profile: Option<String>,
+    pub link: std::sync::Arc<WifiLink>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -414,6 +454,9 @@ pub struct SystemState {
     pub wifi_available: bool,
     pub wifi_enabled: bool,
     pub wifi_networks: Vec<WifiNetwork>,
+    pub wifi_saved_profiles: Vec<WifiNetwork>,
+    pub wifi_share_request: Option<u64>,
+    pub wifi_qr: Option<std::sync::Arc<WifiQr>>,
     pub wifi_saved_networks: Vec<String>,
     pub wifi_auto_reconnect: bool,
     pub wifi_simulated: bool,
@@ -523,6 +566,9 @@ impl Default for SystemState {
             wifi_available: false,
             wifi_enabled: false,
             wifi_networks: Vec::new(),
+            wifi_saved_profiles: Vec::new(),
+            wifi_share_request: None,
+            wifi_qr: None,
             wifi_saved_networks: Vec::new(),
             wifi_auto_reconnect: false,
             wifi_simulated: false,

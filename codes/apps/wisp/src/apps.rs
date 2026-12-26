@@ -26,6 +26,7 @@ struct ChatMessage {
 }
 
 pub struct BuiltInApps {
+    pub(super) on_device: bool,
     // Clock
     clock_tab: usize, // 0=Alarm, 1=Clock, 2=Timer, 3=Stopwatch
     alarms: Vec<AlarmItem>,
@@ -122,6 +123,7 @@ impl Default for BuiltInApps {
             calc_acc: None,
             calc_op: None,
             calc_fresh: true,
+            on_device: false,
             phone_tab: 0,
             phone_dialpad_open: false,
             phone_muted: false,
@@ -297,6 +299,8 @@ impl BuiltInApps {
             action = match app {
                 AppId::Clock => self.render_clock(f, bounds, id_base, clock),
                 AppId::Calculator => self.render_calculator(f, bounds, id_base, &p),
+                AppId::Phone if self.on_device => self.device_phone(f, bounds, id_base, &p),
+                AppId::Camera if self.on_device => self.device_camera(f, bounds, id_base, sys.camera_access),
                 AppId::Phone => self.render_phone(f, bounds, id_base, &p),
                 AppId::ArcaneChat | AppId::Messaging | AppId::DeltaChat | AppId::Telegram => {
                     self.render_chat_app(f, app, bounds, id_base, &p)
@@ -993,6 +997,96 @@ impl BuiltInApps {
     // =========================================================================
     // PHONE DIALER & ACTIVE CALL
     // =========================================================================
+
+    // Never use the preview's sample contacts or simulated calls on a phone.
+    // The Wisp dial pad stays in-process. Only an explicit Call tap hands a
+    // number to the installed telephony provider.
+    fn device_phone(&mut self, f: &mut Frame<'_>, b: Rect, id: u64, p: &Palette) -> ShellAction {
+        f.paint_rect(b, 0.0, p.settings_bg);
+        let width = b.width.min(420.0);
+        let x = b.x + (b.width - width) / 2.0;
+        let head = Rect { x: x + 20.0, y: b.y + 6.0, width: width - 40.0, height: 48.0 };
+        f.styled_text(head, "Calls", p.on_surface, text_style(24.0, 600, 0));
+        let history = Rect { x: x + width - 158.0, width: 138.0, ..head };
+        let open = f.target(id + 1, history, "System dialer", true, Role::Button);
+        f.paint_rect(history, 24.0, p.surface_container);
+        f.state_layer(open, 24.0, p.primary);
+        f.styled_text(history, "System dialer", p.primary, text_style(14.0, 500, 1));
+        if open.clicked {
+            return ShellAction::OpenSystemTool(AppId::Phone);
+        }
+
+        let cell = ((b.height - 70.0) / 6.0).clamp(38.0, 88.0);
+        let top = b.y + (b.height - cell * 6.0 - 12.0).max(56.0);
+        let display = Rect { x: x + 8.0, y: top, width: width - 68.0, height: cell };
+        let text = if self.dial_num.is_empty() { "Enter a number" } else { &self.dial_num };
+        let size = (display.width / text.len().max(1) as f32 * 1.48).clamp(15.0, 28.0);
+        f.styled_text(display, text, p.on_surface, text_style(size, 500, 1));
+        let back = Rect { x: x + width - 60.0, width: 52.0, ..display };
+        let delete = f.target(id + 2, back, "Delete digit", !self.dial_num.is_empty(), Role::Button);
+        f.state_layer(delete, 22.0, p.primary);
+        f.styled_text(back, "⌫", p.primary, text_style(21.0, 500, 1));
+        if delete.clicked {
+            self.dial_num.pop();
+        }
+        let cw = (width - 32.0) / 3.0;
+        for (i, digit) in "123456789+0".chars().enumerate() {
+            let key = Rect {
+                x: x + 20.0 + (i % 3) as f32 * cw,
+                y: top + cell * (1 + i / 3) as f32 + 3.0,
+                width: cw - 8.0,
+                height: cell - 6.0,
+            };
+            let allowed = (digit != '+' || self.dial_num.is_empty()) && self.dial_num.len() < 16;
+            let label = digit.to_string();
+            let pressed = f.target(id + 10 + i as u64, key, &label, allowed, Role::Button);
+            f.paint_rect(key, key.height / 2.0, p.surface_container);
+            f.state_layer(pressed, key.height / 2.0, p.primary);
+            f.styled_text(key, &label, p.on_surface, text_style(24.0, 500, 1));
+            if allowed && pressed.clicked {
+                self.dial_num.push(digit);
+            }
+        }
+
+        let call = Rect {
+            x: x + width * 0.25,
+            y: top + 5.0 * cell + 4.0,
+            width: width * 0.5,
+            height: cell - 8.0,
+        };
+        let enabled = self.dial_num.bytes().any(|b| b.is_ascii_digit());
+        let press = f.target(id + 30, call, "Call", enabled, Role::Button);
+        let ink = if enabled { Color(255, 255, 255, 255) } else { p.on_surface_variant };
+        let bg = if enabled { Color(27, 119, 70, 255) } else { p.surface_container };
+        f.paint_rect(call, call.height / 2.0, bg);
+        f.state_layer(press, call.height / 2.0, ink);
+        f.styled_text(call, "Call", ink, text_style(18.0, 600, 1));
+        if press.clicked && enabled {
+            return ShellAction::Dial(std::mem::take(&mut self.dial_num));
+        }
+        ShellAction::None
+    }
+
+    fn device_camera(&self, f: &mut Frame<'_>, b: Rect, id: u64, enabled: bool) -> ShellAction {
+        let white = Color(255, 255, 255, 255);
+        f.paint_rect(b, 0.0, Color(13, 16, 20, 255));
+        let y = b.y + b.height * 0.5;
+        let title = Rect { x: b.x, y: y - 100.0, width: b.width, height: 44.0 };
+        f.styled_text(title, "Camera", white, text_style(26.0, 600, 1));
+        let label = if enabled { "Open the viewfinder to use the lens" } else { "Camera access is off" };
+        f.styled_text(Rect { y: y - 52.0, ..title }, label, white, text_style(14.0, 400, 1));
+        let button = Rect { x: b.x + (b.width - 210.0) * 0.5, y: y + 24.0, width: 210.0, height: 56.0 };
+        let press = f.target(id + 10, button, "Open viewfinder", enabled, Role::Button);
+        f.paint_rect(button, 28.0, if enabled { white } else { Color(120, 124, 130, 255) });
+        let black = Color(12, 14, 17, 255);
+        f.state_layer(press, 28.0, black);
+        f.styled_text(button, "Open viewfinder", black, text_style(16.0, 600, 1));
+        if press.clicked && enabled {
+            ShellAction::OpenSystemTool(AppId::Camera)
+        } else {
+            ShellAction::None
+        }
+    }
 
     fn render_phone(&mut self, f: &mut Frame<'_>, b: Rect, id: u64, p: &Palette) -> ShellAction {
         let now = f.time();

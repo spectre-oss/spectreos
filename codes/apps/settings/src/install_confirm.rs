@@ -1,5 +1,5 @@
 //! Native approval surface, kept separate from the requesting Android application.
-//! Only a reviewed request and an explicit Install tap may return 10 to Shiraz.
+//! Only explicit approval returns 10 for installation or 12 for removal.
 
 use bhoo::window::{self, FrameAction, WindowOptions};
 use bhoo::{Frame, Key, Rect, Role, SystemIcon};
@@ -23,12 +23,20 @@ fn package_id(id: &str) -> bool {
         })
 }
 
+#[cfg(test)]
 fn parse(args: &[String]) -> Option<Request<'_>> {
+    parse_request(args, false)
+}
+
+fn parse_request(args: &[String], removal: bool) -> Option<Request<'_>> {
     let [caller, package, version, previous] = args else {
         return None;
     };
     let version = version.parse().ok()?;
-    let previous = if previous == "new" {
+    if removal != (previous == "remove") || (removal && package == caller) {
+        return None;
+    }
+    let previous = if removal || previous == "new" {
         None
     } else {
         Some(previous.parse().ok()?)
@@ -69,17 +77,20 @@ fn lines<'a>(f: &Frame<'_>, s: &'a str, width: f32) -> Vec<&'a str> {
     result
 }
 
-pub fn run(args: &[String]) -> Result<i32, Box<dyn std::error::Error>> {
-    let request = parse(args).ok_or("Invalid install request")?;
+pub fn run(args: &[String], removal: bool) -> Result<i32, Box<dyn std::error::Error>> {
+    let request = parse_request(args, removal).ok_or("Invalid package request")?;
     let update = request.previous.is_some();
-    let action = if update { "Update" } else { "Install" };
-    let title = if update {
+    let action = if removal { "Uninstall" } else if update { "Update" } else { "Install" };
+    let title = if removal {
+        "Uninstall this app?"
+    } else if update {
         "Update this app?"
     } else {
         "Install this app?"
     };
     let version = match request.previous {
         Some(old) => format!("Version code {} → {}", old, request.version),
+        None if removal => format!("Version {} · App data will be kept", request.version),
         None => format!("Version code {}", request.version),
     };
     let colors = SystemState::default().palette();
@@ -87,7 +98,7 @@ pub fn run(args: &[String]) -> Result<i32, Box<dyn std::error::Error>> {
     let mut shown = None;
     window::run(
         WindowOptions {
-            title: "Install Android app".into(),
+            title: format!("{action} Android app"),
             app_id: Some("org.spectreos.Installer".into()),
             size: [400, 640],
             decorations: false,
@@ -236,7 +247,7 @@ pub fn run(args: &[String]) -> Result<i32, Box<dyn std::error::Error>> {
             FrameAction::Wait
         },
     )?;
-    Ok(if approved { 10 } else { 11 })
+    Ok(if !approved { 11 } else if removal { 12 } else { 10 })
 }
 
 #[cfg(test)]
@@ -246,6 +257,9 @@ mod tests {
     fn only_complete_verifiable_identities_are_accepted() {
         let args = |id: &str, v: &str, prev: &str| ["store.app", id, v, prev].map(str::to_owned);
         assert!(parse(&args("web.browser", "19", "new")).is_some());
+        assert!(parse_request(&args("web.browser", "19", "remove"), true).is_some());
+        assert!(parse_request(&args("web.browser", "19", "remove"), false).is_none());
+        assert!(parse_request(&args("web.browser", "19", "new"), true).is_none());
         assert_eq!(
             parse(&args("web.browser", "20", "19")).unwrap().previous,
             Some(19)

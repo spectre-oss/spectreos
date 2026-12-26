@@ -53,6 +53,17 @@ pub struct DesktopApp {
 }
 
 impl DesktopApp {
+    /// Stock shortcuts from older phone images. Third-party cameras,
+    /// dialers, and user-selected URI handlers remain independent apps.
+    pub fn wisp_tool(&self) -> Option<AppId> {
+        match self.id.to_ascii_lowercase().as_str() {
+            "org.spectreos.settings.desktop" => Some(AppId::Settings),
+            "org.gnome.calls.desktop" | "sm.puri.calls.desktop" => Some(AppId::Phone),
+            "org.spectre.camera.desktop" | "spectre-camera.desktop" => Some(AppId::Camera),
+            _ => None,
+        }
+    }
+
     /// Match a search query against Name, GenericName, Comment, Keywords, Categories, and ID.
     pub fn matches_query(&self, query_lower: &str) -> bool {
         if query_lower.is_empty() {
@@ -702,6 +713,7 @@ impl DesktopRegistry {
                 "dolphin.desktop",
             ],
             AppId::Camera => &[
+                "org.spectre.Camera.desktop",
                 "spectre-camera.desktop",
                 "org.postmarketos.megapixels.desktop",
                 "megapixels.desktop",

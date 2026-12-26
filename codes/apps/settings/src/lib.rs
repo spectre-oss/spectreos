@@ -9,6 +9,7 @@ pub mod default_apps;
 pub mod keypad;
 pub mod state;
 pub mod widgets;
+mod wifi;
 mod time_zone;
 mod device_name;
 mod fingerprint;
@@ -143,6 +144,7 @@ pub enum SettingsAction {
     None,
     OpenApp(usize),
     JoinWifi(state::WifiNetwork, Option<state::WifiPassword>),
+    ManageWifi(state::WifiNetwork, state::WifiOperation),
     FocusSearch,
     FocusWifiPassword,
     ConnectBluetooth(String, bool),
@@ -490,6 +492,7 @@ pub struct SettingsApp {
     wifi_password_invalid: bool,
     wifi_advanced_open: bool,
     wifi_password_network: Option<state::WifiNetwork>,
+    wifi_panel: wifi::WifiPanel,
     device_name_draft: String,
     device_name: Option<String>,
     device_name_keyboard: SoftKeyboardState,
@@ -533,6 +536,7 @@ impl Default for SettingsApp {
             wifi_password_invalid: false,
             wifi_advanced_open: false,
             wifi_password_network: None,
+            wifi_panel: wifi::WifiPanel::default(),
             device_name_draft: String::new(),
             device_name: None,
             device_name_keyboard: SoftKeyboardState::default(),
@@ -670,7 +674,22 @@ impl SettingsApp {
         self.transition = None;
     }
 
+    pub fn private_wifi_visible(&self) -> bool {
+        self.wifi_panel.private() || matches!(self.page,SettingsPage::WifiPassword(_))
+    }
+
+    pub fn clear_wifi_share(&mut self, sys:&mut SystemState) {
+        self.wifi_panel.clear_private(sys);
+    }
+
+    pub fn expire_wifi_share(&mut self, sys:&mut SystemState, now:f64) -> bool {
+        let private=self.wifi_panel.private();
+        self.wifi_panel.poll(sys,true,now);
+        private && !self.wifi_panel.private()
+    }
+
     pub fn navigate(&mut self, next: SettingsPage, now: f64) {
+        self.wifi_panel.cancel();
         if self.page == SettingsPage::SystemMonitor && next != SettingsPage::SystemMonitor {
             self.system_monitor.reset_live();
         }
@@ -703,6 +722,7 @@ impl SettingsApp {
     }
 
     pub fn go_back(&mut self, now: f64) -> bool {
+        if self.wifi_panel.cancel() { return true; }
         if self.dialog != SettingsDialog::None {
             #[cfg(target_os = "linux")]
             if self.dialog == SettingsDialog::DeviceName && self.device_name_result.is_some() {
@@ -810,6 +830,7 @@ impl SettingsApp {
         let reduced = f.reduced_motion() || scale <= 0.01;
         f.paint_rect(bounds, 0.0, p.settings_bg);
 
+        self.wifi_panel.poll(sys,ctx.foreground,now);
         let zone_page = matches!(self.page, SettingsPage::DateTime | SettingsPage::TimeZoneRegion(_));
         self.time_zones.poll();
         if zone_page && !self.zone_page_active {
@@ -1752,10 +1773,10 @@ impl SettingsApp {
             SettingsPage::About => 13.0 * 62.0 + 168.0 + ABOUT_BRAND_HEIGHT,
             SettingsPage::Network | SettingsPage::Display | SettingsPage::Sound => 720.0,
             SettingsPage::WifiPassword(_) => if self.wifi_advanced_open { 324.0 } else { 260.0 },
-            SettingsPage::SavedWifiNetworks => 96.0 + (sys.wifi_saved_networks.len() + sys.wifi_networks.len()) as f32 * 59.0,
+            SettingsPage::SavedWifiNetworks => 96.0 + (sys.wifi_saved_networks.len() + sys.wifi_saved_profiles.len().max(sys.wifi_networks.len())) as f32 * 59.0,
             SettingsPage::WifiPreferences => 128.0,
             SettingsPage::Internet => 390.0 + sys.wifi_networks.len() as f32 * 59.0,
-            SettingsPage::WifiDetails(_) => 590.0,
+            SettingsPage::WifiDetails(ssid) => self.wifi_panel.height(sys,ssid),
             SettingsPage::Connected => 280.0 + sys.bluetooth_devices.len() as f32 * 59.0,
             SettingsPage::System | SettingsPage::DevOptions => 640.0,
             _ => 580.0,
@@ -1858,15 +1879,17 @@ impl SettingsApp {
                                 f.styled_text(Rect { x, y, width: w, height: 34.0 }, "Current connection",
                                     p.primary, text_style(13.0, 600, 0));
                                 y += 36.0;
-                                let subtitle = format!("Connected  ·  {}%", network.signal);
                                 let network_name = network.ssid.clone();
                                 let row = Rect { x, y, width: (w - 48.0).max(0.0), height: 58.0 };
-                                let open_row = paint_pref_row(f, id_base + 4003, row, &network_name, &subtitle, p);
+                                let open_row = wifi::row(f, id_base + 4003,row,network,"Connected",p);
                                 let gear = Rect { x: x + w - 44.0, y: y + 7.0, width: 44.0, height: 44.0 };
                                 let open_gear = f.target(id_base + 4007, gear, "Network details", true, Role::Button);
                                 f.state_layer(open_gear, 22.0, p.on_surface);
                                 f.paint_system_icon(gear.inset(10.0), SystemIcon::Settings, p.on_surface_variant);
-                                if open_row || open_gear.clicked { push_page = Some(SettingsPage::WifiDetails(network_name)); }
+                                if open_row || open_gear.clicked {
+                                    self.wifi_panel.select(network);
+                                    push_page = Some(SettingsPage::WifiDetails(network_name));
+                                }
                                 y += 67.0;
                             }
                             let message = if sys.wifi_scanning { "Scanning for Wi-Fi networks…" }
@@ -1876,13 +1899,12 @@ impl SettingsApp {
                             for (i, network) in sys.wifi_networks.iter().enumerate().filter(|(_, network)| !network.connected) {
                                 let state = if sys.wifi_connecting.as_deref() == Some(&network.ssid) { "Connecting…" }
                                     else if network.profile.is_some() { "Saved" }
-                                    else if network.secured { "Secured" } else { "Open network" };
-                                let subtitle = format!("{state}  ·  {}%", network.signal);
+                                    else { "" };
                                 let saved = network.profile.is_some();
                                 let can_edit = saved && network.secured && !cfg!(target_arch = "wasm32");
                                 let width = if can_edit { (w - 48.0).max(0.0) } else { w };
-                                let join = paint_pref_row(f, id_base + 4010 + i as u64,
-                                    Rect { x, y, width, height: 58.0 }, &network.ssid, &subtitle, p);
+                                let join = wifi::row(f, id_base + 4010 + i as u64,
+                                    Rect { x, y, width, height: 58.0 }, network, state, p);
                                 let mut edit = false;
                                 if can_edit {
                                     let button = Rect { x: x + w - 44.0, y: y + 7.0, width: 44.0, height: 44.0 };
@@ -1933,71 +1955,36 @@ impl SettingsApp {
                         }
                     }
                     SettingsPage::WifiDetails(ssid) => {
-                        let network = sys.wifi_networks.iter().find(|n| n.ssid == *ssid).cloned();
-                        let connected = network.as_ref().is_some_and(|n| n.connected) && sys.wifi_enabled;
-                        let center = bounds.x + bounds.width * 0.5;
-                        f.paint_system_icon(Rect { x: center - 18.0, y: y + 8.0, width: 36.0, height: 36.0 }, SystemIcon::Wifi, p.on_surface);
-                        f.styled_text(Rect { x, y: y + 52.0, width: w, height: 32.0 }, ssid, p.on_surface, text_style(20.0, 500, 1));
-                        f.styled_text(Rect { x, y: y + 84.0, width: w, height: 24.0 }, if connected { "Connected" } else { "Not connected" }, p.on_surface_variant, text_style(14.0, 400, 1));
-                        let group = Rect { x, y: y + 122.0, width: w, height: 76.0 };
-                        f.paint_rect(group, 24.0, p.surface_container);
-                        let section = group.width / 3.0;
-                        for (i, label, icon) in [(0, "Forget", SystemIcon::Trash), (1, "Disconnect", SystemIcon::Close), (2, "Share", SystemIcon::QrCode)] {
-                            let cell = Rect { x: group.x + section * i as f32, y: group.y, width: section, height: group.height };
-                            let enabled = sys.wifi_simulated && connected && i < 2;
-                            let r = f.target(id_base + 4400 + i as u64, cell, label, enabled, Role::Button);
-                            f.state_layer(r, 0.0, p.on_surface);
-                            let tint = if enabled { p.on_surface } else { p.on_surface_variant.opacity(0.45) };
-                            f.paint_system_icon(Rect { x: cell.x + (cell.width - 22.0) * 0.5, y: cell.y + 13.0, width: 22.0, height: 22.0 }, icon, tint);
-                            f.styled_text(Rect { x: cell.x, y: cell.y + 40.0, width: cell.width, height: 24.0 }, label, tint, text_style(13.0, 500, 1));
-                            if i > 0 { f.paint_line([cell.x, group.y + 8.0], [cell.x, group.y + group.height - 8.0], 1.0, p.outline.opacity(0.3)); }
-                            if r.clicked {
-                                if i == 0 {
-                                    sys.wifi_saved_networks.retain(|name| name != ssid);
-                                }
-                                for item in &mut sys.wifi_networks {
-                                    if item.ssid == *ssid { item.connected = false; if i == 0 { item.profile = None; } }
-                                }
-                                sys.wifi_connected = false;
-                                sys.wifi_name = "Wi-Fi".into();
-                                sys.wifi_signal = 0;
-                                leave_wifi_details = true;
-                            }
-                        }
-                        y += 214.0;
-                        let strength = match network.as_ref().map_or(0, |n| n.signal) { 80..=100 => "Excellent", 60..=79 => "Good", 40..=59 => "Fair", _ => "Weak" };
-                        let security = if network.as_ref().is_some_and(|n| n.secured) { "WPA/WPA2-Personal" } else { "None (open network)" };
-                        let frequency = if sys.wifi_simulated { "5 GHz (simulated)" } else { "Not available" };
-                        let privacy = if sys.wifi_simulated { "Use randomized MAC (simulated)" } else { "Not available" };
-                        for (icon, label, detail) in [
-                            (SystemIcon::Wifi, "Signal strength", strength),
-                            (SystemIcon::Hotspot, "Frequency", frequency),
-                            (SystemIcon::Security, "Security", security),
-                            (SystemIcon::Storage, "Network usage", "Detect automatically"),
-                            (SystemIcon::Privacy, "Privacy", privacy),
-                        ] {
-                            f.paint_system_icon(Rect { x: x + 5.0, y: y + 18.0, width: 24.0, height: 24.0 }, icon, p.on_surface_variant);
-                            f.styled_text(Rect { x: x + 48.0, y: y + 5.0, width: w - 48.0, height: 28.0 }, label, p.on_surface, text_style(18.0, 400, 0));
-                            f.styled_text(Rect { x: x + 48.0, y: y + 34.0, width: w - 48.0, height: 22.0 }, detail, p.on_surface_variant, text_style(13.0, 400, 0));
-                            y += 72.0;
-                        }
+                        action = self.wifi_panel.show(f, Rect { x, y, width: w, height: body.height },
+                            id_base, sys, ssid, p, now, &mut leave_wifi_details);
                     }
                     SettingsPage::SavedWifiNetworks => {
-                        let mut saved = sys.wifi_saved_networks.clone();
-                        for network in &sys.wifi_networks {
-                            if network.profile.is_some() && !saved.contains(&network.ssid) {
-                                saved.push(network.ssid.clone());
-                            }
-                        }
-                        saved.sort_unstable();
-                        if saved.is_empty() {
+                        let profiles = if sys.wifi_saved_profiles.is_empty() {
+                            sys.wifi_networks.iter().filter(|n| n.profile.is_some()).collect::<Vec<_>>()
+                        } else {
+                            sys.wifi_saved_profiles.iter().collect()
+                        };
+                        if profiles.is_empty() && sys.wifi_saved_networks.is_empty() {
                             f.styled_text(Rect { x, y, width: w, height: 50.0 }, "No saved networks",
                                 p.on_surface_variant, text_style(15.0, 400, 0));
                         }
-                        for ssid in saved {
-                            f.styled_text(Rect { x: x + 6.0, y, width: w - 6.0, height: 58.0 },
-                                &ssid, p.on_surface, text_style(16.0, 500, 0));
-                            y += 59.0;
+                        if let Some(message)=&sys.wifi_error {
+                            f.styled_text(Rect { x, y, width: w, height: 44. },message,p.on_surface_variant,text_style(14.,400,0));
+                            y+=46.;
+                        }
+                        for (i,n) in profiles.iter().enumerate() {
+                            let state = if n.connected { "Connected" } else { "Saved" };
+                            if wifi::row(f,id_base+4800+i as u64,Rect{x,y,width:w,height:58.},n,state,p) {
+                                self.wifi_panel.select(n);
+                                push_page=Some(SettingsPage::WifiDetails(n.ssid.clone()));
+                            }
+                            y+=59.;
+                        }
+                        for ssid in &sys.wifi_saved_networks {
+                            if !profiles.iter().any(|n| n.ssid==*ssid) {
+                                f.styled_text(Rect{x:x+6.,y,width:w-6.,height:58.},ssid,p.on_surface,text_style(16.,500,0));
+                                y+=59.;
+                            }
                         }
                     }
                     SettingsPage::WifiPreferences => {
@@ -3832,11 +3819,6 @@ impl SettingsApp {
         let rb = f.target(id_base + 100, back_r, "Navigate up", true, Role::Button);
         f.state_layer(rb, 22.0, p.on_surface);
         f.paint_system_icon(back_r.inset(11.0), SystemIcon::Back, p.on_surface);
-        if matches!(page, SettingsPage::WifiDetails(_)) {
-            let edit = Rect { x: bounds.x + bounds.width - 52.0, y: bounds.y + 6.0, width: 44.0, height: 44.0 };
-            f.target(id_base + 4405, edit, "Edit network (unavailable)", false, Role::Button);
-            f.paint_system_icon(edit.inset(11.0), SystemIcon::Edit, p.on_surface_variant.opacity(0.45));
-        }
 
         let title_x = lerp(bounds.x + 24.0, bounds.x + 60.0, collapse);
         let title_y = lerp(bounds.y + 76.0, bounds.y + 15.0, collapse);
@@ -3888,7 +3870,7 @@ impl SettingsApp {
 
         if leave_wifi_details {
             self.go_back(now);
-            return SettingsAction::None;
+            return action;
         }
 
         if let Some(pg) = push_page {

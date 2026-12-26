@@ -352,8 +352,6 @@ mod focus_tests {
 fn native_candidates(app: AppId) -> &'static [(&'static str, &'static [&'static str])] {
     match app {
         AppId::Browser => &[("epiphany", &[])],
-        AppId::Camera => &[("spectre-camera", &[]), ("megapixels", &[])],
-        AppId::Phone => &[("gnome-calls", &[])],
         _ => &[],
     }
 }
@@ -1981,6 +1979,7 @@ impl WispCompositorState {
     }
 
     fn sleep_and_lock(&mut self, reason: &str) {
+        self.shell.settings_app.clear_wifi_share(&mut self.shell.sys);
         self.keyboard_frame.clear();
         self.keyboard_slide = KeyboardSlide::default();
         self.pending_keyboard_inset = false;
@@ -2177,10 +2176,9 @@ impl WispCompositorState {
                 let pid = child.id();
                 self.spawned_children.push(child);
                 tracing::info!(
-                    "Launched Freedesktop app '{}' ({}) -> {:?} (pid={})",
+                    "Launched Freedesktop app '{}' ({}) (pid={})",
                     desktop.name,
                     desktop.id,
-                    desktop.exec_argv,
                     pid
                 );
                 true
@@ -2269,6 +2267,9 @@ impl WispCompositorState {
     }
 
     fn launch_or_focus_app(&mut self, app: AppId) {
+        if app.uses_wisp_screen() {
+            return;
+        }
         let matched_desktop = self.shell.desktop_registry.find_for_builtin(app).cloned();
         if let Some(idx) = self.find_wayland_app_for_focus(|a| {
             a.app_id == Some(app)
@@ -2371,6 +2372,7 @@ impl WispCompositorState {
             match cmd {
                 HostCommand::LaunchOrFocus(app) => self.launch_or_focus_app(app),
                 HostCommand::JoinWifi(network, password) => self.hw.wifi.join(network, password),
+                HostCommand::ManageWifi(network, op) => self.hw.wifi.manage(network, op),
                 HostCommand::ConnectBluetooth(address, connect) => {
                     self.hw.bluetooth.connect(address, connect)
                 }
@@ -2425,6 +2427,9 @@ impl WispCompositorState {
                     );
                     self.shell
                         .show_toast("File links copied", self.started.elapsed().as_secs_f64());
+                }
+                HostCommand::Dial(id, target) => {
+                    self.launch_or_focus_desktop_app(&id, Some(&target.0))
                 }
                 HostCommand::LaunchDesktopApp(id, argument) => {
                     self.launch_or_focus_desktop_app(&id, argument)
@@ -3349,6 +3354,7 @@ impl WispCompositorState {
             input.pressed && input.pointer.is_some_and(|[_, y]| y >= logical_h - 44.0)
         });
         if self.previous_frame_is_settings
+            && !self.shell.settings_app.private_wifi_visible()
             && (starting_home_gesture
                 || returning_from_settings
                 || matches!(self.shell.mode, ShellMode::Overview))
@@ -3411,7 +3417,7 @@ impl WispCompositorState {
                     shell.show(frame, vp.width, vp.height, inp, compose_body);
                 });
         }
-        self.previous_frame_is_settings =
+        self.previous_frame_is_settings = !self.shell.settings_app.private_wifi_visible() &&
             matches!(self.shell.mode, ShellMode::Fullscreen(AppId::Settings))
                 && matches!(self.shell.app_transition, AppTransition::None)
                 && !self.shell.lockscreen.locked
@@ -4701,6 +4707,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 
             // Poll platform-agnostic hardware connectors (always-on Touch ID even while screen OFF,
             // Notification/Charging LED, ALS, Wi-Fi, Bluetooth, Battery)
+            // Share codes and authorization never belong in the app switcher.
+            if !state.screen_on || state.shell.lockscreen.locked
+                || !matches!(state.shell.mode, ShellMode::Fullscreen(AppId::Settings) |
+                    ShellMode::Split {top:AppId::Settings,..} | ShellMode::Split {bottom:AppId::Settings,..}) {
+                state.shell.settings_app.clear_wifi_share(&mut state.shell.sys);
+            } else if state.shell.settings_app.expire_wifi_share(&mut state.shell.sys, state.started.elapsed().as_secs_f64()) {
+                state.needs_render=true;
+            }
             let has_unread = state.shell.has_unread_notifications();
             let pause_fp = state.shell.is_fingerprint_lab_foreground()
                 || (fingerprint_on_demand

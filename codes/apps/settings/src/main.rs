@@ -195,9 +195,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manager = args.get(1).is_some_and(|arg| arg == "--shiraz");
     if args
         .get(1)
-        .is_some_and(|arg| arg == "--confirm-shiraz-install")
+        .is_some_and(|arg| matches!(arg.as_str(), "--confirm-shiraz-install" | "--confirm-shiraz-removal"))
     {
-        std::process::exit(install_confirm::run(&args[2..])?);
+        std::process::exit(install_confirm::run(&args[2..], args[1] == "--confirm-shiraz-removal")?);
     }
     #[cfg(target_os = "linux")]
     if args.get(1).is_some_and(|arg| arg == "--restore-device-hostname") {

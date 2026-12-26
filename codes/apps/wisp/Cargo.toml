@@ -16,7 +16,7 @@ remote_control = ["compositor", "dep:serde", "dep:serde_json", "dep:openh264"]
 default = []
 svg-icons = ["dep:resvg"]
 wayland = ["bhoo/wayland", "svg-icons"]
-compositor = ["bhoo/gles", "svg-icons", "dep:smithay", "dep:tracing", "dep:tracing-subscriber", "dep:libc"]
+compositor = ["bhoo/gles", "svg-icons", "dep:qrcodegen", "dep:zeroize", "dep:smithay", "dep:tracing", "dep:tracing-subscriber", "dep:libc"]
 bench = ["bhoo/gles", "svg-icons", "dep:libc", "dep:wayland-client", "dep:wayland-egl", "dep:wayland-protocols"]
 
 [dependencies]
@@ -37,6 +37,8 @@ smithay = { path = "smithay", default-features = false, features = ["backend_drm
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 libc = { version = "0.2", optional = true }
+qrcodegen = { version = "1.8", optional = true }
+zeroize = { version = "1.8", optional = true }
 wayland-client = { version = "0.31", optional = true }
 wayland-egl = { version = "0.32", optional = true }
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"], optional = true }

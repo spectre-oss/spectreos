@@ -1428,6 +1428,32 @@ fn qs_edit_pencil_opens_circular_reveal_and_reorders_tiles() {
 }
 
 #[test]
+fn client_recents_follow_content_bounds_for_desktop_and_builtin_tasks() {
+    let mut demo = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
+    let desktop = freedesktop::parse_desktop_entry(
+        "org.example.App.desktop", std::path::Path::new("/test/org.example.App.desktop"),
+        "[Desktop Entry]\nType=Application\nName=App\nExec=example\n", "C", &[],
+    ).unwrap();
+    let desktop_id=desktop.id.clone();
+    demo.desktop_registry.apps=vec![desktop];
+    let slot=Rect{x:12.,y:19.,width:200.,height:416.};
+    for (task, id) in [(TaskEntry::Desktop(0),desktop_id.as_str()),
+            (TaskEntry::Single(AppId::DeltaChat),AppId::DeltaChat.package())] {
+        assert_eq!(demo.overview_client_rect(task,slot),slot);
+        for (w,h) in [(80,153),(120,72),(40,120)] {
+            demo.wayland_task_frames.insert(id.to_owned(),
+                Image::rgba(w,h,vec![120; (w*h*4) as usize]).unwrap());
+            let actual=demo.overview_client_rect(task,slot);
+            assert!((actual.height/actual.width - h as f32/w as f32).abs()<0.0001);
+            assert!((actual.x+actual.width*0.5-112.).abs()<0.001);
+            assert!((actual.y+actual.height*0.5-227.).abs()<0.001);
+            assert!(actual.width<=slot.width+0.001 && actual.height<=slot.height+0.001);
+            assert!((slot.width-actual.width).abs()<0.001 || (slot.height-actual.height).abs()<0.001);
+        }
+    }
+}
+
+#[test]
 fn overview_card_phone_aspect_ratio_and_swipe_up_hold_morph() {
     let mut ui = Ui::default();
     let mut demo = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
@@ -2737,12 +2763,42 @@ fn desktop_home_shortcut_resolves_stable_id_when_registry_order_changes() {
 }
 
 #[test]
+fn phone_provider_only_receives_deliberate_calls_and_redacts_targets() {
+    for number in ["", "+", "++1", "123;other", "tel:123", "*123#", "12345678901234567"] {
+        assert!(DialTarget::new(number).is_none());
+    }
+    let mut demo = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
+    demo.set_native_compositor(true);
+    let id = "org.gnome.Calls.desktop";
+    demo.desktop_registry.apps = vec![freedesktop::parse_desktop_entry(
+        id,
+        &std::path::Path::new("/example").join(id),
+        "[Desktop Entry]\nType=Application\nName=Calls\nExec=gnome-calls %u\n",
+        "C",
+        &[],
+    ).unwrap()];
+    demo.open_app(AppId::Phone, 0.1);
+    assert!(!demo.take_host_commands().iter().any(|c| matches!(c, HostCommand::Dial(..))));
+    demo.apply_shell_action(ShellAction::Dial("+12025550180".into()), 0.4);
+    let cmds = demo.take_host_commands();
+    assert!(cmds.iter().any(|c| matches!(c, HostCommand::Dial(d, number)
+        if d == id && number.0 == "tel:+12025550180")));
+    assert!(!format!("{cmds:?}").contains("2025550180"));
+}
+
+#[test]
 fn phone_and_messages_home_shortcuts_reuse_existing_pins() {
     check_native_app_home_shortcut(
         AppId::Phone,
         "org.gnome.Calls.desktop",
         "Calls",
         "gnome-calls",
+    );
+    check_native_app_home_shortcut(
+        AppId::Camera,
+        "org.spectre.Camera.desktop",
+        "Camera",
+        "spectre-camera",
     );
     check_native_app_home_shortcut(
         AppId::Messaging,
@@ -2801,10 +2857,30 @@ fn check_native_app_home_shortcut(app_id: AppId, desktop_id: &str, name: &str, e
         .unwrap();
     step(&mut ui, &mut demo, 1.7, Some(center), true, false, touch);
     step(&mut ui, &mut demo, 1.8, Some(center), false, true, touch);
-    assert!(
-        demo.take_host_commands()
-            .contains(&HostCommand::LaunchOrFocus(app_id))
-    );
+    let commands = demo.take_host_commands();
+    if matches!(app_id, AppId::Camera | AppId::Phone) {
+        assert_eq!(demo.mode, ShellMode::Fullscreen(app_id));
+        assert!(!commands.contains(&HostCommand::LaunchOrFocus(app_id)));
+        demo.open_desktop_app(0, 2.4);
+        assert_eq!(demo.mode, ShellMode::Fullscreen(app_id));
+        assert!(!demo.take_host_commands().iter().any(|cmd|
+            matches!(cmd, HostCommand::LaunchOrFocus(_) | HostCommand::LaunchDesktopApp(..))));
+        demo.sys.camera_access = true;
+        demo.apply_shell_action(ShellAction::OpenSystemTool(app_id), 2.8);
+        assert!(demo.take_host_commands().contains(
+            &HostCommand::LaunchDesktopApp(desktop_id.into(), None)));
+        demo.open_desktop_app_from(0, None, None, true, 3.2);
+        assert_eq!(demo.mode, ShellMode::FullscreenDesktop(0));
+        if app_id == AppId::Camera {
+            demo.take_host_commands();
+            demo.sys.camera_access = false;
+            demo.apply_shell_action(ShellAction::OpenSystemTool(app_id), 3.6);
+            assert!(!demo.take_host_commands().iter().any(|cmd|
+                matches!(cmd, HostCommand::LaunchDesktopApp(..))));
+        }
+    } else {
+        assert!(commands.contains(&HostCommand::LaunchOrFocus(app_id)));
+    }
 }
 
 #[test]
