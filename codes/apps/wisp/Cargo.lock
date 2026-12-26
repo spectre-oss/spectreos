@@ -3118,7 +3118,7 @@ version = "0.1.0"
 
 [[package]]
 name = "spectre-settings"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "libbhoo",
 ]
@@ -4134,7 +4134,7 @@ dependencies = [
 
 [[package]]
 name = "wisp"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "chrono",
  "chrono-tz",
