@@ -22,6 +22,7 @@ mod metro_home;
 mod metro_edit;
 mod metro_groups;
 mod metro_bars;
+mod metro_search;
 mod metro_tasks;
 mod metro_launch;
 mod metro_center;
@@ -1215,6 +1216,8 @@ pub struct LauncherDemo<E: EmbeddedApps = NoopEmbeddedApps> {
     start_editor: metro_edit::Editor,
     tile_groups: metro_groups::State,
     drawer_scroll: f32,
+    metro_search: Option<metro_search::Search>,
+    osk_inset: f32,
     drawer_search: String,
     ime_target: Option<u64>,
     ime_anim: Anim,
@@ -1567,6 +1570,8 @@ impl<E: EmbeddedApps> Default for LauncherDemo<E> {
             start_editor: Default::default(),
             tile_groups: Default::default(),
             drawer_scroll: 0.0,
+            metro_search: None,
+            osk_inset: 0.,
             drawer_search: String::new(),
             ime_target: None,
             ime_anim: Anim::at(0.0),
@@ -1763,7 +1768,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let Some(id) = self.ime_target else {
             return;
         };
-        if text.is_empty() {
+        if text.is_empty() || (id == ID_DRAWER_SEARCH && self.chat_waiting()) {
             return;
         }
         let mut chars: Vec<char> = self.edit_text_for(id).chars().collect();
@@ -1780,6 +1785,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let Some(id) = self.ime_target else {
             return;
         };
+        if id==ID_DRAWER_SEARCH && key=="enter" && self.chat_active() {
+            self.send_chat();
+            return;
+        }
         match key {
             "backspace" => {
                 let mut chars: Vec<char> = self.edit_text_for(id).chars().collect();
@@ -1847,8 +1856,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     pub fn set_edit_text(&mut self, id: u64, value: &str) {
         match id {
             ID_DRAWER_SEARCH => {
+                if self.chat_waiting() {return;}
                 self.drawer_search = value.to_owned();
-                self.drawer_scroll = 0.0;
+                if !self.chat_active() { self.drawer_scroll = 0.0; }
             }
             ID_WIDGETS_SEARCH => {
                 self.widgets_search = value.to_owned();
@@ -4660,6 +4670,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         self.vol_expanded = false;
         self.vol_anim.set(0.0, now, 0.20, 0.16);
         self.vol_expand_anim.set(0.0, now, 0.20, 0.16);
+        self.end_search(now);
         if !self.drawer_open && self.drawer_anim.target > 0.0 {
             // An interrupted launch should return straight to the workspace.
             self.drawer_anim.snap(0.0);
@@ -5036,13 +5047,19 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
     }
 
     fn settle_shade_with_velocity(&mut self, stage: u8, velocity_px_s: f32, now: f64) {
+        self.settle_shade_position(f32::from(stage), velocity_px_s, now);
+    }
+
+    fn settle_shade_position(&mut self, target: f32, velocity_px_s: f32, now: f64) {
+        // Both Metro notification heights share stage 1 and its Back behavior.
+        let stage = target.ceil() as u8;
         if self.shade_stage == 0 && stage > 0 {
             self.dismiss_ime(now);
             self.reset_notification_scroll();
         }
         let from = self.shade_anim.value;
-        let target = stage as f32;
         if self.style().action_center {
+            self.shade_dismiss_motion = stage == 0;
             use bhoo::systems::metro::drawer;
             let settings = self.mode == ShellMode::Fullscreen(AppId::Settings);
             let duration = if settings && stage == 2 && from >= 1.0 {
@@ -5107,6 +5124,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             return;
         }
         if self.shade_stage == 0 && self.open_home_folder.take().is_some() {
+            return;
+        }
+        if self.metro_search.is_some() && self.drawer_open && self.shade_stage == 0 {
+            if self.close_finder_menu(now) { return; }
+            self.drawer_open = self.end_search(now);
+            self.drawer_anim.snap(f32::from(self.drawer_open));
             return;
         }
         if self.ime_target.is_some() {
@@ -5483,6 +5506,10 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
     }
 
+    fn shade_covers_navigation(&self) -> bool {
+        self.shade_anim.value >= 0.45 && self.reach.offset <= 0.
+    }
+
     fn classify_press(
         &mut self,
         pt: [f32; 2],
@@ -5492,6 +5519,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         now: f64,
     ) -> (PressContext, ActiveGesture) {
         if !phone.contains(pt) || (self.style().phone_bars
+            && !self.shade_covers_navigation()
             && pt[1] >= phone.y - self.reach.offset + phone.height - nav_h) {
             return (PressContext::None, ActiveGesture::None);
         }
@@ -5819,7 +5847,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             if self.drawer_open || self.drawer_anim.value > 0.08 {
                 return (
                     PressContext::DrawerBody {
-                        in_header: pt[1] < phone.y + status_h + 74.0,
+                        in_header: self.metro_search.is_none() && pt[1] < phone.y + status_h + 74.0,
                     },
                     ActiveGesture::None,
                 );
@@ -5881,6 +5909,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         now: f64,
         dt: f32,
     ) -> bool {
+        let metro_center = self.style().action_center && !self.lockscreen.locked;
         let shade_span = if self.style().action_center { phone.height.max(1.0) } else { (phone.height * 0.34).clamp(235.0, 305.0) };
         let drawer_span = (phone.height * 0.50).clamp(260.0, 440.0);
         let widgets_span = (phone.height * 0.55).clamp(280.0, 460.0);
@@ -5894,7 +5923,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         {
             self.scroll_fling = None;
             self.wallpaper_wheel.cancel();
-            if !self.native_compositor && self.ime_target.is_some() {
+            if !self.native_compositor && self.ime_target.is_some() && self.metro_search.is_none() {
                 let kb_top = phone.y + phone.height - nav_h - 236.0;
                 let in_top_search = pt[1] <= phone.y + status_h + 76.0;
                 if pt[1] < kb_top && !in_top_search && !self.last_ime_field_rect.contains(pt) {
@@ -6495,7 +6524,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                             let min_v = start_stage.saturating_sub(1) as f32;
                             let max_v = (*start_stage + 1).min(2) as f32;
                             let val = (1.0 + offset / travel).clamp(min_v, max_v);
-                            self.shade_dismiss_motion = *start_stage == 1 && val < 1.0;
+                            self.shade_dismiss_motion = !metro_center && *start_stage == 1 && val < 1.0;
                             self.shade_anim.snap(val);
                         }
                         ActiveGesture::GroupPan { anchor_x } => {
@@ -6900,6 +6929,18 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         self.go_back_with_rect(pred, now);
                     }
                 }
+                ActiveGesture::ShadeScrub { start_stage, start_val, .. }
+                    if metro_center && start_stage < 2 && self.shade_anim.value <= 1.0 =>
+                {
+                    let target = if input.cancelled || input.blurred {
+                        if start_stage == 0 { 0. } else if start_val < 1. {
+                            metro_center::peek(phone).unwrap_or(1.)
+                        } else { 1. }
+                    } else {
+                        metro_center::release(phone, start_val, self.shade_anim.value, vy)
+                    };
+                    self.settle_shade_position(target, vy, now);
+                }
                 ActiveGesture::ShadeScrub { start_stage, .. } => {
                     let v = self.shade_anim.value;
                     // A fling can finish this step, including a fast upward fling from QS.
@@ -6907,12 +6948,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     let max_stage = (start_stage + 1).min(2);
                     let open_velocity = if start_stage == 0 { 320.0 } else { 360.0 };
                     let expanded_threshold = if start_stage == 2 { 1.75 } else { 1.30 };
-                    let stage = if self.style().action_center && start_stage < 2 && v <= 1.0 {
-                        let travel = (v - f32::from(start_stage)) * phone.height;
-                        u8::from(bhoo::systems::metro::drawer::Drawer::opens(
-                            start_stage == 1, phone.height, travel, vy / 1000.0,
-                        ))
-                    } else if vy < -360.0 {
+                    let stage = if vy < -360.0 {
                         min_stage
                     } else if vy > open_velocity {
                         max_stage
@@ -6931,7 +6967,15 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 }
                 ActiveGesture::AppListPan { .. } => {
                     if !input.cancelled && !input.blurred {
-                        self.drawer_open = self.drawer_anim.value - vx * 0.00025 > 0.5;
+                        // Commit short deliberate drags or a flick in the same direction.
+                        let direction = if self.drawer_open { 1. } else { -1. };
+                        let distance = input.pointer.map_or(0., |pt| direction * (pt[0] - self.press_origin[0]));
+                        let speed = direction * vx;
+                        if distance >= (phone.width * 0.16).clamp(44., 80.)
+                            || (distance >= 24. && speed > 340.)
+                        {
+                            self.drawer_open = !self.drawer_open;
+                        }
                     }
                     self.drawer_anim.set(f32::from(self.drawer_open), now, 0.28, 0.22);
                 }
@@ -7691,6 +7735,13 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         }
         animating |= self.app_anim.step(now, reduced, duration_scale);
         if !matches!(self.gesture, ActiveGesture::ShadeScrub { .. }) {
+            // Keep the compact stop aligned with the rows after a rotation.
+            if self.style().action_center && self.shade_stage == 1
+                && self.shade_anim.target > 0. && self.shade_anim.target < 1.
+            {
+                let stop = metro_center::peek(phone).unwrap_or(1.);
+                self.shade_anim.set(stop, now, 0.24, 0.24);
+            }
             // AOSP Android 13 SystemUI PanelViewController / Interpolators curves:
             // - Expanding: TOUCH_RESPONSE (crisp initial acceleration, long smooth settle)
             // - Collapsing QS -> Shade: FAST_OUT_SLOW_IN
@@ -7956,6 +8007,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             .max(self.widgets_anim.value.clamp(0.0, 1.0))
             .max(app_depth);
         self.wallpaper_depth.set_depth(target_depth);
+        if self.metro_search.is_some() && (!self.drawer_open || !self.style().app_list) {
+            self.end_search(now);
+        }
         if self.ime_pending_open {
             self.ime_pending_open = false;
             self.ime_anim.set(1.0, now, 0.24, 0.20);
@@ -8654,7 +8708,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 };
                 if let Some((id, field)) = f.take_text_input_request().filter(|(id, _)| !owner_closed(*id)) {
                     self.last_ime_field_rect = field;
-                    if self.native_compositor || self.ime_target != Some(id) {
+                    if (self.native_compositor && self.metro_search.is_none()) || self.ime_target != Some(id) {
                         self.open_ime_for(id);
                         f.continuous(phone);
                     }
@@ -8664,6 +8718,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     if !owner_closed(id)
                         && let Some(field) = f.text_input_bounds(id)
                         && !(self.native_compositor
+                            && self.metro_search.is_none()
                             && input.released
                             && !input.cancelled
                             && !suppress_child_input
@@ -8728,7 +8783,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                         (phone.x + phone.width + offset, outgoing_ink, incoming_ink)
                     }
                 });
-                if (self.shade_anim.value < 0.45 || self.reach.offset > 0.) && !self.power_open
+                if !self.shade_covers_navigation() && !self.power_open
                     && (!opening_from_shade || self.style().phone_bars) {
                     f.without_input(modal_over_shade, |f| {
                         self.render_nav_bar(f, nav_rect, nav_light_ink, nav_seam, now);
@@ -10579,7 +10634,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                     f.pop_transform();
                 }
                 if self.drawer_anim.value > 0.005 || self.drawer_open {
-                    self.render_app_drawer(f, phone, status_h, nav_h, pointer, now);
+                    self.render_metro_drawer(f, phone, status_h, nav_h, pointer, now);
                 }
             });
             if self.start_editor.active && !self.notification_shade_visible() {
@@ -11859,56 +11914,12 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         drawer_items
     }
 
-    fn render_app_drawer(
-        &mut self,
-        f: &mut Frame<'_>,
-        phone: Rect,
-        status_h: f32,
-        nav_h: f32,
-        pointer: Option<[f32; 2]>,
-        now: f64,
-    ) {
+    fn drawer_header(
+        &mut self, f: &mut Frame<'_>, phone: Rect, status_h: f32, nav_h: f32,
+        pointer: Option<[f32; 2]>, now: f64,
+    ) -> Rect {
         let p = self.sys.settings_palette();
         let metro = self.style().app_list;
-        let departure = if metro && !f.reduced_motion() {
-            match self.app_transition {
-                AppTransition::Opening { start, origin, .. }
-                | AppTransition::OpeningDesktop { start, origin, .. } => {
-                    let age = (now - start) as f32 * 1000. / self.sys.anim_scale().max(0.01);
-                    let row = (origin.y - phone.y) / phone.height.max(1.);
-                    Some((origin, bhoo::systems::metro::motion::ListExit::new(age, row)))
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let prog = self.drawer_anim.value.clamp(0.0, 1.0);
-        let sheet_dy = if metro { 0. } else { (1.0 - prog) * phone.height * 0.28 };
-        let sheet_dx = if metro { (1. - prog) * phone.width } else { 0. };
-        self.last_drawer_icon_rects.clear();
-        let top_rad = if metro { 0. } else { lerp(24.0, 0.0, smoothstep(0.65, 1.0, prog)) };
-        let bg_alpha = smoothstep(0.0, 0.35, prog);
-        let content_alpha = smoothstep(0.18, 0.62, prog);
-
-        // Fast full-screen surface scrim matching `strip-home-app-drawer.png`
-        if bg_alpha > 0.005 {
-            f.paint_rect(phone, 0.0, p.settings_bg.opacity(bg_alpha));
-        }
-
-        if content_alpha <= 0.005 && self.ime_target != Some(ID_DRAWER_SEARCH) {
-            return;
-        }
-
-        f.push_transform([phone.x, phone.y], [sheet_dx, sheet_dy], [1.0, 1.0], 0.0);
-        if content_alpha < 0.999 {
-            f.push_layer(phone, content_alpha);
-        }
-        if bg_alpha < 0.999 || p.settings_bg.3 < 255 {
-            f.paint_rect(phone, top_rad, p.settings_bg);
-        }
-
-        // Top search bar pill (matches 17-app-drawer.png)
         let search_r = Rect {
             x: phone.x + 14.0,
             y: phone.y + status_h + 12.0,
@@ -11935,13 +11946,15 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         };
         let sf = f.target(
             ID_DRAWER_SEARCH,
-            field_rect,
+            if metro { search_r } else { field_rect },
             "Search apps",
             true,
             Role::TextField,
         );
         let search_style = text_style(16.0, 400, 0);
-        if sf.clicked || (sf.pressed && self.ime_target == Some(ID_DRAWER_SEARCH)) {
+        if metro && sf.clicked {
+            self.begin_search(f, now, true);
+        } else if sf.clicked || (sf.pressed && self.ime_target == Some(ID_DRAWER_SEARCH)) {
             if sf.clicked {
                 self.open_ime_for(ID_DRAWER_SEARCH);
             } else {
@@ -12026,13 +12039,77 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
             }
         }
 
-        // Scrollable 5-column app grid
-        let grid_area = Rect {
+        // Visible app rows below the search bar
+        Rect {
             x: phone.x + 10.0,
             y: search_r.y + search_r.height + 16.0,
             width: phone.width - 20.0,
             height: (phone.y + phone.height - nav_h - (search_r.y + search_r.height + 24.0))
                 .max(120.0),
+        }
+    }
+
+    fn render_app_drawer(
+        &mut self,
+        f: &mut Frame<'_>,
+        phone: Rect,
+        status_h: f32,
+        nav_h: f32,
+        pointer: Option<[f32; 2]>,
+        now: f64,
+    ) {
+        let p = self.sys.settings_palette();
+        let metro = self.style().app_list;
+        let departure = if metro && !f.reduced_motion() {
+            match self.app_transition {
+                AppTransition::Opening { start, origin, .. }
+                | AppTransition::OpeningDesktop { start, origin, .. } => {
+                    let age = (now - start) as f32 * 1000. / self.sys.anim_scale().max(0.01);
+                    let row = (origin.y - phone.y) / phone.height.max(1.);
+                    Some((origin, bhoo::systems::metro::motion::ListExit::new(age, row)))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let prog = self.drawer_anim.value.clamp(0.0, 1.0);
+        let sheet_dy = if metro { 0. } else { (1.0 - prog) * phone.height * 0.28 };
+        let sheet_dx = if metro { (1. - prog) * phone.width } else { 0. };
+        self.last_drawer_icon_rects.clear();
+        let top_rad = if metro { 0. } else { lerp(24.0, 0.0, smoothstep(0.65, 1.0, prog)) };
+        let bg_alpha = smoothstep(0.0, 0.35, prog);
+        let content_alpha = smoothstep(0.18, 0.62, prog);
+
+        // Fast full-screen surface scrim matching `strip-home-app-drawer.png`
+        if bg_alpha > 0.005 {
+            f.paint_rect(phone, 0.0, p.settings_bg.opacity(bg_alpha));
+        }
+
+        if content_alpha <= 0.005 && self.ime_target != Some(ID_DRAWER_SEARCH) {
+            return;
+        }
+
+        f.push_transform([phone.x, phone.y], [sheet_dx, sheet_dy], [1.0, 1.0], 0.0);
+        if content_alpha < 0.999 {
+            f.push_layer(phone, content_alpha);
+        }
+        if bg_alpha < 0.999 || p.settings_bg.3 < 255 {
+            f.paint_rect(phone, top_rad, p.settings_bg);
+        }
+
+        let grid_area = if metro && self.metro_search.is_some() {
+            let Some(area) = self.render_finder(f, phone, status_h, nav_h, pointer, now) else {
+                if !self.chat_active() { self.last_scroll_max[0] = 0.; }
+                if content_alpha < 0.999 {
+                    f.pop_layer();
+                }
+                f.pop_transform();
+                return;
+            };
+            area
+        } else {
+            self.drawer_header(f, phone, status_h, nav_h, pointer, now)
         };
         let q = self.drawer_search.trim().to_ascii_lowercase();
 
@@ -12232,6 +12309,9 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 }
             });
         });
+        if clicked_builtin.is_some() || clicked_desktop.is_some() {
+            self.end_search(now);
+        }
         if let Some((app, ir)) = clicked_builtin {
             self.open_app_from(
                 app,

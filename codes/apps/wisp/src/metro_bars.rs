@@ -207,12 +207,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 Key::Search => {
                     self.go_home(now);
                     self.app_transition = AppTransition::None;
-                    self.drawer_open = true;
-                    self.drawer_scroll = 0.;
-                    self.drawer_search.clear();
-                    self.drawer_anim.set(1., now, 0.28, 0.22);
-                    self.open_ime_for(ID_DRAWER_SEARCH);
-                    f.request_focus(ID_DRAWER_SEARCH);
+                    self.begin_search(f, now, false);
                 }
             }
         }

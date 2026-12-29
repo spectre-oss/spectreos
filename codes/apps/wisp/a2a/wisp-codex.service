@@ -1,0 +1,9 @@
+[Unit]
+Description=Cortana A2A adapter for local Codex
+Requires=wisp-codex.socket
+
+[Service]
+ExecStart=%h/.local/share/wisp-codex/python3 -EsB %h/.local/share/wisp-codex/codex_bridge.py
+NoNewPrivileges=yes
+UMask=0077
+RestrictAddressFamilies=AF_UNIX

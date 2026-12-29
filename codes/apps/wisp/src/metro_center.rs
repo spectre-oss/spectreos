@@ -3,6 +3,36 @@ use bhoo::systems::metro::{self, Phone, drawer, rect};
 
 const CENTER_ID: u64 = SHADE_ID + 50_000;
 
+// Leave room for the compact controls, one notification and the handle.
+// On very short displays the controls alone need the entire screen.
+pub(super) fn peek(phone: Rect) -> Option<f32> {
+    let height = phone.height * 360. / phone.width.max(1.);
+    (height >= 320.).then(|| (272. / height).clamp(0.34, 0.65))
+}
+
+pub(super) fn release(phone: Rect, start: f32, value: f32, velocity: f32) -> f32 {
+    let Some(stop) = peek(phone) else {
+        return f32::from(drawer::Drawer::opens(
+            start >= 1.,
+            phone.height,
+            (value - start) * phone.height,
+            velocity / 1000.,
+        ));
+    };
+    // A deliberate flick skips the intermediate stop in either direction.
+    if velocity.abs() >= 700. {
+        return f32::from(velocity > 0.);
+    }
+    let projected = value + velocity * 0.072 / phone.height.max(1.);
+    if projected < stop * 0.5 {
+        0.
+    } else if projected < (1. + stop) * 0.5 {
+        stop
+    } else {
+        1.
+    }
+}
+
 impl<E: EmbeddedApps> LauncherDemo<E> {
     pub(super) fn render_metro_center(&mut self, f: &mut Frame<'_>, phone: Rect, now: f64) {
         let scale = (phone.width / 360.0).max(0.001);
@@ -17,7 +47,7 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
                 && self.shade_anim.target == 0.0
             {
                 panel = panel.returning_to_settings(height);
-            } else if self.shade_dismiss_motion || self.shade_anim.target == 0.0 {
+            } else if self.shade_anim.target == 0.0 && self.shade_anim.from >= 1.0 {
                 panel = panel.departing(height, compact);
             } else if light {
                 panel.light_pull();
@@ -67,7 +97,30 @@ impl<E: EmbeddedApps> LauncherDemo<E> {
         let mut toggle = None;
         let mut expand = false;
         let mut clear = false;
-        let interactive = stage >= 0.999 && self.shade_stage > 0;
+        let parked = self.shade_stage == 1
+            && stage < 1.
+            && !matches!(self.gesture, ActiveGesture::ShadeScrub { .. })
+            && (stage - self.shade_anim.target).abs() < 0.001;
+        let interactive = (stage >= 0.999 || parked) && self.shade_stage > 0;
+        if parked {
+            let below = screen(rect(0., panel.bottom, 360., height - panel.bottom));
+            let nav = if self.shade_covers_navigation() { 0. } else { self.nav_bar_height() };
+            let backdrop = Rect {
+                height: (below.height - nav).max(0.),
+                ..below
+            };
+            if f.target(
+                CENTER_ID + 23,
+                backdrop,
+                "Dismiss Action Center",
+                true,
+                Role::Button,
+            )
+            .clicked
+            {
+                self.settle_shade(0, now);
+            }
+        }
         let clip = panel.header_clip();
         let tile_clip = rect(
             clip.x,

@@ -12,7 +12,7 @@ description = "Wisp — the unified SpectreOS Wayland Compositor, System UI & La
 
 [features]
 development = ["compositor", "remote_control"]
-remote_control = ["compositor", "dep:serde", "dep:serde_json", "dep:openh264"]
+remote_control = ["compositor", "dep:serde", "dep:openh264"]
 default = []
 svg-icons = ["dep:resvg"]
 wayland = ["bhoo/wayland", "svg-icons"]
@@ -22,7 +22,7 @@ bench = ["bhoo/gles", "svg-icons", "dep:libc", "dep:wayland-client", "dep:waylan
 [dependencies]
 openh264 = { version = "0.9.8", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
+serde_json = "1"
 bhoo = { package = "libbhoo", version = "0.6.2", default-features = false }
 spectre-sdk = { path = "../../libs/spectre-sdk" }
 spectre-settings = { path = "../settings" }

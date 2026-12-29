@@ -1,0 +1,10 @@
+[Unit]
+Description=Private Cortana A2A socket
+
+[Socket]
+ListenStream=%t/wisp-codex.sock
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

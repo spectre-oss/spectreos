@@ -1710,6 +1710,7 @@ impl WispCompositorState {
             return;
         }
         self.osk_bottom_inset = new_inset;
+        self.shell.osk_inset = new_inset as f32;
         self.reconfigure_wayland_viewport();
     }
 

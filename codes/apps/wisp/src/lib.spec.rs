@@ -3458,7 +3458,8 @@ fn phone_navigation_returns_searches_and_preserves_android_mode() {
     tap(&mut ui, &mut shell, 340., 1.5);
     step(&mut ui, &mut shell, 1.9, None, false, false, touch);
     assert!(shell.drawer_open);
-    assert_eq!(shell.ime_target, Some(ID_DRAWER_SEARCH));
+    assert!(shell.chat_active());
+    assert!(shell.ime_target.is_none());
     shell.go_home(2.);
     shell.sys.shell_style = settings::ShellStyle::Android;
     assert_eq!(shell.nav_bar_height(), 24.);
@@ -3993,4 +3994,239 @@ fn native_ime_closes_during_drawer_exit_even_while_field_is_painted() {
     step(&mut ui, &mut shell, 1.01, None, false, false, PointerKind::Touch);
     assert!(shell.ime_target.is_none());
     assert!(shell.take_host_commands().contains(&HostCommand::SetOskVisible(false)));
+}
+
+#[test]
+fn metro_short_drag_and_flick_page_without_committing_jitter() {
+    let mut ui = Ui::default();
+    let mut shell = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
+    shell.sys.shell_style = settings::ShellStyle::WindowsPhone;
+    let touch = PointerKind::Touch;
+    step(&mut ui, &mut shell, 0., None, false, false, touch);
+    for (time, delta, duration, open) in [
+        (0.1, -18., 0.18, false),
+        (1.1, -72., 0.25, true),
+        (2.1, 18., 0.18, true),
+        (3.1, 72., 0.25, false),
+        (4.1, -35., 0.05, true),
+        (5.1, 35., 0.05, false),
+    ] {
+        let start = [200., 350.];
+        let end = [200. + delta, 351.];
+        step(&mut ui, &mut shell, time, Some(start), true, false, touch);
+        step(&mut ui, &mut shell, time + duration, Some(end), false, false, touch);
+        step(&mut ui, &mut shell, time + duration + 0.01, Some(end), false, true, touch);
+        step(&mut ui, &mut shell, time + 0.85, None, false, false, touch);
+        assert_eq!(shell.drawer_open, open, "displacement {delta}");
+    }
+}
+
+#[test]
+fn metro_finder_filters_clears_and_launches_above_native_keyboard() {
+    let mut ui = Ui::default();
+    let mut shell = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
+    shell.sys.shell_style = settings::ShellStyle::WindowsPhone;
+    shell.set_native_compositor(true);
+    let touch = PointerKind::Touch;
+    let tap = |ui: &mut Ui, shell: &mut LauncherDemo, label: &str, time: f64| {
+        let bounds = ui.semantics().iter().find(|node| node.label.as_ref() == label && node.enabled)
+            .unwrap_or_else(|| panic!("missing {label}")).bounds;
+        let point = [bounds.x + bounds.width * 0.5, bounds.y + bounds.height * 0.5];
+        step(ui, shell, time, Some(point), true, false, touch);
+        step(ui, shell, time + 0.05, Some(point), false, true, touch);
+    };
+    shell.drawer_open = true;
+    shell.drawer_anim.snap(1.);
+    step(&mut ui, &mut shell, 0., None, false, false, touch);
+    tap(&mut ui, &mut shell, "Search apps", 0.1);
+    shell.osk_inset = 320.;
+    step(&mut ui, &mut shell, 0.5, None, false, false, touch);
+    assert!(shell.metro_search.is_some());
+    assert!(shell.last_drawer_icon_rects.is_empty());
+    assert_eq!(shell.ime_target, Some(ID_DRAWER_SEARCH));
+    let field = shell.last_ime_field_rect;
+    assert!(field.y > 440. && field.y + field.height <= 526.);
+    shell.apply_osk_text("zzz");
+    step(&mut ui, &mut shell, 0.6, None, false, false, touch);
+    tap(&mut ui, &mut shell, "Clear search", 0.8);
+    assert_eq!(shell.drawer_search, "");
+    shell.apply_osk_text("Sett");
+    step(&mut ui, &mut shell, 1., None, false, false, touch);
+    step(&mut ui, &mut shell, 2.5, None, false, false, touch);
+    assert_eq!(shell.last_drawer_icon_rects.len(), 1);
+    tap(&mut ui, &mut shell, "Settings", 2.6);
+    assert!(shell.metro_search.is_none());
+    assert!(shell.ime_target.is_none());
+    assert!(shell.take_host_commands().iter().any(|c| matches!(c, HostCommand::SetOskVisible(false))));
+}
+
+#[test]
+fn metro_list_search_returns_to_unfiltered_list() {
+    let mut ui = Ui::default();
+    let mut shell = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
+    shell.sys.shell_style = settings::ShellStyle::Windows8;
+    shell.drawer_open = true;
+    shell.drawer_anim.snap(1.);
+    let touch = PointerKind::Touch;
+    step(&mut ui, &mut shell, 0., None, false, false, touch);
+    let field = ui.semantics().iter().find(|n| n.id == ID_DRAWER_SEARCH).unwrap().bounds;
+    let point = Some([field.x + 12., field.y + 20.]);
+    step(&mut ui, &mut shell, 0.1, point, true, false, touch);
+    step(&mut ui, &mut shell, 0.16, point, false, true, touch);
+    step(&mut ui, &mut shell, 0.6, None, false, false, touch);
+    assert!(shell.metro_search.is_some());
+    shell.apply_osk_text("Clock");
+    shell.go_back(0.7);
+    step(&mut ui, &mut shell, 1.2, None, false, false, touch);
+    assert!(shell.drawer_open && shell.drawer_search.is_empty());
+    assert!(shell.ime_target.is_none() && shell.metro_search.is_none());
+    assert!(shell.last_drawer_icon_rects.len() > 1);
+}
+
+#[test]
+fn metro_cortana_menu_follows_finder_motion_and_back_closes_only_the_pane() {
+    let mut ui = Ui::default();
+    let mut shell = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
+    shell.sys.shell_style = settings::ShellStyle::WindowsPhone;
+    shell.sys.anim_scale_idx = SystemState::ANIMATION_SCALES.iter().position(|&s| s == 1.).unwrap();
+    shell.set_native_compositor(true);
+    let touch = PointerKind::Touch;
+    let bounds = |ui: &Ui, label: &str| ui.semantics().iter()
+        .find(|n| n.label.as_ref() == label && n.enabled).map(|n| n.bounds);
+    let tap = |ui: &mut Ui, shell: &mut LauncherDemo, label: &str, time: f64| {
+        let r = bounds(ui, label).unwrap();
+        let point = [r.x + r.width / 2., r.y + r.height / 2.];
+        step(ui, shell, time, Some(point), true, false, touch);
+        step(ui, shell, time + 0.05, Some(point), false, true, touch);
+    };
+    step(&mut ui, &mut shell, 0., None, false, false, touch);
+    tap(&mut ui, &mut shell, "Search", 0.1);
+    step(&mut ui, &mut shell, 0.55, None, false, false, touch);
+    assert!(bounds(&ui, "Search menu").is_none());
+    step(&mut ui, &mut shell, 0.15 + 0.70, None, false, false, touch);
+    let moving = bounds(&ui, "Search menu").unwrap();
+    step(&mut ui, &mut shell, 1.35, None, false, false, touch);
+    let settled = bounds(&ui, "Search menu").unwrap();
+    assert_eq!((settled.width, settled.height), (48., 48.));
+    assert!((moving.y - settled.y - 20.8).abs() < 0.1);
+    tap(&mut ui, &mut shell, "Search menu", 2.);
+    step(&mut ui, &mut shell, 2.7, None, false, false, touch);
+    let apps = bounds(&ui, "Apps").unwrap();
+    assert!(apps.y >= settled.y + settled.height);
+    assert_eq!(apps.width, 256.);
+    assert!(bounds(&ui, "Cortana").unwrap().y > apps.y);
+    assert!(bounds(&ui, "+ New chat").is_some());
+    shell.go_back(2.8);
+    step(&mut ui, &mut shell, 3., None, false, false, touch);
+    assert!(shell.chat_active() && bounds(&ui, "Apps").is_none());
+    tap(&mut ui, &mut shell, "Search menu", 3.1);
+    step(&mut ui, &mut shell, 3.8, None, false, false, touch);
+    tap(&mut ui, &mut shell, "Dismiss menu", 4.);
+    step(&mut ui, &mut shell, 4.3, None, false, false, touch);
+    assert!(shell.chat_active() && bounds(&ui, "Apps").is_none());
+    tap(&mut ui, &mut shell, "Select model", 4.5);
+    step(&mut ui, &mut shell, 5.2, None, false, false, touch);
+    assert!(bounds(&ui, "Apps").is_none());
+    tap(&mut ui, &mut shell, "OpenCode · Free", 5.4);
+    step(&mut ui, &mut shell, 5.8, None, false, false, touch);
+    assert!(bounds(&ui, "OpenCode · Free").is_none());
+}
+
+#[test]
+fn metro_chat_keeps_app_queries_and_drafts_separate() {
+    let mut ui = Ui::default();
+    let mut shell = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
+    shell.sys.shell_style = settings::ShellStyle::WindowsPhone;
+    shell.set_native_compositor(true);
+    let touch = PointerKind::Touch;
+    let tap = |ui: &mut Ui, shell: &mut LauncherDemo, label: &str, time: f64| {
+        let bounds = ui.semantics().iter().find(|node| node.label.as_ref() == label && node.enabled)
+            .unwrap_or_else(|| panic!("missing {label}")).bounds;
+        let point = [bounds.x + bounds.width * 0.5, bounds.y + bounds.height * 0.5];
+        step(ui, shell, time, Some(point), true, false, touch);
+        step(ui, shell, time + 0.05, Some(point), false, true, touch);
+        step(ui, shell, time + 0.15, None, false, false, touch);
+    };
+    step(&mut ui, &mut shell, 0., None, false, false, touch);
+    tap(&mut ui, &mut shell, "Search", 0.1);
+    assert!(shell.chat_active() && shell.ime_target.is_none());
+    assert!(shell.last_drawer_icon_rects.is_empty());
+    assert!(!ui.semantics().iter().any(|node| node.label.as_ref() == "Apps"));
+    tap(&mut ui, &mut shell, "Message Cortana", 0.35);
+    shell.osk_inset = 320.;
+    shell.apply_osk_text("hello");
+    step(&mut ui, &mut shell, 0.6, None, false, false, touch);
+    assert!(!shell.chat_waiting());
+    assert!(ui.semantics().iter().any(|n| n.label.as_ref()=="Send" && n.enabled));
+    tap(&mut ui, &mut shell, "Search menu", 0.8);
+    tap(&mut ui, &mut shell, "Apps", 1.1);
+    assert!(!shell.chat_active() && shell.drawer_search.is_empty());
+    shell.apply_osk_text("Settings");
+    tap(&mut ui, &mut shell, "Search menu", 1.4);
+    tap(&mut ui, &mut shell, "Cortana", 1.7);
+    assert_eq!(shell.drawer_search,"hello");
+    tap(&mut ui, &mut shell, "Search menu", 2.0);
+    tap(&mut ui, &mut shell, "Apps", 2.3);
+    assert_eq!(shell.drawer_search,"Settings");
+    shell.go_back(2.6);
+    assert!(shell.metro_search.is_none() && shell.drawer_search.is_empty());
+}
+
+#[test]
+fn metro_action_center_parks_with_working_controls_and_resumes_from_handle() {
+    let mut ui = Ui::default();
+    let mut shell = Box::new(LauncherDemo::<NoopEmbeddedApps>::default());
+    shell.sys.shell_style = settings::ShellStyle::WindowsPhone;
+    shell.qs_tiles.retain(|kind| *kind != QsTileKind::Dnd);
+    shell.qs_tiles.insert(0, QsTileKind::Dnd);
+    let touch = PointerKind::Touch;
+    let drag = |ui: &mut Ui, shell: &mut LauncherDemo, time: f64, start, end| {
+        step(ui, shell, time, Some([200., start]), true, false, touch);
+        step(ui, shell, time + 0.32, Some([200., end]), false, false, touch);
+        step(ui, shell, time + 0.52, Some([200., end]), false, true, touch);
+        step(ui, shell, time + 0.95, None, false, false, touch);
+    };
+    let tap = |ui: &mut Ui, shell: &mut LauncherDemo, time: f64, pt| {
+        step(ui, shell, time, Some(pt), true, false, touch);
+        step(ui, shell, time + 0.05, Some(pt), false, true, touch);
+    };
+    step(&mut ui, &mut shell, 0., None, false, false, touch);
+    drag(&mut ui, &mut shell, 0.1, 10., 65.);
+    assert_eq!(shell.shade_stage, 0);
+    drag(&mut ui, &mut shell, 1.2, 10., 330.);
+    let stop = shell.shade_anim.value;
+    assert!((0.3..0.45).contains(&stop));
+    assert_eq!(shell.shade_stage, 1);
+    let bottom = 846. * stop;
+    assert!(!shell.last_notif_rects.is_empty());
+    assert!(shell.last_notif_rects.iter().all(|(_,_,r)| r.y + r.height < bottom));
+    let tile = ui.semantics().iter().find(|n| n.enabled && n.label.as_ref()=="Do Not Disturb").unwrap().bounds;
+    let before = shell.sys.dnd_enabled;
+    tap(&mut ui, &mut shell, 2.3, [tile.x+tile.width/2.,tile.y+tile.height/2.]);
+    assert_ne!(shell.sys.dnd_enabled, before);
+    assert_eq!(shell.shade_anim.value, stop);
+    drag(&mut ui, &mut shell, 2.5, bottom - 8., 730.);
+    assert_eq!(shell.shade_anim.value, 1.);
+    // A drag on a notification scrolls the list. The handle sits in the
+    // bottom strip normally occupied by the phone navigation buttons.
+    drag(&mut ui, &mut shell, 3.6, 780., 260.);
+    assert_eq!(shell.shade_anim.value, 1.);
+    assert!(shell.shade_scroll > 0.);
+    drag(&mut ui, &mut shell, 4.7, 838., 300.);
+    assert_eq!(shell.shade_anim.value, stop);
+    tap(&mut ui, &mut shell, 5.8, [180., 550.]);
+    step(&mut ui, &mut shell, 6.3, None, false, false, touch);
+    assert!(!shell.notification_shade_visible());
+    assert_eq!(shell.mode, ShellMode::Home);
+    drag(&mut ui, &mut shell, 6.5, 10., 340.);
+    drag(&mut ui, &mut shell, 7.6, bottom - 8., 40.);
+    assert!(!shell.notification_shade_visible());
+}
+
+#[test]
+fn metro_action_center_flick_skips_the_stop_and_short_screens_use_full_height() {
+    let phone = Rect { x: 0., y: 0., width: 411., height: 846. };
+    assert_eq!(metro_center::release(phone, 0., 0.27, 1100.), 1.);
+    assert_eq!(metro_center::release(phone, 1., 0.65, -1100.), 0.);
+    assert!(metro_center::peek(Rect { width: 846., height: 411., ..phone }).is_none());
 }
